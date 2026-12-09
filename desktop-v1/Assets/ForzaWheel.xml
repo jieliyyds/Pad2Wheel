@@ -1,0 +1,93 @@
+<RawGameControllerInputMappingProfile Id="9600c3da-05af-4c08-9f55-8d920f181470" UserFacingName="IDS_CustomWheelProfile_1" IsDefaultProfile="0" PrimaryDeviceVidPid="305446573" FFBDeviceVidPid="305446573" FFBMotorIndex="0">
+    <Context Context="0">
+      <Value Key="0"/>
+      <Value Key="0">
+        <InputCmdLow VidPid="305446573" InputType="Axis" Index="1" InvertAxis="0" DeadzonesAroundCenter="0" InnerDeadzone="0.050000" OuterDeadzone="0.950000" IsPrimary="1"/>
+      </Value>
+      <Value Key="1"/>
+      <Value Key="1">
+        <InputCmdLow VidPid="305446573" InputType="Axis" Index="2" InvertAxis="0" DeadzonesAroundCenter="0" InnerDeadzone="0.050000" OuterDeadzone="0.950000" IsPrimary="1"/>
+      </Value>
+      <Value Key="2"/>
+      <Value Key="2">
+        <InputCmdLow VidPid="305446573" InputType="Axis" Index="0" InvertAxis="0" DeadzonesAroundCenter="1" InnerDeadzone="0.000000" OuterDeadzone="1.000000" IsPrimary="1"/>
+      </Value>
+      <Value Key="3"/>
+      <Value Key="3">
+        <InputCmdLow VidPid="305446573" InputType="Button" Index="0" IsPrimary="1"/>
+      </Value>
+      <Value Key="4">
+        <InputCmdLow VidPid="305446573" InputType="Button" Index="1" IsPrimary="1"/>
+      </Value>
+      <Value Key="5">
+        <InputCmdLow VidPid="305446573" InputType="Button" Index="2" IsPrimary="1"/>
+      </Value>
+      <Value Key="6"/>
+      <Value Key="6">
+        <InputCmdLow VidPid="305446573" InputType="Button" Index="4" IsPrimary="1"/>
+      </Value>
+      <Value Key="19">
+        <InputCmdLow VidPid="305446573" InputType="Button" Index="5" IsPrimary="1"/>
+      </Value>
+      <Value Key="28">
+        <InputCmdLow VidPid="305446573" InputType="Button" Index="3" IsPrimary="1"/>
+      </Value>
+      <Value Key="29">
+        <InputCmdLow VidPid="305446573" InputType="Button" Index="2" IsPrimary="1"/>
+      </Value>
+      <Value Key="30">
+        <InputCmdLow VidPid="305446573" InputType="Button" Index="7" IsPrimary="1"/>
+      </Value>
+      <Value Key="35"/>
+      <Value Key="35">
+        <InputCmdLow VidPid="305446573" InputType="Button" Index="9" IsPrimary="1"/>
+      </Value>
+      <Value Key="182">
+        <InputCmdLow VidPid="305446573" InputType="Button" Index="6" IsPrimary="1"/>
+      </Value>
+    </Context>
+    <Context Context="7">
+      <Value Key="28">
+        <InputCmdLow VidPid="305446573" InputType="Button" Index="3" IsPrimary="1"/>
+      </Value>
+    </Context>
+    <Context Context="9">
+      <Value Key="17">
+        <InputCmdLow VidPid="305446573" InputType="Button" Index="10" IsPrimary="1"/>
+      </Value>
+      <Value Key="33">
+        <InputCmdLow VidPid="305446573" InputType="Button" Index="13" IsPrimary="1"/>
+      </Value>
+      <Value Key="180">
+        <InputCmdLow VidPid="305446573" InputType="Button" Index="11" IsPrimary="1"/>
+      </Value>
+      <Value Key="181">
+        <InputCmdLow VidPid="305446573" InputType="Button" Index="12" IsPrimary="1"/>
+      </Value>
+    </Context>
+    <Context Context="15">
+      <Value Key="17">
+        <InputCmdLow VidPid="305446573" InputType="Button" Index="10" IsPrimary="1"/>
+      </Value>
+      <Value Key="33">
+        <InputCmdLow VidPid="305446573" InputType="Button" Index="13" IsPrimary="1"/>
+      </Value>
+      <Value Key="181">
+        <InputCmdLow VidPid="305446573" InputType="Button" Index="12" IsPrimary="1"/>
+      </Value>
+    </Context>
+    <Context Context="16">
+      <Value Key="234">
+        <InputCmdLow VidPid="305446573" InputType="Button" Index="10" IsPrimary="1"/>
+      </Value>
+      <Value Key="235">
+        <InputCmdLow VidPid="305446573" InputType="Button" Index="13" IsPrimary="1"/>
+      </Value>
+      <Value Key="236">
+        <InputCmdLow VidPid="305446573" InputType="Button" Index="11" IsPrimary="1"/>
+      </Value>
+      <Value Key="237">
+        <InputCmdLow VidPid="305446573" InputType="Button" Index="12" IsPrimary="1"/>
+      </Value>
+    </Context>
+  </RawGameControllerInputMappingProfile>

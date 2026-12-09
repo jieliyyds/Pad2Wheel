@@ -1,0 +1,156 @@
+using System.IO;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace G7Pro;
+
+internal sealed record GameProfile(string Id, string Name, string Process, bool Allowed, int Range,
+    double Deadzone, string Curve, bool OwnRate, int Done, bool SteamInputOff)
+{
+    internal double Output(double angle)
+    {
+        double limit = Range / 2.0;
+        double magnitude = Math.Clamp((Math.Abs(angle) - Deadzone) / (limit - Deadzone), 0, 1);
+        double value = Curve switch
+        {
+            "soft" => Math.Pow(magnitude, 1.35),
+            "quick" => Math.Pow(magnitude, 0.75),
+            _ => magnitude
+        };
+        return Math.CopySign(value, angle);
+    }
+}
+
+internal sealed record Preferences(bool Light = false, bool Freeze = true, bool AutoSwitch = true,
+    string Hotkey = "C", string Selected = "fh4");
+
+internal sealed class Profiles
+{
+    internal static readonly GameProfile Forza = new("fh4", "地平线 4", "forzahorizon4.exe", true, 900, 1.5, "linear", false, 0, false);
+    internal static readonly GameProfile Truck = new("ets2", "欧洲卡车模拟 2", "eurotrucks2.exe", true, 900, 1.5, "linear", false, 0, false);
+    private static readonly JsonSerializerOptions Format = new() { WriteIndented = true };
+    private static readonly Regex ProcessName = new(@"^[a-zA-Z0-9_ .-]{1,96}\.exe$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private const int Schema = 1;
+    private readonly string root;
+    private readonly List<GameProfile> games = [];
+    internal string Root => root;
+    internal IReadOnlyList<GameProfile> Games => games;
+    internal Preferences Settings { get; private set; }
+    internal int Skipped { get; private set; }
+
+    private sealed record StoredProfile(int Schema, GameProfile Profile);
+    private sealed record StoredSettings(int Schema, Preferences Preferences);
+
+    internal Profiles(string root)
+    {
+        this.root = root;
+        games.AddRange([Forza, Truck]);
+        if (Directory.Exists(root))
+        {
+            foreach (string path in Directory.EnumerateFiles(root, "game-*.json").Order())
+            {
+                try
+                {
+                    var entry = JsonSerializer.Deserialize<StoredProfile>(Read(path));
+                    if (entry?.Schema != Schema || !Valid(entry.Profile) || path != GamePath(entry.Profile.Id) ||
+                        games.Any(p => p.Id != entry.Profile.Id && SameProcess(p, entry.Profile)))
+                    {
+                        Skipped++;
+                        continue;
+                    }
+                    Upsert(entry.Profile);
+                }
+                catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException) { Skipped++; }
+            }
+        }
+        Settings = new Preferences();
+        try
+        {
+            string path = Path.Combine(root, "settings.json");
+            if (File.Exists(path))
+            {
+                var entry = JsonSerializer.Deserialize<StoredSettings>(Read(path));
+                if (entry?.Schema == Schema && entry.Preferences is { } prefs && ValidKey(prefs.Hotkey))
+                    Settings = prefs;
+                else Skipped++;
+            }
+        }
+        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException) { Skipped++; }
+    }
+
+    private static string Read(string path)
+    {
+        var file = new FileInfo(path);
+        if (file.Length > 128 * 1024 || (file.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("配置不是可读的小文本文件。");
+        return File.ReadAllText(path);
+    }
+
+    private string GamePath(string id) => Path.Combine(root, $"game-{id}.json");
+    private static bool SameProcess(GameProfile a, GameProfile b) =>
+        a.Process.Length > 0 && string.Equals(a.Process, b.Process, StringComparison.OrdinalIgnoreCase);
+
+    internal static bool ValidKey(string key) => key?.Length == 1 && key[0] is >= 'A' and <= 'Z';
+
+    private static bool Valid(GameProfile game) =>
+        game is not null && (game.Id is "fh4" or "ets2" || Guid.TryParseExact(game.Id, "N", out _)) &&
+        game.Name?.Trim().Length is >= 1 and <= 48 && game.Process is not null &&
+        (game.Id != "fh4" || game.Process.Equals(Forza.Process, StringComparison.OrdinalIgnoreCase)) &&
+        (game.Id != "ets2" || game.Process.Equals(Truck.Process, StringComparison.OrdinalIgnoreCase)) &&
+        (game.Process.Length == 0 ? !game.Allowed : ProcessName.IsMatch(game.Process)) &&
+        game.Range is 360 or 540 or 720 or 900 && double.IsFinite(game.Deadzone) &&
+        game.Deadzone is >= 0 and <= 8 && game.Curve is "linear" or "soft" or "quick" && game.Done is >= 0 and < 1024;
+
+    internal void Save(GameProfile profile)
+    {
+        if (!Valid(profile)) throw new InvalidOperationException("请检查名称、进程文件名和转向设定。白名单需要填写 .exe 文件名。");
+        if (games.Any(p => p.Id != profile.Id && SameProcess(p, profile)))
+            throw new InvalidOperationException("这个程序已经有游戏配置。");
+        Write(GamePath(profile.Id), Json(profile));
+        Upsert(profile);
+    }
+
+    internal static string Json(GameProfile profile) => JsonSerializer.Serialize(new StoredProfile(Schema, profile), Format);
+
+    internal void Save(Preferences settings)
+    {
+        if (!ValidKey(settings.Hotkey)) throw new InvalidOperationException("回中快捷键请填写 A 至 Z 中的一个字母。");
+        Write(Path.Combine(root, "settings.json"), JsonSerializer.Serialize(new StoredSettings(Schema, settings), Format));
+        Settings = settings;
+    }
+
+    private void Upsert(GameProfile game)
+    {
+        int index = games.FindIndex(p => p.Id == game.Id);
+        if (index < 0) games.Add(game);
+        else games[index] = game;
+    }
+
+    private void Write(string path, string content)
+    {
+        Directory.CreateDirectory(root);
+        for (var directory = new DirectoryInfo(root); directory is not null; directory = directory.Parent)
+            if ((directory.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("配置目录经过重定向链接，保存已停止。");
+        string temporary = Path.Combine(root, Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            File.WriteAllText(temporary, content);
+            File.Move(temporary, path, true);
+        }
+        finally
+        {
+            if (File.Exists(temporary)) File.Delete(temporary);
+        }
+    }
+}
+
+internal sealed record Routing(GameProfile[] Games, bool Auto, string Selected)
+{
+    internal GameProfile Match(string name)
+    {
+        if (string.IsNullOrEmpty(name)) return null;
+        return Array.Find(Games, game => game.Allowed && (Auto || game.Id == Selected) &&
+            string.Equals(name, game.Process, StringComparison.OrdinalIgnoreCase));
+    }
+}

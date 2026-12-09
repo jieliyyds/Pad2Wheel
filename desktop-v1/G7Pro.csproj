@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>G7Pro</AssemblyName>
+    <Version>1.1.0</Version>
+    <PlatformTarget>x64</PlatformTarget>
+    <DefaultItemExcludes>$(DefaultItemExcludes);Service/**;artifacts/**;release/**</DefaultItemExcludes>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../m1-wheel/修正版-1.0.3/src/Controller.cs" Link="Baseline/Controller.cs"/>
+    <Compile Include="../m1-wheel/修正版-1.0.3/src/VJoy.cs" Link="Baseline/VJoy.cs"/>
+    <Compile Include="../m1-wheel/修正版-1.0.3/src/WheelMath.cs" Link="Baseline/WheelMath.cs"/>
+    <Compile Include="../m1-wheel/修正版-1.0.3/src/MotionStream.cs" Link="Baseline/MotionStream.cs"/>
+    <Resource Include="Assets/Wheel.png"/><EmbeddedResource Include="Assets/TruckBindings.sii" LogicalName="G7Pro.TruckBindings.sii"/><EmbeddedResource Include="Assets/ForzaWheel.xml" LogicalName="G7Pro.ForzaWheel.xml"/>
+    <Resource Include="Assets/G7Pro.ico" Condition="Exists('Assets/G7Pro.ico')"/>
+    <Content Include="Service/bin/G7Pro.Motion.exe" Link="G7Pro.Motion.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Always"/>
+  </ItemGroup>
+  <PropertyGroup Condition="Exists('Assets/G7Pro.ico')">
+    <ApplicationIcon>Assets/G7Pro.ico</ApplicationIcon>
+  </PropertyGroup>
+</Project>
+
