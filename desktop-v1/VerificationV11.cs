@@ -88,6 +88,8 @@ internal static partial class Verification
         var integration = new InputIsolation(Path.Combine(scratch, "isolation"), () => driver);
         string[] receiver = [@"USB\VID_3537&PID_1004\test", @"USB\VID_045E&PID_02FF&IG_00\test", @"HID\VID_045E&PID_02FF&IG_00\test"];
         string fh4 = Path.Combine(scratch, Profiles.Forza.Process), ets2 = Path.Combine(scratch, Profiles.Truck.Process);
+        File.WriteAllText(fh4, "模拟地平线程序");
+        File.WriteAllText(ets2, "模拟欧卡程序");
         string Native(string file) => @"\Device\HarddiskVolume1\Test\" + Path.GetFileName(file);
         bool Closed(string _) => false;
         RequireThrows(() => integration.Change(Profiles.Forza, fh4, true, receiver, Native, _ => true), "运行时禁止改隔离");
@@ -98,7 +100,40 @@ internal static partial class Verification
         integration.Change(Profiles.Forza, fh4, true, receiver, Native, Closed);
         Require(driver.Current.Active && driver.Current.Inverse && driver.Current.Apps.SequenceEqual([Native(fh4)]) &&
             HideRules.SetEquals(receiver, driver.Current.Devices), "FH4 只写精确游戏和同一个接收器");
+        // Treat a real V1.1 journal as the starting state for the upgrade.
+        string journal = Path.Combine(scratch, "isolation", "input-isolation-v1.json");
+        var legacy = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(journal)).AsObject();
+        legacy.Remove("Paused");
+        legacy.Remove("Receiver");
+        File.WriteAllText(journal, legacy.ToJsonString());
+        Require(integration.Saved("fh4").File == fh4, "迁移旧版已开启游戏的路径");
+        RequireThrows(() => integration.Pause(true, running: _ => true), "运行中禁止切防抢总闸");
+        RequireThrows(() => integration.Pause(true, running: Closed,
+            requireStopped: () => throw new InvalidOperationException()), "体感服务未停禁止切总闸");
         integration.Change(Profiles.Truck, ets2, true, receiver, Native, Closed);
+        var activeBoth = driver.Current;
+        integration.Pause(true, running: Closed);
+        var restarted = new InputIsolation(Path.Combine(scratch, "isolation"), () => driver);
+        Require(restarted.Saved("fh4") is { Paused: true, Configured: true } && restarted.Saved("ets2").File == ets2 &&
+            driver.Current.Same(original), "暂停恢复原始规则，重开保留名单和路径");
+        string movedTruck = Path.Combine(scratch, "模拟换盘", Profiles.Truck.Process);
+        Directory.CreateDirectory(Path.GetDirectoryName(movedTruck));
+        File.Move(ets2, movedTruck);
+        RequireThrows(() => restarted.Pause(false, receiver, Native, Closed), "恢复时拒绝失效路径");
+        Require(driver.Current.Same(original) && restarted.Saved("ets2").Paused, "恢复失败保持暂停");
+        restarted.Change(Profiles.Truck, movedTruck, true, native: Native, running: Closed);
+        Require(driver.Current.Same(original) && restarted.Saved("ets2").File == movedTruck, "暂停中能换路径且不写驱动");
+        RequireThrows(() => restarted.Pause(false, receiver.Select(x => x + "2").ToArray(), Native, Closed), "暂停后拒绝另一只接收器");
+        driver.FailActivation = true;
+        RequireThrows(() => restarted.Pause(false, receiver, Native, Closed), "模拟总闸恢复失败");
+        Require(driver.Current.Same(original) && restarted.Saved("fh4").Paused, "总闸恢复失败回滚");
+        var outsidePaused = original with { Inverse = !original.Inverse };
+        driver.Current = outsidePaused;
+        RequireThrows(() => restarted.Pause(false, receiver, Native, Closed), "暂停期间外部改动禁止覆盖");
+        Require(driver.Current.Same(outsidePaused), "暂停期间保留外部规则");
+        driver.Current = original;
+        restarted.Pause(false, receiver, Native, Closed);
+        Require(driver.Current.Same(activeBoth) && !restarted.Saved("ets2").Paused, "恢复总闸写回精确名单");
         Require(integration.SavedFor("ets2") && driver.Current.Apps.Length == 2, "按游戏独立开启");
         integration.Change(Profiles.Forza, null, false, running: Closed);
         Require(driver.Current.Apps.SequenceEqual([Native(ets2)]) && driver.Current.Active, "关闭 FH4 不影响欧卡规则");
@@ -110,19 +145,70 @@ internal static partial class Verification
         driver.Current = expected;
         integration.Change(Profiles.Truck, null, false, running: Closed);
         Require(driver.Current.Same(original) && !integration.SavedFor("ets2"), "关闭最后一项后恢复完整原规则");
+
+        var gameStore = new Profiles(Path.Combine(scratch, "removal"));
+        var extra = Profiles.Forza with { Id = Guid.NewGuid().ToString("N"), Process = "custom-wheel-game.exe",
+            Name = "自建游戏", Executable = Path.Combine(scratch, "custom-wheel-game.exe") };
+        File.WriteAllText(extra.Executable, "模拟自建游戏");
+        gameStore.Save(extra);
+        integration.Change(Profiles.Forza, fh4, true, receiver, Native, Closed);
+        integration.Change(extra, extra.Executable, true, receiver, Native, Closed);
+        integration.Pause(true, running: Closed);
+        RequireThrows(() => gameStore.RemoveCustom(extra, () => integration.Change(extra, null, false, running: _ => true)),
+            "防抢名单内有游戏运行时拒绝删除配置");
+        Require(gameStore.Games.Contains(extra) && integration.SavedFor(extra.Id), "拒绝删除后保留防抢条目与配置");
+        gameStore.RemoveCustom(extra, () => integration.Change(extra, null, false, running: Closed));
+        Require(!integration.SavedFor(extra.Id) && integration.Saved("fh4").Paused && driver.Current.Same(original),
+            "暂停中删除自建防抢条目，保留其他游戏及总闸");
+        integration.Pause(false, receiver, Native, Closed);
+        Require(driver.Current.Apps.SequenceEqual([Native(fh4)]), "恢复总闸时不重新加回已删游戏");
+        integration.Change(Profiles.Forza, null, false, running: Closed);
+        Require(driver.Current.Same(original), "关闭最后一项后完整恢复原规则");
         Require(HidHide.NativePath(Environment.ProcessPath).EndsWith("G7Pro.exe", StringComparison.OrdinalIgnoreCase), "Windows 真实程序路径解析");
         checks.Add("防抢输入：模拟设备规则通过单独启停、失败回滚、外部改动保护、关闭最后一款回到原规则。真实 Windows 路径解析通过，实际驱动和接收器待目标机。");
     }
 
+    private static void TestPaths(string scratch, List<string> checks)
+    {
+        string steam = Path.Combine(scratch, "Steam");
+        string library = Path.Combine(scratch, "另一个 Steam 库");
+        string common = Path.Combine(library, "steamapps", "common");
+        string folder = Path.Combine(common, "European Truck", "bin", "win_x64");
+        Directory.CreateDirectory(folder);
+        Directory.CreateDirectory(Path.Combine(steam, "steamapps"));
+        string expected = Path.Combine(folder, Profiles.Truck.Process);
+        File.WriteAllText(expected, "");
+        string vdf = Path.Combine(steam, "steamapps", "libraryfolders.vdf");
+        string escaped = library.Replace(@"\", @"\\");
+        File.WriteAllText(vdf, $"\"libraryfolders\"\n{{\n  \"1\"\n  {{\n   \"path\" \"{escaped}\"\n  }}\n}}");
+        Require(GameExecutable.Discover(Profiles.Truck, [steam]) == expected, "读取 VDF 异盘、中文、空格路径");
+        File.WriteAllText(vdf, $"\"LibraryFolders\"\n{{\n   \"1\" \"{escaped}\"\n}}");
+        Require(GameExecutable.Discover(Profiles.Truck, [steam]) == expected, "读取旧版 VDF");
+        var profile = Profiles.Truck with { Executable = expected };
+        string profiles = Path.Combine(scratch, "paths");
+        new Profiles(profiles).Save(profile);
+        Require(new Profiles(profiles).Games.First(g => g.Id == profile.Id).Executable == expected, "程序路径重开仍保留");
+        string extraDir = Path.Combine(common, "另一份副本");
+        Directory.CreateDirectory(extraDir);
+        File.WriteAllText(Path.Combine(extraDir, profile.Process), "");
+        Require(GameExecutable.Discover(profile, [steam]) is null, "同名程序有多个结果时交给用户选择");
+        checks.Add("防抢快捷开关：旧规则迁移、Steam 新旧库表与中文路径、路径持久化、暂停保留名单、恢复、外部改动与错误回滚通过模拟。");
+    }
+
     private static void TestDpi(MainWindow window, Telemetry sample, string folder, List<string> checks)
     {
+        var profiles = new Profiles(Path.Combine(folder, "dpi-profiles"));
+        window = new MainWindow(profiles, forVerification: true);
+        foreach (bool light in new[] { false, true })
         foreach (int dpi in new[] { 96, 120, 144 })
         {
-            foreach (string page in new[] { "home", "fh4", "ets2", "settings", "home-narrow" })
+            profiles.Save(profiles.Settings with { Light = light });
+            foreach (string page in new[] { "home", "fh4", "ets2", "settings", "home-narrow", "home-16x10" })
             {
-                int width = page == "home-narrow" ? 1380 : 1920;
-                int height = page == "home-narrow" ? 860 : 1040;
-                var view = window.VerifyPage(page == "home-narrow" ? "home" : page, sample);
+                int width = page == "home-narrow" ? 1380 : page == "home-16x10" ? 1600 : 1920;
+                int height = page == "home-narrow" ? 1140 : page == "home-16x10" ? 1000 : 1080;
+                var state = sample with { Live = false, Game = "", OutputRate = 0 };
+                var view = window.VerifyPage(page.StartsWith("home") ? "home" : page, state);
                 var canvas = (Canvas)view;
                 var viewport = (FrameworkElement)window.Content;
                 var dip = new Size(width * 96.0 / dpi, height * 96.0 / dpi);
@@ -132,10 +218,22 @@ internal static partial class Verification
                 var bounds = canvas.TransformToAncestor(viewport).TransformBounds(new Rect(canvas.RenderSize));
                 Require(bounds.Left >= -0.01 && bounds.Top >= -0.01 && bounds.Right <= dip.Width + 0.01 &&
                     bounds.Bottom <= dip.Height + 0.01, "完整页面可见 " + page + "/" + dpi);
+                var (header, sidebar, status) = window.VerifyShell;
+                Rect headerBounds = header.TransformToAncestor(viewport).TransformBounds(new Rect(header.RenderSize));
+                Rect sidebarBounds = sidebar.TransformToAncestor(viewport).TransformBounds(new Rect(sidebar.RenderSize));
+                Require(headerBounds == new Rect(0, 0, dip.Width, 54) &&
+                    sidebarBounds == new Rect(0, 54, 216, dip.Height - 54), "标题与导航贴满窗口 " + page + "/" + dpi);
+                Require(bounds.Left >= 216 && bounds.Top >= 54, "工作区与导航和标题无重叠");
+                var statusBounds = status.TransformToAncestor(viewport).TransformBounds(new Rect(status.RenderSize));
+                var statusText = new FormattedText(status.Text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+                    new Typeface(status.FontFamily, status.FontStyle, status.FontWeight, status.FontStretch),
+                    status.FontSize, status.Foreground, dpi / 96.0);
+                Require(status.Text == "● 已就绪 · 切进游戏输出" && statusText.WidthIncludingTrailingWhitespace < status.ActualWidth &&
+                    statusBounds.Left >= 0 && statusBounds.Right <= dip.Width, "待机文案完整显示");
                 if (page.StartsWith("home", StringComparison.Ordinal))
                 {
                     var right = canvas.Children.OfType<CutPanel>()
-                        .Where(p => Canvas.GetLeft(p) >= 1263).ToArray();
+                        .Where(p => Canvas.GetLeft(p) >= 1047).ToArray();
                     Require(right.Length == 3, "首页右栏三个面板");
                     foreach (var panel in right)
                     {
@@ -146,6 +244,11 @@ internal static partial class Verification
                             Require(Canvas.GetTop(element) + element.ActualHeight <= panel.ActualHeight + 0.01, "右栏控件高度");
                         }
                     }
+                    var stage = canvas.Children.OfType<CutPanel>().Select(panel => (Canvas)panel.Child)
+                        .Single(panel => panel.Children.OfType<Gauge>().Any());
+                    var gauge = stage.Children.OfType<Gauge>().Single();
+                    var note = stage.Children.OfType<TextBlock>().Single(t => t.Text.StartsWith("当前没有白名单游戏"));
+                    Require(Canvas.GetTop(gauge) + gauge.ActualHeight <= Canvas.GetTop(note), "盘面与底部状态说明不重叠");
                     var angle = canvas.Children.OfType<CutPanel>().SelectMany(p => ((Canvas)p.Child).Children.OfType<TextBlock>())
                         .Single(t => t.Text == "-450.0°");
                     var digits = new FormattedText(angle.Text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
@@ -157,11 +260,24 @@ internal static partial class Verification
                 bitmap.Render(viewport);
                 var encoder = new PngBitmapEncoder();
                 encoder.Frames.Add(BitmapFrame.Create(bitmap));
-                using var file = File.Create(Path.Combine(folder, $"V1.1-{dpi * 100 / 96}-{page}.png"));
+                using var file = File.Create(Path.Combine(folder, $"V1.2-{(light ? "light" : "dark")}-{dpi * 100 / 96}-{page}.png"));
                 encoder.Save(file);
             }
         }
-        checks.Add("界面：真实 WPF 生成 100/125/150% 共 15 张渲染图（含窄窗）。检查整页边界、右栏控件边界和 -450.0° 数字间距。");
+        foreach (var (state, expected) in new (Telemetry, string)[]
+        {
+            (new("未启动"), "未启动"),
+            (sample with { Stage = 0, Live = false, Fresh = false }, "待校准"),
+            (sample with { Live = false }, "待命 · 松开扳机开始"),
+            (sample, "方向盘输出中"),
+            (sample with { Live = false, ResumePending = true }, "保护暂停"),
+            (sample with { Live = false, Recenter = true }, "等待手动回中")
+        })
+        {
+            window.VerifyPage("home", state);
+            Require(window.VerifyShell.OutputState.Text == "● " + expected, "标题栏状态：" + expected);
+        }
+        checks.Add("界面：真实 WPF 生成 100/125/150% 深浅两主题共 36 张渲染图（含 16:9、16:10 和窄窗）。检查贴边、状态文字、右栏控件边界和 -450.0° 数字间距。");
     }
 }
 

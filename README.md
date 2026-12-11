@@ -1,19 +1,25 @@
 # Pad2Wheel
 
-Pad2Wheel 用 GameSir G7 Pro 手柄自带的体感模拟最高 900° 的方向盘。它通过 vJoy 输出转向、油门、刹车和常用按键，适用于 Windows 11 x64 和 G7 Pro 的 2.4 GHz 无线接收器。
+Pad2Wheel 用 GameSir G7 Pro 自带体感模拟最高 900° 的方向盘。Windows 11 x64 上通过 vJoy 输出转向、油门、刹车和常用按键，主要测试 G7 Pro 的 2.4 GHz 无线接收器。
 
-V1.1 针对 Steam 版《极限竞速：地平线 4》和《欧洲卡车模拟 2》提供配置备份、导入和恢复。可按游戏启用已安装的 HidHide，避免实体手柄与虚拟方向盘同时输入。
+V1.3 支持为 Steam 版《极限竞速：地平线 4》和《欧洲卡车模拟 2》导入、备份和还原键位，也可自定义游戏和按游戏开启防抢输入。换电脑继续开发时，先看[交接与待验证清单](docs/HANDOFF.md)。
 
 ## 从源码构建
 
-需要 Windows 11 x64、PowerShell 和 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)。在仓库根目录运行：
+需要 Windows 11 x64、PowerShell 和 [.NET 10 x64 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)。在仓库根目录运行：
 
 ```powershell
 powershell -NoProfile -File .\desktop-v1\Service\Build.ps1
 dotnet build .\desktop-v1\G7Pro.csproj -c Release
 ```
 
-构建完成后，打开 `desktop-v1\bin\Release\net10.0-windows\G7Pro.exe`。游戏输出需要已安装的 [vJoy 2.2.2.0](https://github.com/BrunnerInnovation/vJoy/releases/tag/v2.2.2.0)。在软件里启动体感时，Windows 会提示允许启动临时服务。完成 60° 校准和回中后，切到所选游戏即可试跑。试完从软件内点「安全停止并退出」。
+构建完成后，打开 `desktop-v1\bin\Release\net10.0-windows\G7Pro.exe`。上面的构建命令生成开发版。需要把运行库一起打进测试目录时，先构建体感服务，再运行：
+
+```powershell
+dotnet publish .\desktop-v1\G7Pro.csproj -c Release -r win-x64 --self-contained true -o .\artifacts\Pad2Wheel
+```
+
+游戏输出需独立安装 [vJoy 2.2.2.0](https://github.com/BrunnerInnovation/vJoy/releases/tag/v2.2.2.0)。如需防抢，再装官方 [HidHide](https://github.com/nefarius/HidHide/releases)。启动体感时，Windows 会请求授权启动临时服务。完成 60° 校准和回中，再切到已加入白名单的游戏。试完在软件内点「安全停止并退出」。
 
 ## 本机自测
 
@@ -24,4 +30,6 @@ Get-Content -LiteralPath (Join-Path $checkDir '本机验收.txt') -Encoding UTF8
 if ($check.ExitCode -ne 0) { throw 'Pad2Wheel 自测失败' }
 ```
 
-本机自测覆盖校准、断流保护、退出顺序、隔离规则模拟和界面渲染。V1.1 的真实防抢、欧卡键位与断流恢复仍待游戏机复测。
+自测覆盖校准、断流保护、退出顺序、配置读写、防抢规则模拟和界面渲染。实机通过与待测项见交接清单。
+
+[《地平线 4》震动试验](m1-wheel/FH4-震动试验/README.md)可独立构建和运行，目前待 2.4G 手柄实测。

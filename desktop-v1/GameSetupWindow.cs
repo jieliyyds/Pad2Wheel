@@ -12,7 +12,8 @@ namespace G7Pro;
 
 internal sealed partial class MainWindow
 {
-    private InputIsolation isolation;
+    private readonly InputIsolation isolation;
+    private bool isolationBusy;
 
     private void SetupActions(Canvas binding, GameProfile game)
     {
@@ -30,11 +31,166 @@ internal sealed partial class MainWindow
         }
 
         Add(binding, new Border { Background = colors.Edge }, 24, 132, 479, 1);
-        Add(binding, Text("防止手柄抢输入", 17, strong: true), 24, 148, 277);
-        Add(binding, Text(isolation.SavedFor(game.Id) ? "已保存开启状态" : game.Id == "fh4" ? "已有实机验证" : "默认关闭，按需开启",
-            12, colors.Muted), 24, 177, 260, 26);
-        Add(binding, Action("查看 / 切换", () => OpenIsolation(game)), 326, 145, 177, 38);
-        Add(binding, new Border { Background = colors.Edge }, 24, 210, 479, 1);
+        Add(binding, Text("防止手柄抢输入", 17, strong: true), 24, 148, 263);
+        var state = IsolationState(game.Id, out string error);
+        var summary = Text(error ?? (state.Paused && state.Configured ? "已配置 · 总闸已暂停" :
+            state.Configured ? "已配置" : "关闭 · 按需开启"), 12, error is null ? colors.Muted : colors.Warm);
+        Add(binding, summary, 24, 173, 380, 32);
+        string executable = state.File ?? game.Executable;
+        var path = Text(executable is null ? "未选择主程序" : "已记住主程序：" + Path.GetFileName(executable), 13, colors.Muted);
+        path.TextWrapping = TextWrapping.NoWrap;
+        path.ToolTip = executable;
+        Add(binding, path, 24, 212, 246, 25);
+        if (!verifying) binding.Loaded += async (_, _) =>
+        {
+            try
+            {
+                await Task.Run(() => isolation.CheckRules());
+                if (executable is null && await Task.Run(() => GameExecutable.Discover(game)) is { } found)
+                {
+                    path.Text = Path.GetFileName(found) + " · 自动找到";
+                    path.ToolTip = found;
+                }
+            }
+            catch (Exception failure)
+            {
+                string message = ConfigError(failure);
+                summary.Text = message == "HidHide 已有生效规则。" ?
+                    "HidHide 已有生效规则。若开过旧试验包，请先撤回旧规则。" : message;
+                summary.ToolTip = summary.Text;
+                summary.Foreground = colors.Warm;
+            }
+        };
+        var toggle = Action(state.Configured ? "关" : "开", () => ChangeIsolation(game.Id, false), state.Configured,
+            tip: state.Configured ? "关闭这款游戏的防抢输入" : "开启这款游戏的防抢输入");
+        toggle.IsEnabled = error is null && game.Process.Length > 0;
+        Add(binding, toggle, 423, 145, 80, 38);
+        var choose = Action(executable is null ? "选择程序" : "重选程序", () =>
+        {
+            if (Profiles.IsCustom(game.Id) && !isolation.SavedFor(game.Id))
+            {
+                if (isolationBusy || engine.Busy) { Banner("请先停止体感服务，再选择主程序。"); return; }
+                EditGame(Find(game.Id));
+            }
+            else ChangeIsolation(game.Id, true);
+        });
+        choose.IsEnabled = error is null;
+        Add(binding, choose, 271, 206, 91, 31);
+        Add(binding, Action("HidHide 官方页面", () =>
+            Process.Start(new ProcessStartInfo(InputIsolation.DownloadPage) { UseShellExecute = true })), 370, 206, 133, 31);
+        Add(binding, new Border { Background = colors.Edge }, 24, 242, 479, 1);
+    }
+
+    private InputIsolation.SwitchState IsolationState(string gameId, out string error)
+    {
+        try
+        {
+            error = null;
+            return isolation.Saved(gameId);
+        }
+        catch (Exception failure)
+        {
+            error = ConfigError(failure);
+            return new(false, false, null, false);
+        }
+    }
+
+    private void AddIsolationMaster(Canvas host)
+    {
+        var state = IsolationState(null, out string error);
+        Add(host, Text("防抢总闸", 14, strong: true), 20, 179, 170);
+        Add(host, Text(error is not null ? "防抢备份需要检查" : !state.HasGames ? "未配置游戏防抢" :
+            state.Paused ? "已暂停 · 保留游戏名单" : "生效中", 12, error is null ? colors.Muted : colors.Warm), 20, 205, 206, 34);
+        var toggle = Action(state.Paused ? "恢复" : "暂停", () => ToggleIsolationMaster(), tip: "暂停或恢复全部游戏的防抢输入");
+        toggle.IsEnabled = state.HasGames && error is null;
+        if (error is not null) toggle.ToolTip = error;
+        ToolTipService.SetShowOnDisabled(toggle, true);
+        Add(host, toggle, 219, 180, 72, 32);
+    }
+
+    private async void ToggleIsolationMaster()
+    {
+        await RunIsolation(async () =>
+        {
+            return await Task.Run(() => WithIsolationLock(() =>
+                isolation.Pause(!isolation.Saved(null).Paused, requireStopped: ServiceAccess.RequireStopped)));
+        });
+    }
+
+    private async void ChangeIsolation(string id, bool reselect)
+    {
+        await RunIsolation(async () =>
+        {
+            var game = Find(id);
+            var saved = isolation.Saved(id);
+            if (GameConfig.Running(game.Process)) return "请退出这款游戏，再切换防抢输入或选择程序。";
+            string file = saved.File ?? game.Executable;
+            if (!reselect && saved.Configured)
+            {
+                if (GameExecutable.IsMatch(game, file)) SaveExecutable(id, file);
+                return await Task.Run(() => WithIsolationLock(() =>
+                    isolation.Change(game, null, false, requireStopped: ServiceAccess.RequireStopped)));
+            }
+
+            if (!reselect && (!GameExecutable.IsMatch(game, file) || !File.Exists(file)))
+                file = await Task.Run(() => GameExecutable.Discover(game));
+            if (reselect || file is null)
+            {
+                var picker = new OpenFileDialog
+                {
+                    FileName = game.Process, Filter = $"游戏主程序|{game.Process}", CheckFileExists = true,
+                    InitialDirectory = GameExecutable.IsMatch(game, file) ? Path.GetDirectoryName(file) : ""
+                };
+                if (picker.ShowDialog(this) != true) return null;
+                file = picker.FileName;
+            }
+            if (!GameExecutable.IsMatch(game, file))
+                return "请选择这款游戏的主程序 " + game.Process + "。";
+            if (reselect && !saved.Configured)
+            {
+                SaveExecutable(id, file);
+                return "已记住这款游戏的主程序。";
+            }
+            string result = await Task.Run(() => WithIsolationLock(() =>
+                isolation.Change(game, file, true, requireStopped: ServiceAccess.RequireStopped)));
+            try { SaveExecutable(id, file); }
+            catch (Exception failure) { result += "\n防抢名单已记住路径。另存到游戏配置时遇到问题：" + ConfigError(failure); }
+            return result;
+        });
+    }
+
+    private static string WithIsolationLock(Func<string> change)
+    {
+        // Same lock as the virtual wheel and service shutdown, including other app instances.
+        using var lockout = new Mutex(false, @"Global\OpenBot.G7ProWheelM1.Control");
+        if (!TryTake(lockout))
+            throw new InvalidOperationException("请停止正在运行的方向盘或等待防抢操作完成，再切换。");
+        try { return change(); }
+        finally { lockout.ReleaseMutex(); }
+    }
+
+    private void SaveExecutable(string id, string file)
+    {
+        var game = Find(id);
+        if (game.Executable != file)
+        {
+            store.Save(game with { Executable = file });
+            Route();
+        }
+    }
+
+    private async Task RunIsolation(Func<Task<string>> change)
+    {
+        if (isolationBusy) return;
+        if (engine.Busy) { Banner("请先停止体感服务，再切换防抢输入。"); return; }
+        isolationBusy = true;
+        string message;
+        try { message = await change(); }
+        catch (Exception error) { message = ConfigError(error); }
+        finally { isolationBusy = false; }
+        if (closing || message is null) return;
+        Rebuild();
+        Banner(message);
     }
 
     private async void OpenGameConfig(GameProfile game, bool restore)
@@ -104,62 +260,10 @@ internal sealed partial class MainWindow
         _ => Engine.Friendly(error)
     };
 
-    private async void OpenIsolation(GameProfile game)
-    {
-        string status;
-        try { status = await Task.Run(() => isolation.Status(game.Id)); }
-        catch (Exception error) { status = ConfigError(error); }
-        if (closing) return;
-        var dialog = Dialog("防止手柄抢输入", 618, 322);
-        var body = (Canvas)dialog.Content;
-        Add(body, Text(game.Name, 18, strong: true), 24, 65, 558, 28);
-        Add(body, Text(status, 14, colors.Accent), 24, 98, 563, 52);
-        Add(body, Text("开启后，仅这款游戏看不到原手柄。切换前请退出游戏并停止体感。切换后请拔插原 USB 口。", 14, colors.Muted),
-            24, 156, 563, 52);
-        if (game.Id != "fh4")
-            Add(body, Text("这款游戏的防抢输入还待实机验证。", 13, colors.Warm), 24, 212, 563, 25);
-        async Task Change(bool enable)
-        {
-            if (engine.Busy) { Banner("请先停止体感服务，再切换防抢输入。"); return; }
-            string executable = null;
-            if (enable)
-            {
-                if (game.Process.Length == 0) { Banner("请先填写游戏的主程序文件名。"); return; }
-                var picker = new OpenFileDialog { FileName = game.Process, Filter = $"游戏主程序|{game.Process}", CheckFileExists = true };
-                if (picker.ShowDialog(dialog) != true) return;
-                executable = picker.FileName;
-            }
-            dialog.IsEnabled = false;
-            try
-            {
-                string result = await Task.Run(() => isolation.Change(game, executable, enable));
-                dialog.Close();
-                Rebuild();
-                Banner(result);
-            }
-            catch (Exception error) { dialog.IsEnabled = true; Banner(ConfigError(error)); }
-        }
-
-        Add(body, Action("HidHide 官方页面", () => Process.Start(new ProcessStartInfo(InputIsolation.DownloadPage) { UseShellExecute = true })),
-            24, 257, 156, 37);
-        Add(body, Action("关闭并还原", async () => await Change(false)), 327, 257, 122, 37);
-        Add(body, Action("选择程序并开启", async () => await Change(true), true), 460, 257, 132, 37);
-        dialog.ShowDialog();
-    }
-
-    private static FrameworkElement FitPage(Canvas page) => new Grid
-    {
-        ClipToBounds = true,
-        Background = page.Background,
-        Children = { new Viewbox { Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly, Child = page } }
-    };
-
     private void FitWorkingArea()
     {
         if (hook is null || WindowState != WindowState.Normal) return;
-        IntPtr monitor = MonitorFromWindow(hook.Handle, 2);
-        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
-        if (monitor == IntPtr.Zero || !GetMonitorInfo(monitor, ref info)) return;
+        if (!TryMonitor(hook.Handle, out var info)) return;
         var dpi = VisualTreeHelper.GetDpi(this);
         double width = (info.Work.Right - info.Work.Left) / dpi.DpiScaleX;
         double height = (info.Work.Bottom - info.Work.Top) / dpi.DpiScaleY;
@@ -169,6 +273,32 @@ internal sealed partial class MainWindow
         Height = Math.Clamp(Height, MinHeight, height);
     }
 
+    // WindowChrome clips drawing to the monitor work area when maximized.
+    // Give WPF that same area for layout so controls above the taskbar remain reachable.
+    private bool SetMaximizedBounds(IntPtr window, IntPtr layout)
+    {
+        if (layout == IntPtr.Zero || !TryMonitor(window, out var info)) return false;
+        var sizes = Marshal.PtrToStructure<MinMaxInfo>(layout);
+        var dpi = VisualTreeHelper.GetDpi(this);
+        sizes.MaxPosition = new PixelPoint(info.Work.Left - info.Monitor.Left, info.Work.Top - info.Monitor.Top);
+        sizes.MaxSize = new PixelPoint(info.Work.Right - info.Work.Left, info.Work.Bottom - info.Work.Top);
+        sizes.MinTrack = new PixelPoint(
+            (int)Math.Ceiling(MinWidth * dpi.DpiScaleX), (int)Math.Ceiling(MinHeight * dpi.DpiScaleY));
+        Marshal.StructureToPtr(sizes, layout, false);
+        return true;
+    }
+
+    private static bool TryMonitor(IntPtr window, out MonitorInfo info)
+    {
+        IntPtr monitor = MonitorFromWindow(window, 2);
+        info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        return monitor != IntPtr.Zero && GetMonitorInfo(monitor, ref info);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PixelPoint(int x, int y) { internal int X = x, Y = y; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MinMaxInfo { internal PixelPoint Reserved, MaxSize, MaxPosition, MinTrack, MaxTrack; }
     [StructLayout(LayoutKind.Sequential)]
     private struct PixelRect { internal int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)]

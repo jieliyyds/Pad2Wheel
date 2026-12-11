@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 
@@ -210,6 +210,24 @@ namespace G7Probe
             last = frame.At;
             lastRate = Rate(frame);
             Centered = true;
+            return true;
+        }
+
+        internal bool TryResumeNearCenter(Frame frame)
+        {
+            // Gravity gives an angle within a single revolution. A gap far from
+            // the centered revolution must still be resolved by the driver.
+            if (!Centered || Math.Abs(angle) >= 180) return false;
+            Vec plane = Calibration.Project(frame.Accel, cal.Normal);
+            double length = frame.Accel.Length;
+            if (plane.Length < 0.70 * cal.OneG || length < 0.90 * cal.OneG || length > 1.10 * cal.OneG ||
+                (frame.Gyro - cal.Bias).Length * cal.Scale > 8)
+                return false;
+            double position = Calibration.Phase(zero, plane, cal.Normal);
+            if (Math.Abs(position) > 3) return false;
+            angle = position;
+            last = frame.At;
+            lastRate = Rate(frame);
             return true;
         }
 

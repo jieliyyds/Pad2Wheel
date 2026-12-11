@@ -110,49 +110,137 @@ internal sealed class HidHide : IHideRules
 internal sealed class InputIsolation(string root, Func<IHideRules> open = null)
 {
     internal const string DownloadPage = "https://github.com/nefarius/HidHide/releases/tag/v1.5.230.0";
-    private const string Replug = "把 2.4G 接收器拔下再插回原 USB 口，然后重新打开游戏。";
+    private const string Reopen = "已生效，重新打开游戏即可；如进游戏仍发现手柄和方向盘同时响应，再把 2.4G 接收器拔下插回原 USB 口。";
     private string Journal => Path.Combine(root, "input-isolation-v1.json");
     private sealed record GameRule(string Id, string File, string Native);
-    private sealed record SavedRules(HideRules Original, HideRules Current, GameRule[] Games, HideRules Pending = null);
+    private sealed record SavedRules(HideRules Original, HideRules Current, GameRule[] Games,
+        HideRules Pending = null, bool Paused = false, string[] Receiver = null);
 
-    internal bool SavedFor(string id)
+    internal record SwitchState(bool Configured, bool Paused, string File, bool HasGames);
+    internal SwitchState Saved(string id)
     {
-        try { return Load()?.Games.Any(g => g.Id == id) == true; }
-        catch (Exception) { return false; }
+        var saved = Load();
+        var game = saved?.Games.FirstOrDefault(g => g.Id == id);
+        return new(game is not null, saved?.Paused == true, game?.File, saved?.Games.Length > 0);
     }
 
-    internal string Status(string id)
+    internal bool SavedFor(string id) => Saved(id).Configured;
+
+    internal void CheckRules()
     {
         using var driver = (open ?? HidHide.Open)();
         var actual = driver.Read();
         var saved = Load();
-        if (saved?.Pending is not null) return "有未完成的操作";
-        if (saved is not null && !saved.Current.Same(actual)) return "HidHide 规则已在外部改动";
-        if (saved is null && actual.Active) return "HidHide 已有生效规则";
-        return saved?.Games.Any(g => g.Id == id) == true ? "已开启" : "关闭";
+        if (saved?.Pending is not null) throw new InvalidOperationException("上次切换未完成，再试一次可尝试恢复。");
+        if (saved is not null && !saved.Current.Same(actual))
+            throw new InvalidOperationException("HidHide 规则已在外部改动。");
+        if (saved is null && actual.Active) throw new InvalidOperationException("HidHide 已有生效规则。");
     }
 
     internal string Change(GameProfile game, string gameExe, bool enable, string[] devices = null,
-        Func<string, string> native = null, Func<string, bool> running = null)
+        Func<string, string> native = null, Func<string, bool> running = null, Action requireStopped = null)
     {
         if (string.IsNullOrEmpty(game.Process)) throw new InvalidOperationException("请先给游戏配置填写主程序文件名。");
         running ??= GameConfig.Running;
+        requireStopped?.Invoke();
         RequireClosed([game.Process], running);
-        if (enable)
+        using var driver = (open ?? HidHide.Open)();
+        var (saved, actual) = Recover(driver, running, game.Process);
+        if (saved is null)
         {
-            if (string.IsNullOrEmpty(gameExe) || !Path.GetFileName(gameExe).Equals(game.Process, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("请选择这一款游戏的主程序 " + game.Process + "。");
-            devices ??= GetReceiver();
-            if (!ValidReceiver(devices))
-                throw new InvalidOperationException("只支持当前连接的单只 G7 Pro 2.4G 接收器。请打开手柄并插回原 USB 口。");
+            if (!enable) return "这款游戏的防抢输入已关闭。";
+            if (actual.Active)
+                throw new InvalidOperationException("HidHide 已有生效规则。若正用此前的《地平线 4》试验包，请先运行修订包的「撤回FH4隔离」，再回来开启。");
+            saved = new(actual, actual, []);
         }
 
+        var games = saved.Games.Where(g => g.Id != game.Id).ToList();
+        string[] receiver = saved.Receiver ?? saved.Current.Devices;
+        if (enable)
+        {
+            if (!GameExecutable.IsMatch(game, gameExe))
+                throw new InvalidOperationException("请选择这一款游戏的主程序 " + game.Process + "。");
+            if (!saved.Paused)
+            {
+                devices ??= GetReceiver();
+                RequireReceiver(devices, saved.Games.Length == 0 ? null : receiver);
+                receiver = devices;
+            }
+            var rule = Resolve(game.Id, gameExe, native);
+            if (games.Any(g => g.Native.Equals(rule.Native, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("这个主程序已用于另一款游戏的防抢输入。");
+            games.Add(rule);
+        }
+        else if (games.Count == saved.Games.Length) return "这款游戏的防抢输入已关闭。";
+
+        bool paused = saved.Paused && games.Count > 0;
+        var next = paused || games.Count == 0 ? saved.Original : ActiveRules(games, receiver);
+        requireStopped?.Invoke();
+        RequireClosed(saved.Games.Select(g => g.File).Concat(games.Select(g => g.File)).Append(game.Process), running);
+        Commit(driver, saved, saved with { Current = next, Games = games.ToArray(), Paused = paused, Receiver = receiver });
+        if (paused) return (enable ? "已加入防抢名单。" : "已从防抢名单移除。") + "恢复防抢总闸后，新设置会生效。";
+        return (enable ? "已为这款游戏开启防抢输入。" : "已关闭这款游戏的防抢输入。") + Reopen;
+    }
+
+    internal string Pause(bool pause, string[] devices = null, Func<string, string> native = null,
+        Func<string, bool> running = null, Action requireStopped = null)
+    {
+        running ??= GameConfig.Running;
+        requireStopped?.Invoke();
         using var driver = (open ?? HidHide.Open)();
+        var (saved, _) = Recover(driver, running);
+        if (saved is null || saved.Games.Length == 0) return "未配置游戏防抢。";
+        if (saved.Paused == pause) return pause ? "防抢总闸已暂停。" : "防抢总闸已恢复。";
+
+        RequireClosed(saved.Games.Select(g => g.File), running);
+        string[] receiver = saved.Receiver ?? saved.Current.Devices;
+        var games = saved.Games;
+        if (!pause)
+        {
+            devices ??= GetReceiver();
+            RequireReceiver(devices, receiver);
+            games = games.Select(g => Resolve(g.Id, g.File, native)).ToArray();
+            if (games.Select(g => g.Native).Distinct(StringComparer.OrdinalIgnoreCase).Count() != games.Length)
+                throw new InvalidOperationException("防抢名单中有重复的主程序，请在相应游戏页重新选择。");
+        }
+        requireStopped?.Invoke();
+        RequireClosed(games.Select(g => g.File), running);
+        Commit(driver, saved, saved with { Current = pause ? saved.Original : ActiveRules(games, receiver),
+            Games = games, Paused = pause, Receiver = receiver });
+        return (pause ? "防抢总闸已暂停，已保留游戏名单。" : "已恢复防抢总闸。") + Reopen;
+    }
+
+    private static GameRule Resolve(string id, string executable, Func<string, string> native)
+    {
+        if (!File.Exists(executable))
+            throw new InvalidOperationException("找不到 " + Path.GetFileName(executable) + "，请到游戏页重新选择程序。");
+        string path = Path.GetFullPath(executable);
+        string resolved = (native ?? HidHide.NativePath)(path);
+        if (!Path.GetFileName(path).Equals(Path.GetFileName(resolved), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("该文件指向其他程序，请选择游戏主程序本身。");
+        return new(id, path, resolved);
+    }
+
+    private static HideRules ActiveRules(IEnumerable<GameRule> games, string[] devices) =>
+        new(true, true, games.Select(g => g.Native).ToArray(), devices);
+
+    private static void RequireReceiver(string[] devices, string[] expected)
+    {
+        if (!ValidReceiver(devices))
+            throw new InvalidOperationException("只支持当前连接的单只 G7 Pro 2.4G 接收器。请打开手柄并插回原 USB 口。");
+        if (expected is not null && !HideRules.SetEquals(devices, expected))
+            throw new InvalidOperationException("接收器与已保存规则不一致。请使用原 USB 口，或先关闭已有的游戏开关。");
+    }
+
+    private (SavedRules Saved, HideRules Actual) Recover(IHideRules driver, Func<string, bool> running, string process = "")
+    {
         var actual = driver.Read();
         var saved = Load();
         if (saved?.Pending is { } pending)
         {
-            RequireClosed(saved.Games.Select(g => g.File).Append(game.Process), running);
+            var affected = saved.Games.Select(g => g.File).Append(process);
+            if (pending.Active) affected = affected.Concat(pending.Apps);
+            RequireClosed(affected, running);
             if (!Steps(saved.Current, pending).SelectMany(state => Steps(state, saved.Current)).Any(rule => rule.Same(actual)))
                 throw new InvalidOperationException("上次操作未完成，且规则已经在外部改动。请检查 HidHide 设置。");
             Apply(driver, actual, saved.Current);
@@ -160,47 +248,29 @@ internal sealed class InputIsolation(string root, Func<IHideRules> open = null)
             Save(saved);
             actual = saved.Current;
         }
-        if (saved is null)
-        {
-            if (!enable) return "此游戏的开关已经关闭。";
-            if (actual.Active)
-                throw new InvalidOperationException("HidHide 已有生效规则。若正用此前的《地平线 4》试验包，请先运行修订包的「撤回FH4隔离」，再回来开启。");
-            saved = new(actual, actual, []);
-        }
-        if (!saved.Current.Same(actual))
+        if (saved is not null && !saved.Current.Same(actual))
             throw new InvalidOperationException("HidHide 规则已在外部改动。请核对原有设置，再切换开关。");
+        return (saved, actual);
+    }
 
-        var games = saved.Games.Where(g => g.Id != game.Id).ToList();
-        if (enable)
-        {
-            if (saved.Games.Length > 0 && !HideRules.SetEquals(devices, actual.Devices))
-                throw new InvalidOperationException("接收器与当前规则不一致。请使用原 USB 口，或先关闭已有的游戏开关。");
-            gameExe = Path.GetFullPath(gameExe);
-            string path = (native ?? HidHide.NativePath)(gameExe);
-            if (games.Any(g => string.Equals(g.Native, path, StringComparison.OrdinalIgnoreCase)))
-                throw new InvalidOperationException("这个主程序已用于另一款游戏的隔离。");
-            games.Add(new(game.Id, gameExe, path));
-        }
-        if (!enable && games.Count == saved.Games.Length) return "此游戏的开关已经关闭。";
-        var next = games.Count == 0 ? saved.Original : new HideRules(true, true,
-            games.Select(g => g.Native).ToArray(), enable ? devices : actual.Devices);
-        if (actual.Same(next)) return (enable ? "此游戏的开关已开启。" : "此游戏的开关已关闭。") + Replug;
-
-        RequireClosed(saved.Games.Select(g => g.File).Concat(games.Select(g => g.File)), running);
-        Save(saved with { Pending = next });
+    private void Commit(IHideRules driver, SavedRules saved, SavedRules next)
+    {
+        if (!driver.Read().Same(saved.Current))
+            throw new InvalidOperationException("HidHide 规则已在外部改动，切换已停止。");
+        Save(saved with { Pending = next.Current });
         try
         {
-            Apply(driver, actual, next);
-            if (games.Count == 0) File.Delete(Journal);
-            else Save(saved with { Current = next, Games = games.ToArray(), Pending = null });
+            Apply(driver, saved.Current, next.Current);
+            if (next.Games.Length == 0) File.Delete(Journal);
+            else Save(next with { Pending = null });
         }
         catch
         {
             try
             {
                 var partial = driver.Read();
-                if (!Steps(actual, next).Any(state => state.Same(partial))) throw new InvalidOperationException();
-                Apply(driver, partial, actual);
+                if (!Steps(saved.Current, next.Current).Any(state => state.Same(partial))) throw new InvalidOperationException();
+                Apply(driver, partial, saved.Current);
                 Save(saved with { Pending = null });
             }
             catch (Exception)
@@ -209,8 +279,6 @@ internal sealed class InputIsolation(string root, Func<IHideRules> open = null)
             }
             throw new InvalidOperationException("切换未完成，已读回确认恢复到切换前的规则。");
         }
-
-        return (enable ? "已为这款游戏开启防抢输入。" : "已关闭这款游戏的防抢输入。") + Replug;
     }
 
     private static IEnumerable<HideRules> Steps(HideRules before, HideRules after)
@@ -248,6 +316,8 @@ internal sealed class InputIsolation(string root, Func<IHideRules> open = null)
         var saved = JsonSerializer.Deserialize<SavedRules>(File.ReadAllBytes(Journal));
         if (saved?.Original is not { Active: false } || saved.Current is null || saved.Games is null)
             throw new InvalidOperationException("输入隔离备份格式不正确。");
+        if (saved.Paused && (!saved.Current.Same(saved.Original) || !ValidReceiver(saved.Receiver)))
+            throw new InvalidOperationException("暂停时的防抢备份不完整，请保留备份并检查设置。");
         return saved;
     }
 
@@ -269,7 +339,8 @@ internal sealed class InputIsolation(string root, Func<IHideRules> open = null)
 
     private static void RequireClosed(IEnumerable<string> games, Func<string, bool> running)
     {
-        if (games.Select(Path.GetFileName).Distinct(StringComparer.OrdinalIgnoreCase).Any(running))
+        if (games.Select(Path.GetFileName).Where(name => !string.IsNullOrEmpty(name))
+            .Distinct(StringComparer.OrdinalIgnoreCase).Any(running))
             throw new InvalidOperationException("请先退出要切换规则的游戏，再操作。");
     }
 

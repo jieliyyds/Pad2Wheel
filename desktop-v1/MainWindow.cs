@@ -23,6 +23,10 @@ internal sealed partial class MainWindow : Window
     private readonly DispatcherTimer timer;
     private Colorset colors;
     private Canvas canvas;
+    private readonly bool verifying;
+    private Grid shell;
+    private Border titleBar, navigation;
+    private Viewbox workspace;
     private string page = "home";
     private string selected;
     private bool closing, clearing;
@@ -82,6 +86,7 @@ internal sealed partial class MainWindow : Window
         """);
     internal MainWindow(Profiles profiles, bool forVerification = false)
     {
+        verifying = forVerification;
         store = profiles;
         isolation = new InputIsolation(store.Root);
         selected = store.Games.FirstOrDefault(g => g.Id == store.Settings.Selected)?.Id ?? "fh4";
@@ -124,6 +129,9 @@ internal sealed partial class MainWindow : Window
         }
     }
 
+    internal (FrameworkElement TitleBar, FrameworkElement Navigation, TextBlock OutputState) VerifyShell =>
+        (titleBar, navigation, outputState);
+
     internal FrameworkElement VerifyPage(string target, Telemetry picture)
     {
         showSample = true;
@@ -153,11 +161,27 @@ internal sealed partial class MainWindow : Window
         trace = null;
         matchLabel = null;
         drawnFrame = lastVisualTick = 0;
-        canvas = new Canvas { Width = 1600, Height = 1000, Background = colors.Canvas, ClipToBounds = true };
-        Content = FitPage(canvas);
-
-        Header();
-        Sidebar();
+        canvas = new Canvas { Width = 1384, Height = 946, ClipToBounds = true };
+        workspace = new Viewbox
+        {
+            Stretch = Stretch.Uniform,
+            VerticalAlignment = VerticalAlignment.Top, Child = canvas
+        };
+        shell = new Grid { Background = colors.Canvas, ClipToBounds = true };
+        shell.RowDefinitions.Add(new RowDefinition { Height = new GridLength(54) });
+        shell.RowDefinitions.Add(new RowDefinition());
+        shell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(216) });
+        shell.ColumnDefinitions.Add(new ColumnDefinition());
+        titleBar = Header();
+        navigation = Sidebar();
+        Grid.SetColumnSpan(titleBar, 2);
+        Grid.SetRow(navigation, 1);
+        Grid.SetRow(workspace, 1);
+        Grid.SetColumn(workspace, 1);
+        shell.Children.Add(titleBar);
+        shell.Children.Add(navigation);
+        shell.Children.Add(workspace);
+        Content = shell;
         if (page == "home") Home();
         else if (page == "settings") Settings();
         else
@@ -169,12 +193,11 @@ internal sealed partial class MainWindow : Window
         Refresh();
     }
 
-    private void Header()
+    private Border Header()
     {
-        var header = new Canvas { Background = colors.Panel };
+        var header = new DockPanel { Background = colors.Panel };
         header.MouseLeftButtonDown += (_, args) =>
         {
-            if (args.OriginalSource is Button) return;
             if (args.ClickCount == 2) ToggleSize();
             else if (args.ButtonState == MouseButtonState.Pressed)
             {
@@ -182,20 +205,45 @@ internal sealed partial class MainWindow : Window
                 catch (InvalidOperationException) { }
             }
         };
-        Add(canvas, header, 0, 0, 1600, 54);
-        var mark = new PathIcon(colors.Accent, "M 0,15 L 9,2 H 16 L 7,15 Z M 10,15 L 19,2 H 26 L 17,15 Z M 20,15 L 29,2 H 36 L 27,15 Z");
-        Add(header, mark, 19, 19, 34, 15);
-        Add(header, Text("G7 PRO", 27, digits: true, strong: true), 63, 8, 112);
-        Add(header, Text("无线虚拟方向盘", 13, colors.Muted), 182, 20, 180);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 14, 0) };
+        DockPanel.SetDock(actions, Dock.Right);
+        header.Children.Add(actions);
         connected = Text("", 13, colors.Muted);
         outputState = Text("", 13, colors.Muted);
-        Add(header, connected, 1043, 19, 145);
-        Add(header, outputState, 1200, 19, 177);
-        Add(header, Action("◐", () => UpdateSettings(store.Settings with { Light = !store.Settings.Light }, true), chrome: true, tip: "切换深浅主题"), 1388, 9, 38, 34);
-        Add(header, Action("−", () => WindowState = WindowState.Minimized, chrome: true, tip: "最小化"), 1439, 9, 36, 34);
-        Add(header, Action("□", ToggleSize, chrome: true, tip: "最大化或还原"), 1487, 9, 36, 34);
-        Add(header, Action("×", Close, chrome: true, tip: "安全退出"), 1536, 9, 37, 34);
-        Add(canvas, new Border { Background = colors.Edge }, 0, 54, 1600, 1);
+        foreach (var status in new[] { connected, outputState })
+        {
+            status.VerticalAlignment = VerticalAlignment.Center;
+            status.TextWrapping = TextWrapping.NoWrap;
+            status.Width = status == connected ? 126 : 185;
+            actions.Children.Add(status);
+        }
+        void AddControl(string label, string tip, Action run)
+        {
+            var button = Action(label, run, chrome: true, tip: tip);
+            button.Width = 40;
+            button.Height = 34;
+            button.Margin = new Thickness(2, 0, 0, 0);
+            actions.Children.Add(button);
+        }
+        AddControl("◐", "切换深浅主题", () => UpdateSettings(store.Settings with { Light = !store.Settings.Light }, true));
+        AddControl("−", "最小化", () => WindowState = WindowState.Minimized);
+        AddControl("□", "最大化或还原", ToggleSize);
+        AddControl("×", "安全退出", Close);
+
+        var branding = new DockPanel { Margin = new Thickness(19, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
+        branding.Children.Add(new PathIcon(colors.Accent, "M 0,15 L 9,2 H 16 L 7,15 Z M 10,15 L 19,2 H 26 L 17,15 Z M 20,15 L 29,2 H 36 L 27,15 Z")
+            { Width = 35, Height = 15, Margin = new Thickness(0, 0, 10, 0) });
+        var brand = Text("G7 PRO", 27, digits: true, strong: true);
+        brand.TextWrapping = TextWrapping.NoWrap;
+        brand.Margin = new Thickness(0, 0, 14, 0);
+        branding.Children.Add(brand);
+        var description = Text("无线虚拟方向盘", 13, colors.Muted);
+        description.VerticalAlignment = VerticalAlignment.Center;
+        description.TextWrapping = TextWrapping.NoWrap;
+        branding.Children.Add(description);
+        header.Children.Add(branding);
+        return new Border { BorderBrush = colors.Edge, BorderThickness = new Thickness(0, 0, 0, 1), Child = header };
     }
 
     private void ToggleSize()
@@ -204,10 +252,24 @@ internal sealed partial class MainWindow : Window
         if (WindowState == WindowState.Normal) FitWorkingArea();
     }
 
-    private void Sidebar()
+    private Border Sidebar()
     {
-        Add(canvas, new Border { Background = colors.Recess, BorderBrush = colors.Edge, BorderThickness = new Thickness(0, 0, 1, 0) }, 0, 55, 216, 945);
-        Add(canvas, Text("控制台", 12, colors.Muted), 22, 89, 160);
+        var dock = new DockPanel();
+        var footer = new Canvas { Height = 166 };
+        DockPanel.SetDock(footer, Dock.Bottom);
+        dock.Children.Add(footer);
+        Add(footer, new Border { Background = colors.Edge }, 22, 4, 169, 1);
+        Add(footer, Text("体感服务", 15, strong: true), 22, 27, 96);
+        serviceButton = Action("启动", StartOrStop, tip: "启动或停止本地体感读取");
+        Add(footer, serviceButton, 119, 20, 75, 33);
+        serviceNote = Text("", 12, colors.Muted);
+        Add(footer, serviceNote, 22, 64, 170, 35);
+        Add(footer, Action("安全停止并退出", Close), 20, 113, 176, 44);
+
+        var menu = new StackPanel { Margin = new Thickness(0, 25, 0, 12) };
+        var console = Text("控制台", 12, colors.Muted);
+        console.Margin = new Thickness(22, 6, 0, 10);
+        menu.Children.Add(console);
         var home = Action("通用体感底座", () => Navigate("home"), page == "home", nav: true);
         AutomationProperties.SetName(home, "通用体感底座");
         var homeLabel = new StackPanel { Orientation = Orientation.Horizontal };
@@ -215,31 +277,30 @@ internal sealed partial class MainWindow : Window
             { Width = 21, Height = 21, Margin = new Thickness(0, 0, 9, 0) });
         homeLabel.Children.Add(Text("通用体感底座", 15, page == "home" ? colors.SelectedInk : colors.Ink, strong: true));
         home.Content = homeLabel;
-        Add(canvas, home, 0, 114, 205, 48);
-        Add(canvas, Text("游戏配置", 12, colors.Muted), 22, 191, 160);
-        var gameList = new StackPanel();
+        home.Height = 48;
+        menu.Children.Add(home);
+        var games = Text("游戏配置", 12, colors.Muted);
+        games.Margin = new Thickness(22, 24, 0, 8);
+        menu.Children.Add(games);
         foreach (GameProfile game in store.Games)
         {
             string label = game.Id == "fh4" ? "⚑   地平线 4" : game.Id == "ets2" ? "▤   欧卡 2" : "◇   " + game.Name;
-            var item = Action(label, () => Navigate(game.Id), page == game.Id, nav: true);
+            var item = Action(label, () => Navigate(game.Id), page == game.Id, nav: true, tip: game.Name);
+            item.Content = Text(label, 15, item.Foreground, strong: true);
+            ((TextBlock)item.Content).TextWrapping = TextWrapping.NoWrap;
             item.Height = 56;
-            gameList.Children.Add(item);
+            menu.Children.Add(item);
         }
         var add = Action("＋   添加新游戏", AddGame, nav: true);
         add.Height = 56;
-        gameList.Children.Add(add);
-        var scroll = new ScrollViewer { Content = gameList, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        Add(canvas, scroll, 0, 213, 205, Math.Clamp(56 * (store.Games.Count + 1), 168, 460));
-        double settingsY = 213 + Math.Clamp(56 * (store.Games.Count + 1), 168, 460) + 9;
-        Add(canvas, new Border { Background = colors.Edge }, 22, settingsY, 169, 1);
-        Add(canvas, Action("◇   全局设置与安全", () => Navigate("settings"), page == "settings", nav: true), 0, settingsY + 12, 205, 48);
-        Add(canvas, new Border { Background = colors.Edge }, 22, 815, 169, 1);
-        Add(canvas, Text("体感服务", 15, strong: true), 22, 838, 102);
-        serviceButton = Action("启动", StartOrStop, tip: "启动或停止本地体感读取");
-        Add(canvas, serviceButton, 119, 831, 75, 33);
-        serviceNote = Text("", 12, colors.Muted);
-        Add(canvas, serviceNote, 22, 875, 170, 35);
-        Add(canvas, Action("安全停止并退出", Close), 20, 924, 176, 44);
+        menu.Children.Add(add);
+        menu.Children.Add(new Border { Background = colors.Edge, Height = 1, Margin = new Thickness(22, 9, 24, 12) });
+        var settings = Action("◇   全局设置与安全", () => Navigate("settings"), page == "settings", nav: true);
+        settings.Height = 48;
+        menu.Children.Add(settings);
+        dock.Children.Add(new ScrollViewer { Content = menu, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        return new Border { Background = colors.Recess, BorderBrush = colors.Edge, BorderThickness = new Thickness(0, 0, 1, 0), Child = dock };
     }
 
     private void Navigate(string target)
@@ -250,19 +311,19 @@ internal sealed partial class MainWindow : Window
 
     private void TitleAt(string title, string description)
     {
-        Add(canvas, Text(title, 34, strong: true), 241, 74, 900, 48);
-        Add(canvas, Text(description, 13, colors.Muted), 244, 124, 1080, 22);
+        Add(canvas, Text(title, 34, strong: true), 25, 20, 900, 48);
+        Add(canvas, Text(description, 13, colors.Muted), 28, 70, 1080, 22);
     }
 
     private void Home()
     {
         TitleAt("通用体感底座", "监看转向、扳机和无线连接");
-        Canvas stage = Panel(canvas, 241, 155, 1006, 587, true);
+        Canvas stage = Panel(canvas, 25, 101, 1006, 587, true);
         Add(stage, Text("实时转向", 19, strong: true), 23, 23, 200);
         var profile = store.Games.FirstOrDefault(g => g.Id == Snapshot?.Game) ?? Current;
         rangeInfo = Text("", 15, colors.Muted, digits: true, align: TextAlignment.Right); Add(stage, rangeInfo, 856, 24, 120);
         gauge = new Gauge(colors) { Range = profile.Range };
-        Add(stage, gauge, 214, -1, 608, 608);
+        Add(stage, gauge, 243, 0, 520, 520);
         Add(stage, Text("当前角度", 15, colors.Muted, strong: true), 23, 203, 190);
         angle = Text("—", 58, colors.Ink, digits: true, strong: true);
         angle.TextWrapping = TextWrapping.NoWrap;
@@ -277,7 +338,7 @@ internal sealed partial class MainWindow : Window
         Add(stage, Text($"Ctrl + Alt + {store.Settings.Hotkey}", 12, colors.Muted, digits: true), 861, 497, 120);
         Add(stage, Action("一键回中", () => engine.Request("center"), true), 837, 524, 141, 38);
 
-        Canvas wave = Panel(canvas, 241, 757, 1006, 217);
+        Canvas wave = Panel(canvas, 25, 703, 1006, 217);
         Add(wave, Text("实时波形", 19, strong: true), 23, 21, 195);
         Add(wave, Text("近 5 秒", 12, colors.Muted), 939, 28, 60);
         Add(wave, Text("● 转向角度", 14, colors.Accent), 23, 90, 115);
@@ -285,11 +346,11 @@ internal sealed partial class MainWindow : Window
         trace = new Plot(colors, false);
         Add(wave, trace, 146, 65, 835, 130);
 
-        Canvas pedals = Panel(canvas, 1263, 155, 313, 263, true);
+        Canvas pedals = Panel(canvas, 1047, 101, 313, 263, true);
         Add(pedals, Text("扳机行程", 19, strong: true), 20, 22, 180);
         brake = Pedal(pedals, true, 70);
         throttle = Pedal(pedals, false, 157);
-        Canvas rates = Panel(canvas, 1263, 431, 313, 289);
+        Canvas rates = Panel(canvas, 1047, 377, 313, 273);
         Add(rates, Text("体感与输出频率", 19, strong: true), 20, 22, 245);
         inputRate = Text("—", 30, digits: true);
         outputRate = Text("—", 30, colors.Accent, digits: true);
@@ -312,14 +373,15 @@ internal sealed partial class MainWindow : Window
             choices.Children.Add(choice);
         }
         Add(rates, choices, 20, 174, 278, 38);
-        Add(rates, Text("120 / 250 Hz 与不设上限待实机测稳", 12, colors.Muted), 20, 228, 270, 46);
+        Add(rates, Text("120 / 250 Hz 与不设上限待实机测稳", 12, colors.Muted), 20, 222, 270, 39);
 
-        Canvas energy = Panel(canvas, 1263, 735, 313, 239);
+        Canvas energy = Panel(canvas, 1047, 666, 313, 254);
         Add(energy, Text("省电与自动切换", 19, strong: true), 20, 22, 251);
-        Setting(energy, "进游戏暂停画面刷新", "体感与方向盘照常运行", 65, store.Settings.Freeze,
+        Setting(energy, "进游戏暂停画面刷新", "体感与方向盘照常运行", 57, store.Settings.Freeze,
             value => UpdateSettings(store.Settings with { Freeze = value }, false));
-        Setting(energy, "白名单自动切换", "只有名单里的前台游戏可以输出", 141, store.Settings.AutoSwitch,
+        Setting(energy, "白名单自动切换", "只有名单里的前台游戏可以输出", 116, store.Settings.AutoSwitch,
             value => UpdateSettings(store.Settings with { AutoSwitch = value }, false));
+        AddIsolationMaster(energy);
     }
 
     private TextBlock Pedal(Canvas host, bool isBrake, int y)
@@ -370,9 +432,17 @@ internal sealed partial class MainWindow : Window
         bool forza = game.Id == "fh4";
         bool truck = game.Id == "ets2";
         TitleAt(game.Name, forza ? "Steam 版  /  ForzaHorizon4.exe" : truck
-            ? "eurotrucks2.exe  /  待目标机首次绑定验收" : game.Process.Length > 0 ? game.Process : "未填写进程名");
-        Add(canvas, Action("导出 JSON 配置", () => Export(game)), 1415, 96, 162, 43);
-        Canvas environment = Panel(canvas, 241, 155, 1336, 98);
+            ? "eurotrucks2.exe  /  待目标机首次绑定验收" : game.Process.Length > 0 ? game.Process : "请在游戏配置里选择主程序");
+        if (Profiles.IsCustom(game.Id))
+        {
+            Add(canvas, Action("修改名称与程序", () => EditGame(Find(game.Id))), 933, 42, 138, 43);
+            var remove = Action("删除配置", () => ConfirmRemoveGame(game.Id));
+            remove.MouseEnter += (_, _) => { remove.Foreground = colors.Bad; remove.BorderBrush = colors.Bad; };
+            remove.MouseLeave += (_, _) => { remove.Foreground = colors.Ink; remove.BorderBrush = colors.Edge; };
+            Add(canvas, remove, 1081, 42, 108, 43);
+        }
+        Add(canvas, Action("导出 JSON 配置", () => Export(game)), 1199, 42, 162, 43);
+        Canvas environment = Panel(canvas, 25, 101, 1336, 98);
         (string title, string value)[] statuses =
         [
             ("Steam 输入", forza ? game.SteamInputOff ? "已手动确认关闭" : "请核对仅本游戏关闭" : "按各游戏设置"),
@@ -400,7 +470,7 @@ internal sealed partial class MainWindow : Window
             else if (i == 3) racingLabel = status;
             else if (i == 4) matchLabel = status;
         }
-        Canvas tuning = Panel(canvas, 241, 268, 793, 706, true);
+        Canvas tuning = Panel(canvas, 25, 214, 793, 706, true);
         Add(tuning, Text("转向手感", 22, strong: true), 23, 22, 180);
         Add(tuning, Action("自检", CheckEnvironment), 494, 20, 64, 35);
         Add(tuning, Action(game.Allowed ? "白名单已开" : "加入白名单",
@@ -461,12 +531,12 @@ internal sealed partial class MainWindow : Window
             Add(tuning, Candidate("250 Hz"), 600, 662, 72, 33);
         }
 
-        Canvas setup = Panel(canvas, 1048, 268, 529, 706);
+        Canvas setup = Panel(canvas, 832, 214, 529, 706);
         SetupActions(setup, game);
         var binding = new Canvas { Width = 509, Height = forza ? 680 : 420 };
         var fallback = new ScrollViewer { Content = binding, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-        Add(setup, fallback, 0, 221, 529, 471);
+        Add(setup, fallback, 0, 252, 529, 440);
         Add(binding, Text("手动绑定参考", 18, strong: true), 24, 9, 285);
         Add(binding, Text(forza ? "游戏内打开「设置 → 控制 → 方向盘」" : truck
             ? "进入控制设置，选择方向盘并分别绑定三条轴" : "在游戏内选择虚拟方向盘并按顺序绑定", 13, colors.Muted),
@@ -552,7 +622,7 @@ internal sealed partial class MainWindow : Window
     private void Settings()
     {
         TitleAt("全局设置与安全", "控制前台白名单、回中快捷键和体感服务");
-        Canvas app = Panel(canvas, 241, 155, 643, 378, true);
+        Canvas app = Panel(canvas, 25, 101, 643, 378, true);
         Add(app, Text("运行方式", 22, strong: true), 23, 22, 340);
         Setting(app, "白名单自动切换", "关闭自动切换后，只有选中的白名单游戏位于前台才输出", 69,
             store.Settings.AutoSwitch, value => UpdateSettings(store.Settings with { AutoSwitch = value }, true));
@@ -575,7 +645,7 @@ internal sealed partial class MainWindow : Window
         }), 217, 270, 70, 35);
         Add(app, Text("体感断流达到 250 毫秒时，方向回中、扳机松开。恢复数据后按提示回中。", 13, colors.Muted), 20, 324, 582, 42);
 
-        Canvas appearance = Panel(canvas, 901, 155, 676, 183);
+        Canvas appearance = Panel(canvas, 685, 101, 676, 183);
         Add(appearance, Text("外观", 22, strong: true), 23, 22, 270);
         Add(appearance, Action("深色 · 赛车座舱", () => UpdateSettings(store.Settings with { Light = false }, true), !store.Settings.Light),
             23, 64, 178, 39);
@@ -583,7 +653,7 @@ internal sealed partial class MainWindow : Window
             212, 64, 184, 39);
         Add(appearance, Text("两种配色共用同一个盘面、布局与按键。", 13, colors.Muted), 23, 124, 600);
 
-        Canvas rates = Panel(canvas, 901, 353, 676, 180);
+        Canvas rates = Panel(canvas, 685, 299, 676, 180);
         Add(rates, Text("全局输出频率", 22, strong: true), 23, 22, 290);
         Add(rates, Action("自动", () => Banner("自动随实际输入更新。"), true), 23, 64, 106, 39);
         Add(rates, Candidate("120 Hz"), 140, 64, 106, 39);
@@ -591,7 +661,7 @@ internal sealed partial class MainWindow : Window
         Add(rates, Candidate("不设上限"), 374, 64, 110, 39);
         Add(rates, Text("候选档位待实机。真实手柄回传频率通过实际采样计数。", 13, colors.Muted), 23, 125, 625);
 
-        Canvas protection = Panel(canvas, 241, 548, 1336, 272);
+        Canvas protection = Panel(canvas, 25, 494, 1336, 272);
         Add(protection, Text("安全与恢复", 22, strong: true), 23, 21, 390);
         Add(protection, Text("读取使用微软原厂 Xbox 驱动。切到桌面或其他游戏时，方向盘自动回中并释放输出。", 15),
             23, 63, 1270);
@@ -621,44 +691,6 @@ internal sealed partial class MainWindow : Window
             UpdateSettings(new Preferences(Selected: selected), true);
             dialog.Close();
         }, true), 354, 153, 112, 37);
-        dialog.ShowDialog();
-    }
-
-    private void AddGame()
-    {
-        Window dialog = Dialog("添加新游戏", 527, 382);
-        Canvas body = (Canvas)dialog.Content;
-        Add(body, Text("起点模板", 15, strong: true), 24, 65, 142);
-        var templates = new ComboBox { ItemsSource = new[] { "竞速街机 · 540°", "拟真／卡车 · 900°", "空白自定义" }, SelectedIndex = 0, FontSize = 14 };
-        Add(body, templates, 178, 63, 321, 34);
-        Add(body, Text("游戏名称", 15, strong: true), 24, 117, 138);
-        var name = Input("", "游戏名称", 48);
-        Add(body, name, 178, 112, 321, 35);
-        Add(body, Text("程序文件名", 15, strong: true), 24, 167, 146);
-        var process = Input("", "程序文件名", 100);
-        Add(body, process, 178, 162, 321, 35);
-        Add(body, Text("例如 game.exe。留空可保存，填写后才能加入白名单。", 12, colors.Muted), 24, 213, 483, 32);
-        var allowed = new CheckBox { Content = "加入白名单自动切换", Foreground = colors.Ink };
-        Add(body, allowed, 24, 248, 345, 28);
-        var errorText = Text("", 12, colors.Bad);
-        Add(body, errorText, 24, 286, 470, 43);
-        Add(body, Action("取消", dialog.Close), 274, 326, 102, 37);
-        var create = Action("创建配置", () =>
-        {
-            var next = new GameProfile(Guid.NewGuid().ToString("N"), name.Text.Trim(), process.Text.Trim().ToLowerInvariant(),
-                allowed.IsChecked == true, templates.SelectedIndex == 0 ? 540 : 900, templates.SelectedIndex == 2 ? 0 : 1.5, "linear", false, 0, false);
-            try
-            {
-                store.Save(next);
-                Route();
-                dialog.Close();
-                Navigate(next.Id);
-            }
-            catch (Exception error) { errorText.Text = error.Message; }
-        }, true);
-        create.IsDefault = true;
-        Add(body, create, 386, 326, 114, 37);
-        dialog.Loaded += (_, _) => name.Focus();
         dialog.ShowDialog();
     }
 
@@ -696,6 +728,7 @@ internal sealed partial class MainWindow : Window
 
     internal void BeginHardware()
     {
+        if (isolationBusy) { Banner("正在切换防抢输入，请稍候。"); return; }
         if (!ServiceAccess.Admin)
         {
             try { ServiceAccess.RelaunchElevated("--start"); closing = true; Close(); }
@@ -715,6 +748,7 @@ internal sealed partial class MainWindow : Window
     {
         if (closing) return;
         args.Cancel = true;
+        if (isolationBusy) return;
         Dispatcher.BeginInvoke(() => StopDialog(exit: true));
     }
 
@@ -761,6 +795,7 @@ internal sealed partial class MainWindow : Window
 
     private void RemoveService()
     {
+        if (isolationBusy) { Banner("正在切换防抢输入，请稍候。"); return; }
         if (engine.Busy) { Banner("先用安全停止，再彻底卸载。"); return; }
         Window dialog = Dialog("彻底卸载体感服务", 516, 223);
         Canvas body = (Canvas)dialog.Content;
@@ -808,10 +843,8 @@ internal sealed partial class MainWindow : Window
         var s = Snapshot;
         if (s is null) return;
         Set(connected, s.Fresh ? "● 2.4G 已连接" : s.Running ? "● 等待手柄回传" : "● 未读取手柄", s.Fresh ? colors.Good : colors.Muted);
-        string wheelState = s.Live ? "方向盘输出中" : s.Recenter ? "等待手动回中"
-            : s.ResumePending || s.Running && !s.Fresh ? "保护暂停" : s.Running && s.Game.Length > 0 && s.Stage == 4
-            ? "等待松开扳机" : "方向盘已休眠";
-        Set(outputState, "● " + wheelState, s.Live ? colors.Good : s.Recenter || s.ResumePending ? colors.Warm : colors.Muted);
+        var (wheelState, wheelColor) = WheelStatus(s);
+        Set(outputState, "● " + wheelState, wheelColor);
         Set(serviceNote, s.Running ? s.Fresh ? "● 运行中" : "● 等待数据" : "● 已停止", s.Fresh ? colors.Good : colors.Muted);
         string action = s.Running ? "停止" : "启动";
         if (!Equals(serviceButton.Content, action)) serviceButton.Content = action;
@@ -842,7 +875,8 @@ internal sealed partial class MainWindow : Window
         if (s.Recenter && s.Fresh)
             note += $"\n摆正手柄、松开扳机，点「一键回中」或按 Ctrl + Alt + {store.Settings.Hotkey}。";
         else if (s.Running && s.Fresh && s.Stage == 4 && !s.Live && !s.ResumePending && s.Game.Length == 0)
-            note = "当前没有白名单游戏在前台。切回游戏，松开扳机即可续用。";
+            note = (note == "体感已恢复，方向盘已就绪。" ? "体感已恢复。" : "") +
+                "当前没有白名单游戏在前台。切回游戏，松开扳机即可续用。";
         Set(liveNote, note == "体感服务未启动。" ? "" : note, s.Recenter || s.ResumePending ? colors.Warm : colors.Muted);
         long now = Stopwatch.GetTimestamp();
         if (now != lastVisualTick && s.Running)
@@ -851,6 +885,17 @@ internal sealed partial class MainWindow : Window
             lastVisualTick = now;
             drawnFrame = s.FrameAt;
         }
+    }
+
+    private (string, Brush) WheelStatus(Telemetry s)
+    {
+        if (!s.Running) return ("未启动", colors.Muted);
+        if (s.Recenter) return ("等待手动回中", colors.Warm);
+        if (s.Live) return ("方向盘输出中", colors.Good);
+        if (s.ResumePending || s.Stage == 4 && !s.Fresh) return ("保护暂停", colors.Warm);
+        if (s.Stage != 4) return ("待校准", colors.Muted);
+        if (s.Game.Length > 0) return ("待命 · 松开扳机开始", colors.Warm);
+        return ("已就绪 · 切进游戏输出", colors.Ready);
     }
 
     private static void Set(TextBlock block, string text, Brush color = null)
@@ -884,7 +929,9 @@ internal sealed partial class MainWindow : Window
 
     private IntPtr WindowMessage(IntPtr handle, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (msg == 0x0312 && wParam.ToInt32() == HotkeyId)
+        if (msg == 0x0024)
+            handled = SetMaximizedBounds(handle, lParam);
+        else if (msg == 0x0312 && wParam.ToInt32() == HotkeyId)
         {
             engine.Request("center");
             handled = true;
@@ -899,7 +946,7 @@ internal sealed partial class MainWindow : Window
     {
         var host = new Window
         {
-            Width = width, Height = height, Title = title, Owner = this, FontFamily = FontFamily,
+            Width = width, Height = height, Title = title, Owner = verifying ? null : this, FontFamily = FontFamily,
             ResizeMode = ResizeMode.NoResize, SizeToContent = SizeToContent.Manual, ShowInTaskbar = false,
             WindowStyle = WindowStyle.None, WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Background = colors.Canvas, Foreground = colors.Ink

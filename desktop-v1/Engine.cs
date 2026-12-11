@@ -108,17 +108,26 @@ internal sealed class Engine
             Diagnostics.Write("motion stream opened");
             var session = new DriveSession();
             var foreground = new Foreground();
+            Func<string> foregroundExecutable = foreground.Executable;
             var inputRate = new Rate();
             var outputRate = new Rate();
             string activeId = "";
             long checkAt = 0;
             bool previouslySent = false;
+            long lastControlTick = 0;
             bool wasFresh = false;
             Pad previousPad = default;
             double previousTurn = 0;
             while (!token.IsCancellationRequested)
             {
                 long now = Stopwatch.GetTimestamp();
+                bool wasLive = output is not null;
+                if (wasLive && Frame.Seconds(now, lastControlTick) >= Steering.Timeout)
+                {
+                    Neutral(output);
+                    session.Lost("方向盘输出中断，已回中。");
+                }
+                lastControlTick = now;
                 stream.Beat(now);
                 if (now >= checkAt)
                 {
@@ -128,7 +137,7 @@ internal sealed class Engine
                 bool newSample = false;
                 if (!stream.Drain(frame =>
                 {
-                    if (session.Accept(frame))
+                    if (session.Accept(frame, wasLive))
                     {
                         newSample = true;
                         inputRate.Add();
@@ -138,9 +147,9 @@ internal sealed class Engine
                     Diagnostics.Write("motion overflow or buffer discontinuity");
                     session.Lost("体感数据积压，方向盘已回中。");
                 }
-                now = Stopwatch.GetTimestamp();
                 bool connected = controller.Read(out var pad, out bool ambiguous);
-                bool fresh = session.UpdateInput(now, connected, ambiguous, pad);
+                now = Stopwatch.GetTimestamp();
+                bool fresh = session.UpdateInput(now, connected, ambiguous, pad, wasLive);
                 if (fresh != wasFresh)
                 {
                     double age = session.Latest.At == 0 ? -1 : Frame.Seconds(now, session.Latest.At) * 1000;
@@ -156,7 +165,7 @@ internal sealed class Engine
                 session.CheckCalibration(now);
 
                 string name = foreground.Current();
-                var profile = Volatile.Read(ref routing).Match(name);
+                var profile = Volatile.Read(ref routing).Match(name, foregroundExecutable);
                 string nextId = profile?.Id ?? "";
                 if (!string.Equals(activeId, nextId, StringComparison.Ordinal))
                 {
@@ -285,13 +294,14 @@ internal sealed class DriveSession
     private readonly LiveGate gate = new();
     private Steering steering;
     private long started, nextCheck, lastGoodPad;
-    private double lastGapMs;
+    private bool waitingForMotionCenter;
+    internal const double StandbyTimeout = 1.5;
     internal bool Recenter { get; private set; }
     internal bool ResumePending { get; private set; }
     internal int BriefPauseMs { get; private set; }
     internal const double BriefPadTimeout = 0.100;
 
-    internal bool Accept(Frame frame)
+    internal bool Accept(Frame frame, bool wasLive = true)
     {
         if (frame.At <= Latest.At) return false;
         double gap = Latest.At == 0 ? 0 : Frame.Seconds(frame.At, Latest.At);
@@ -300,32 +310,54 @@ internal sealed class DriveSession
         if (Stage == 2) turn.Add(frame);
         if (Stage == 4)
         {
-            steering.Update(frame);
-            if (!steering.Centered)
-            {
-                lastGapMs = gap * 1000;
-                Lost($"体感数据间隔 {lastGapMs:F0} 毫秒，方向盘已回中。");
-            }
+            if (gap >= Steering.Timeout) MotionGap(gap, wasLive);
+            else if (!waitingForMotionCenter) steering.Update(frame);
         }
         return true;
     }
 
+    private void MotionGap(double gap, bool wasLive)
+    {
+        if (Stage != 4) return;
+        if (wasLive || gap > StandbyTimeout || Math.Abs(Angle) >= 180)
+        {
+            Lost($"体感数据中断 {gap * 1000:F0} 毫秒，方向盘已回中。");
+            return;
+        }
+        gate.Reset();
+        waitingForMotionCenter = true;
+        ResumePending = true;
+        Message = "体感短暂中断，等待数据恢复。";
+    }
+
     internal bool IsFresh(long now) => Latest.At != 0 && Frame.Seconds(now, Latest.At) is >= 0 and < Steering.Timeout;
-    internal bool UpdateInput(long now, bool connected, bool ambiguous, Pad pad)
+    internal bool UpdateInput(long now, bool connected, bool ambiguous, Pad pad, bool wasLive = true)
     {
         if (Latest.At == 0) return false;
         bool motion = IsFresh(now);
         double padAge = lastGoodPad == 0 ? double.PositiveInfinity : Frame.Seconds(now, lastGoodPad);
         if (!motion)
         {
-            if (Stage is 1 or 2 or 4)
-                Lost($"体感数据中断 {Frame.Seconds(now, Latest.At) * 1000:F0} 毫秒，方向盘已回中。");
+            double gap = Frame.Seconds(now, Latest.At);
+            if (gap < 0 || Stage is 1 or 2)
+                Lost($"体感数据中断 {gap * 1000:F0} 毫秒，方向盘已回中。");
+            else if (Stage == 4 && (!waitingForMotionCenter || wasLive || gap > StandbyTimeout))
+                MotionGap(gap, wasLive);
         }
         else if (ambiguous || ((Stage is 1 or 2 or 4) && padAge >= BriefPadTimeout &&
-            (!connected || ResumePending && BriefPauseMs == 0)))
+            (!connected || ResumePending && !waitingForMotionCenter && BriefPauseMs == 0)))
         {
             if (Stage is 1 or 2 or 4)
                 Lost(ambiguous ? "检测到多个手柄，方向盘已回中。" : "手柄按键读取中断，方向盘已回中。");
+        }
+        else if (waitingForMotionCenter)
+        {
+            if (connected && InputsReleased(pad) && steering.TryResumeNearCenter(Latest))
+            {
+                waitingForMotionCenter = ResumePending = false;
+                Message = "体感已恢复，方向盘已就绪。";
+            }
+            else Message = "体感已恢复。摆正手柄、松开按键和扳机后续用。";
         }
         else if (!connected && Stage == 4)
         {
@@ -340,7 +372,7 @@ internal sealed class DriveSession
         else if (connected && ResumePending)
         {
             if (BriefPauseMs == 0) BriefPauseMs = Math.Max(1, (int)Math.Round(padAge * 1000));
-            bool ready = Math.Abs(Angle) <= 3 && pad.Throttle <= 3 && pad.Brake <= 3 && pad.Buttons == 0;
+            bool ready = Math.Abs(Angle) <= 3 && InputsReleased(pad);
             ResumePending = !ready;
             Message = ready ? $"手柄按键已恢复（{BriefPauseMs} 毫秒）。" :
                 $"手柄按键已恢复（{BriefPauseMs} 毫秒）。摆正手柄、松开按键和扳机后续用。";
@@ -348,6 +380,8 @@ internal sealed class DriveSession
         if (connected) lastGoodPad = now;
         return motion && connected;
     }
+
+    private static bool InputsReleased(Pad pad) => pad.Throttle <= 3 && pad.Brake <= 3 && pad.Buttons == 0;
 
     internal bool MaySend(bool fresh, Pad pad) => gate.Check(Stage == 4 && steering?.Centered == true && !ResumePending,
         fresh, fresh ? 0 : Steering.Timeout, pad.Throttle, pad.Brake);
@@ -362,7 +396,7 @@ internal sealed class DriveSession
         steering = null;
         gate.Reset();
         started = now;
-        Recenter = ResumePending = false;
+        Recenter = ResumePending = waitingForMotionCenter = false;
         Stage = 1;
         Message = "第 1 步　竖握手柄，松开两个扳机，保持正中。";
     }
@@ -401,7 +435,7 @@ internal sealed class DriveSession
         if (!fresh || steering is null || pad.Throttle > 3 || pad.Brake > 3 || !steering.Center(Latest))
         { if (!Recenter) Message = "请先完成校准，再停稳并松开两个扳机。"; return; }
         Stage = 4;
-        Recenter = ResumePending = false;
+        Recenter = ResumePending = waitingForMotionCenter = false;
         gate.Reset();
         Message = "已回中。白名单游戏进入前台时启用方向盘。";
     }
@@ -412,7 +446,7 @@ internal sealed class DriveSession
         steering?.Invalidate();
         Stage = steering is null ? 0 : 3;
         Recenter = steering is not null;
-        ResumePending = false;
+        ResumePending = waitingForMotionCenter = false;
         gate.Reset();
         Message = message;
     }
@@ -423,6 +457,8 @@ internal sealed class Foreground
     private IntPtr previous;
     private uint previousPid;
     private string found = "";
+    private string executable;
+    private bool checkedExecutable;
     private long expires;
 
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
@@ -439,6 +475,8 @@ internal sealed class Foreground
         previousPid = pid;
         expires = now + Stopwatch.Frequency / 3;
         found = "";
+        executable = null;
+        checkedExecutable = false;
         if (pid == 0 || pid == Environment.ProcessId) return found;
         try
         {
@@ -449,5 +487,20 @@ internal sealed class Foreground
         catch (InvalidOperationException) { }
         catch (System.ComponentModel.Win32Exception) { }
         return found;
+    }
+
+    internal string Executable()
+    {
+        if (checkedExecutable || found.Length == 0) return executable;
+        checkedExecutable = true;
+        try
+        {
+            using var process = Process.GetProcessById((int)previousPid);
+            executable = process.MainModule?.FileName;
+        }
+        catch (ArgumentException) { }
+        catch (InvalidOperationException) { }
+        catch (System.ComponentModel.Win32Exception) { }
+        return executable;
     }
 }

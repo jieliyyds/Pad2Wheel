@@ -1,11 +1,10 @@
 using System.IO;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 
 namespace G7Pro;
 
 internal sealed record GameProfile(string Id, string Name, string Process, bool Allowed, int Range,
-    double Deadzone, string Curve, bool OwnRate, int Done, bool SteamInputOff)
+    double Deadzone, string Curve, bool OwnRate, int Done, bool SteamInputOff, string Executable = null)
 {
     internal double Output(double angle)
     {
@@ -29,7 +28,6 @@ internal sealed class Profiles
     internal static readonly GameProfile Forza = new("fh4", "地平线 4", "forzahorizon4.exe", true, 900, 1.5, "linear", false, 0, false);
     internal static readonly GameProfile Truck = new("ets2", "欧洲卡车模拟 2", "eurotrucks2.exe", true, 900, 1.5, "linear", false, 0, false);
     private static readonly JsonSerializerOptions Format = new() { WriteIndented = true };
-    private static readonly Regex ProcessName = new(@"^[a-zA-Z0-9_ .-]{1,96}\.exe$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private const int Schema = 1;
     private readonly string root;
     private readonly List<GameProfile> games = [];
@@ -76,6 +74,7 @@ internal sealed class Profiles
             }
         }
         catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException) { Skipped++; }
+        if (games.All(game => game.Id != Settings.Selected)) Settings = Settings with { Selected = Forza.Id };
     }
 
     private static string Read(string path)
@@ -90,14 +89,17 @@ internal sealed class Profiles
     private static bool SameProcess(GameProfile a, GameProfile b) =>
         a.Process.Length > 0 && string.Equals(a.Process, b.Process, StringComparison.OrdinalIgnoreCase);
 
+    internal static bool IsCustom(string id) => Guid.TryParseExact(id, "N", out _);
+
     internal static bool ValidKey(string key) => key?.Length == 1 && key[0] is >= 'A' and <= 'Z';
 
     private static bool Valid(GameProfile game) =>
-        game is not null && (game.Id is "fh4" or "ets2" || Guid.TryParseExact(game.Id, "N", out _)) &&
+        game is not null && (game.Id is "fh4" or "ets2" || IsCustom(game.Id)) &&
         game.Name?.Trim().Length is >= 1 and <= 48 && game.Process is not null &&
         (game.Id != "fh4" || game.Process.Equals(Forza.Process, StringComparison.OrdinalIgnoreCase)) &&
         (game.Id != "ets2" || game.Process.Equals(Truck.Process, StringComparison.OrdinalIgnoreCase)) &&
-        (game.Process.Length == 0 ? !game.Allowed : ProcessName.IsMatch(game.Process)) &&
+        (game.Process.Length == 0 ? !game.Allowed : GameExecutable.ValidFileName(game.Process)) &&
+        (game.Executable is null || GameExecutable.IsMatch(game, game.Executable)) &&
         game.Range is 360 or 540 or 720 or 900 && double.IsFinite(game.Deadzone) &&
         game.Deadzone is >= 0 and <= 8 && game.Curve is "linear" or "soft" or "quick" && game.Done is >= 0 and < 1024;
 
@@ -111,6 +113,21 @@ internal sealed class Profiles
     }
 
     internal static string Json(GameProfile profile) => JsonSerializer.Serialize(new StoredProfile(Schema, profile), Format);
+
+    internal void RemoveCustom(GameProfile game, Action clearIsolation)
+    {
+        if (!IsCustom(game.Id)) throw new InvalidOperationException("内置游戏配置不能删除。");
+        string path = GamePath(game.Id);
+        RequireSafeDirectory();
+        var saved = JsonSerializer.Deserialize<StoredProfile>(Read(path));
+        if (saved?.Schema != Schema || saved.Profile != game)
+            throw new InvalidOperationException("配置已被其他程序修改，请重新打开 Pad2Wheel 后再删除。");
+
+        clearIsolation();
+        File.Move(path, Path.Combine(root, $"removed-{game.Id}-{Guid.NewGuid():N}.json"));
+        games.Remove(game);
+        if (Settings.Selected == game.Id) Settings = Settings with { Selected = Forza.Id };
+    }
 
     internal void Save(Preferences settings)
     {
@@ -129,9 +146,7 @@ internal sealed class Profiles
     private void Write(string path, string content)
     {
         Directory.CreateDirectory(root);
-        for (var directory = new DirectoryInfo(root); directory is not null; directory = directory.Parent)
-            if ((directory.Attributes & FileAttributes.ReparsePoint) != 0)
-                throw new IOException("配置目录经过重定向链接，保存已停止。");
+        RequireSafeDirectory();
         string temporary = Path.Combine(root, Guid.NewGuid().ToString("N") + ".tmp");
         try
         {
@@ -143,14 +158,23 @@ internal sealed class Profiles
             if (File.Exists(temporary)) File.Delete(temporary);
         }
     }
+
+    private void RequireSafeDirectory()
+    {
+        for (var directory = new DirectoryInfo(root); directory is not null; directory = directory.Parent)
+            if ((directory.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("配置目录经过重定向链接，操作已停止。");
+    }
 }
 
 internal sealed record Routing(GameProfile[] Games, bool Auto, string Selected)
 {
-    internal GameProfile Match(string name)
+    internal GameProfile Match(string name, Func<string> executable = null)
     {
         if (string.IsNullOrEmpty(name)) return null;
         return Array.Find(Games, game => game.Allowed && (Auto || game.Id == Selected) &&
-            string.Equals(name, game.Process, StringComparison.OrdinalIgnoreCase));
+            string.Equals(name, game.Process, StringComparison.OrdinalIgnoreCase) &&
+            (game.Executable is null || !Profiles.IsCustom(game.Id) ||
+                string.Equals(game.Executable, executable?.Invoke(), StringComparison.OrdinalIgnoreCase)));
     }
 }

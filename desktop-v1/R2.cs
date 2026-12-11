@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -16,6 +16,7 @@ internal sealed class Colorset(bool light)
     internal Brush Muted => Brush(light ? "#455563" : "#A8B3BF");
     internal Brush Accent => Brush(light ? "#315C00" : "#D7F874");
     internal Brush SelectedInk => Brush(light ? "#FFFFFF" : "#101713");
+    internal Brush Ready => Brush(light ? "#16616B" : "#83CCDA");
     internal Brush Good => Brush(light ? "#12634C" : "#6EE5AA");
     internal Brush Bad => Brush(light ? "#A12623" : "#FF756E");
     internal Brush Warm => Brush(light ? "#824700" : "#FFCE7C");
@@ -81,6 +82,7 @@ internal sealed class Gauge : FrameworkElement
 
     protected override void OnRender(DrawingContext dc)
     {
+        dc.PushTransform(new ScaleTransform(ActualWidth / 608, ActualHeight / 608));
         dc.DrawEllipse(new RadialGradientBrush(Color.FromArgb(135, 80, 103, 118), Color.FromArgb(0, 80, 103, 118)),
             null, new Point(304, 300), 284, 269);
         for (int value = -120; value <= 120; value += 4)
@@ -108,6 +110,7 @@ internal sealed class Gauge : FrameworkElement
             int value = Range * factor / 10;
             Digits(dc, value.ToString("+0;-0") + "°", factor * 24, colors.Muted);
         }
+        dc.Pop();
     }
 
     private void Digits(DrawingContext dc, string value, int angle, Brush color)

@@ -1,4 +1,4 @@
-﻿using System.ComponentModel;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -27,6 +27,44 @@ namespace G7Pro
                 return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
             }
         }
+
+        internal static void RequireStopped()
+        {
+            IntPtr manager = OpenSCManagerW(null, null, 1);
+            if (manager == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+            try
+            {
+                IntPtr service = OpenServiceW(manager, "G7ProWheelV1", 4);
+                if (service == IntPtr.Zero)
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    if (error == 1060) return;
+                    throw new Win32Exception(error);
+                }
+                try
+                {
+                    if (!QueryServiceStatus(service, out var state)) throw new Win32Exception(Marshal.GetLastWin32Error());
+                    if (state.CurrentState != 1) throw new InvalidOperationException("请先停止体感服务，再切换防抢输入。");
+                }
+                finally { CloseServiceHandle(service); }
+            }
+            finally { CloseServiceHandle(manager); }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ServiceStatus
+        {
+            public uint Type, CurrentState, Controls, ExitCode, ServiceExitCode, Checkpoint, WaitHint;
+        }
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+        private static extern IntPtr OpenSCManagerW(string computer, string database, uint access);
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+        private static extern IntPtr OpenServiceW(IntPtr manager, string name, uint access);
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool QueryServiceStatus(IntPtr service, out ServiceStatus status);
+        [DllImport("advapi32.dll")]
+        private static extern bool CloseServiceHandle(IntPtr handle);
 
         internal static string Run(params string[] arguments)
         {
