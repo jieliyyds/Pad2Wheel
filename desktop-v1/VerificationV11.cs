@@ -92,6 +92,13 @@ internal static partial class Verification
         File.WriteAllText(ets2, "模拟欧卡程序");
         string Native(string file) => @"\Device\HarddiskVolume1\Test\" + Path.GetFileName(file);
         bool Closed(string _) => false;
+        Require(!integration.HasExternalRules(), "没有启用规则时不显示外部防抢");
+        var external = new HideRules(true, true, [Native(fh4)], receiver);
+        driver.Current = external;
+        Require(integration.HasExternalRules() && !integration.Saved("fh4").HasGames, "识别外部防抢并与软件名单区分");
+        RequireThrows(() => integration.Change(Profiles.Forza, fh4, true, receiver, Native, Closed), "外部防抢启用时拒绝接管");
+        Require(driver.Current.Same(external), "读取和拦截均保留外部防抢设置");
+        driver.Current = original;
         RequireThrows(() => integration.Change(Profiles.Forza, fh4, true, receiver, Native, _ => true), "运行时禁止改隔离");
         RequireThrows(() => integration.Change(Profiles.Forza, fh4, true, [receiver[0]], Native, Closed), "阻断设备集合不完整");
         driver.FailActivation = true;
@@ -100,6 +107,7 @@ internal static partial class Verification
         integration.Change(Profiles.Forza, fh4, true, receiver, Native, Closed);
         Require(driver.Current.Active && driver.Current.Inverse && driver.Current.Apps.SequenceEqual([Native(fh4)]) &&
             HideRules.SetEquals(receiver, driver.Current.Devices), "FH4 只写精确游戏和同一个接收器");
+        Require(!integration.HasExternalRules(), "软件已管理的规则不显示为外部规则");
         // Treat a real V1.1 journal as the starting state for the upgrade.
         string journal = Path.Combine(scratch, "isolation", "input-isolation-v1.json");
         var legacy = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(journal)).AsObject();

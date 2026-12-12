@@ -126,7 +126,7 @@ internal sealed class InputIsolation(string root, Func<IHideRules> open = null)
 
     internal bool SavedFor(string id) => Saved(id).Configured;
 
-    internal void CheckRules()
+    internal bool HasExternalRules()
     {
         using var driver = (open ?? HidHide.Open)();
         var actual = driver.Read();
@@ -134,7 +134,7 @@ internal sealed class InputIsolation(string root, Func<IHideRules> open = null)
         if (saved?.Pending is not null) throw new InvalidOperationException("上次切换未完成，再试一次可尝试恢复。");
         if (saved is not null && !saved.Current.Same(actual))
             throw new InvalidOperationException("HidHide 规则已在外部改动。");
-        if (saved is null && actual.Active) throw new InvalidOperationException("HidHide 已有生效规则。");
+        return saved is null && actual.Active;
     }
 
     internal string Change(GameProfile game, string gameExe, bool enable, string[] devices = null,

@@ -2,7 +2,7 @@
 
 Pad2Wheel 用 GameSir G7 Pro 自带体感模拟最高 900° 的方向盘。Windows 11 x64 上通过 vJoy 输出转向、油门、刹车和常用按键，主要测试 G7 Pro 的 2.4 GHz 无线接收器。
 
-V1.3 支持为 Steam 版《极限竞速：地平线 4》和《欧洲卡车模拟 2》导入、备份和还原键位，也可自定义游戏和按游戏开启防抢输入。换电脑继续开发时，先看[交接与待验证清单](docs/HANDOFF.md)。
+V1.3.1 支持为 Steam 版《极限竞速：地平线 4》和《欧洲卡车模拟 2》导入、备份和还原键位，也可自定义游戏和按游戏开启防抢输入。换电脑继续开发时，先看[回测基线和验收清单](docs/HANDOFF.md)。
 
 ## 从源码构建
 
@@ -32,4 +32,13 @@ if ($check.ExitCode -ne 0) { throw 'Pad2Wheel 自测失败' }
 
 自测覆盖校准、断流保护、退出顺序、配置读写、防抢规则模拟和界面渲染。实机通过与待测项见交接清单。
 
-[《地平线 4》震动试验](m1-wheel/FH4-震动试验/README.md)可独立构建和运行，目前待 2.4G 手柄实测。
+[《地平线 4》Xbox 握把震动试验](m1-wheel/FH4-震动试验-Xbox/README.md)可独立构建和运行。旧版震动试验源码供回溯。
+
+## 构建 Xbox 版握把震动试验
+
+```powershell
+powershell -NoProfile -File .\m1-wheel\FH4-震动试验-Xbox\Build.ps1
+& '.\m1-wheel\FH4-震动试验-Xbox\bin\地平线4握把震动试验.exe' --self-test
+```
+
+重编输出用于开发自测。恢复实测版本时，请使用同版 ZIP 存档中的现成程序。

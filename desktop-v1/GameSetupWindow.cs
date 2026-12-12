@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -14,6 +15,8 @@ internal sealed partial class MainWindow
 {
     private readonly InputIsolation isolation;
     private bool isolationBusy;
+    private const string ExternalIsolationHelp =
+        "HidHide 当前使用外部设置。请在原设置工具查看或关闭规则，Pad2Wheel 的开关只控制从本软件开启的防抢。";
 
     private void SetupActions(Canvas binding, GameProfile game)
     {
@@ -41,30 +44,48 @@ internal sealed partial class MainWindow
         path.TextWrapping = TextWrapping.NoWrap;
         path.ToolTip = executable;
         Add(binding, path, 24, 212, 246, 25);
-        if (!verifying) binding.Loaded += async (_, _) =>
+        bool external = false;
+        var toggle = Action(state.Configured ? "关闭" : "开启", () =>
+        {
+            if (external) Banner(ExternalIsolationHelp);
+            else ChangeIsolation(game.Id, false);
+        }, state.Configured, tip: state.Configured ? "关闭这款游戏的防抢输入" : "开启这款游戏的防抢输入");
+        toggle.IsEnabled = error is null && game.Process.Length > 0;
+        if (!toggle.IsEnabled) toggle.ToolTip = error ?? "请先为这款游戏选择主程序。";
+        ToolTipService.SetShowOnDisabled(toggle, true);
+        Add(binding, toggle, 423, 145, 80, 38);
+        if (!verifying && error is null) binding.Loaded += async (_, _) =>
         {
             try
             {
-                await Task.Run(() => isolation.CheckRules());
+                external = await Task.Run(isolation.HasExternalRules);
+                if (external)
+                {
+                    summary.Text = "HidHide 外部规则开启 · 请到原设置工具管理";
+                    summary.ToolTip = ExternalIsolationHelp;
+                    summary.Foreground = colors.Warm;
+                    toggle.Content = "说明";
+                    toggle.ToolTip = ExternalIsolationHelp;
+                    AutomationProperties.SetName(toggle, "查看外部防抢规则说明");
+                    toggle.IsEnabled = true;
+                }
+            }
+            catch (Exception failure)
+            {
+                summary.Text = ConfigError(failure);
+                summary.ToolTip = summary.Text;
+                summary.Foreground = colors.Warm;
+            }
+            try
+            {
                 if (executable is null && await Task.Run(() => GameExecutable.Discover(game)) is { } found)
                 {
                     path.Text = Path.GetFileName(found) + " · 自动找到";
                     path.ToolTip = found;
                 }
             }
-            catch (Exception failure)
-            {
-                string message = ConfigError(failure);
-                summary.Text = message == "HidHide 已有生效规则。" ?
-                    "HidHide 已有生效规则。若开过旧试验包，请先撤回旧规则。" : message;
-                summary.ToolTip = summary.Text;
-                summary.Foreground = colors.Warm;
-            }
+            catch (Exception failure) { path.ToolTip = ConfigError(failure); }
         };
-        var toggle = Action(state.Configured ? "关" : "开", () => ChangeIsolation(game.Id, false), state.Configured,
-            tip: state.Configured ? "关闭这款游戏的防抢输入" : "开启这款游戏的防抢输入");
-        toggle.IsEnabled = error is null && game.Process.Length > 0;
-        Add(binding, toggle, 423, 145, 80, 38);
         var choose = Action(executable is null ? "选择程序" : "重选程序", () =>
         {
             if (Profiles.IsCustom(game.Id) && !isolation.SavedFor(game.Id))
@@ -99,13 +120,38 @@ internal sealed partial class MainWindow
     {
         var state = IsolationState(null, out string error);
         Add(host, Text("防抢总闸", 14, strong: true), 20, 179, 170);
-        Add(host, Text(error is not null ? "防抢备份需要检查" : !state.HasGames ? "未配置游戏防抢" :
-            state.Paused ? "已暂停 · 保留游戏名单" : "生效中", 12, error is null ? colors.Muted : colors.Warm), 20, 205, 206, 34);
-        var toggle = Action(state.Paused ? "恢复" : "暂停", () => ToggleIsolationMaster(), tip: "暂停或恢复全部游戏的防抢输入");
+        var summary = Text(error is not null ? "防抢备份需要检查" : !state.HasGames ? "Pad2Wheel 尚未管理防抢" :
+            state.Paused ? "已暂停 · 保留游戏名单" : "生效中", 12, error is null ? colors.Muted : colors.Warm);
+        Add(host, summary, 20, 205, 206, 34);
+        bool external = false;
+        var toggle = Action(state.Paused ? "恢复" : "暂停", () =>
+        {
+            if (external) Banner(ExternalIsolationHelp);
+            else ToggleIsolationMaster();
+        }, tip: state.HasGames ? "暂停或恢复 Pad2Wheel 管理的游戏防抢" : "可在游戏页面开启 Pad2Wheel 防抢。");
         toggle.IsEnabled = state.HasGames && error is null;
         if (error is not null) toggle.ToolTip = error;
         ToolTipService.SetShowOnDisabled(toggle, true);
         Add(host, toggle, 219, 180, 72, 32);
+        if (!verifying && error is null && !state.HasGames) host.Loaded += async (_, _) =>
+        {
+            try
+            {
+                external = await Task.Run(isolation.HasExternalRules);
+                if (!external) return;
+                summary.Text = "HidHide 外部规则开启";
+                summary.Foreground = colors.Warm;
+                toggle.Content = "说明";
+                toggle.ToolTip = ExternalIsolationHelp;
+                AutomationProperties.SetName(toggle, "查看外部防抢规则说明");
+                toggle.IsEnabled = true;
+            }
+            catch (Exception failure)
+            {
+                summary.ToolTip = ConfigError(failure);
+                toggle.ToolTip = summary.ToolTip;
+            }
+        };
     }
 
     private async void ToggleIsolationMaster()
