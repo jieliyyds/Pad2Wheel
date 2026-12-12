@@ -27,6 +27,7 @@ internal static partial class Verification
             TestIsolation(scratch, checks);
             TestPaths(scratch, checks);
             TestMotion(checks);
+            TestChannels(checks);
             TestShutdown(checks);
             TestLibraryLifetime(scratch, checks);
             TestDiagnostics(scratch, checks);

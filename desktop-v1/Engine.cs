@@ -31,7 +31,7 @@ internal sealed class Engine
     internal void SetRouting(Routing rules) => Volatile.Write(ref routing, rules);
     internal void Request(string command) { if (Busy) requests.Enqueue(command); }
 
-    internal void Start(bool wireless)
+    internal void Start(bool wireless, ChannelSetup setup = null)
     {
         if (Busy) return;
         while (requests.TryDequeue(out _)) { }
@@ -41,7 +41,7 @@ internal sealed class Engine
         Publish(new("正在准备体感服务…", Running: true));
         worker = Task.Run(() =>
         {
-            try { return Run(wireless, token); }
+            try { return Run(wireless, setup ?? ChannelSetup.Default, token); }
             catch (Exception error)
             {
                 Diagnostics.Write("control worker could not run", error);
@@ -61,7 +61,7 @@ internal sealed class Engine
 
     private void Publish(Telemetry snapshot) => Volatile.Write(ref state, snapshot);
 
-    private StopReport Run(bool wireless, CancellationToken token)
+    private StopReport Run(bool wireless, ChannelSetup setup, CancellationToken token)
     {
         using var exclusion = new Mutex(false, @"Global\OpenBot.G7ProWheelM1.Control");
         bool held;
@@ -74,8 +74,7 @@ internal sealed class Engine
         }
 
         VJoy output = null;
-        MotionStream stream = null;
-        bool serviceTouched = false;
+        IMotionSource motion = null;
         string result = "";
         StopReport shutdown = null;
         try
@@ -83,29 +82,14 @@ internal sealed class Engine
             token.ThrowIfCancellationRequested();
             Diagnostics.Write("checking vJoy");
             using (var probe = DesktopVJoy.Instance.Open(false)) { }
-            Diagnostics.Write("vJoy checked, binding original controller");
-            var controller = new Controller();
-            controller.Bind();
+            var (source, mixer) = Channels.Create(setup, wireless);
+            Diagnostics.Write($"vJoy checked, binding inputs: steering={source.Name} pedals={mixer.Pedals.Name} buttons={mixer.Buttons.Name}");
+            mixer.Pedals.Open();
+            mixer.Buttons.Open();
             token.ThrowIfCancellationRequested();
-            serviceTouched = true;
-            Diagnostics.Write("starting motion service");
-            ServiceAccess.Run("start", wireless ? "wireless" : "wired", Environment.ProcessId.ToString());
-            string scratch = Path.Combine(Install.Root, MotionStream.FileName);
-            var startup = Stopwatch.StartNew();
-            while (!File.Exists(scratch))
-            {
-                CheckService();
-                if (startup.ElapsedMilliseconds > 10000) throw new UserIssue("体感数据等待超时。");
-                if (token.WaitHandle.WaitOne(15)) token.ThrowIfCancellationRequested();
-            }
-            while (stream is null)
-            {
-                try { stream = new MotionStream(false); }
-                catch (IOException) when (startup.ElapsedMilliseconds < 10000)
-                { if (token.WaitHandle.WaitOne(15)) token.ThrowIfCancellationRequested(); }
-            }
+            motion = source;
+            motion.Open(token);
 
-            Diagnostics.Write("motion stream opened");
             var session = new DriveSession();
             var foreground = new Foreground();
             Func<string> foregroundExecutable = foreground.Executable;
@@ -128,14 +112,14 @@ internal sealed class Engine
                     session.Lost("方向盘输出中断，已回中。");
                 }
                 lastControlTick = now;
-                stream.Beat(now);
+                motion.Heartbeat(now);
                 if (now >= checkAt)
                 {
-                    CheckService();
+                    motion.Check();
                     checkAt = now + Stopwatch.Frequency / 5;
                 }
                 bool newSample = false;
-                if (!stream.Drain(frame =>
+                if (!motion.Drain(frame =>
                 {
                     if (session.Accept(frame, wasLive))
                     {
@@ -147,7 +131,7 @@ internal sealed class Engine
                     Diagnostics.Write("motion overflow or buffer discontinuity");
                     session.Lost("体感数据积压，方向盘已回中。");
                 }
-                bool connected = controller.Read(out var pad, out bool ambiguous);
+                bool connected = mixer.Read(Stopwatch.GetTimestamp(), out var pad, out bool ambiguous);
                 now = Stopwatch.GetTimestamp();
                 bool fresh = session.UpdateInput(now, connected, ambiguous, pad, wasLive);
                 if (fresh != wasFresh)
@@ -219,11 +203,7 @@ internal sealed class Engine
         {
             shutdown = Shutdown(
                 () => output?.Neutral() ?? true,
-                () =>
-                {
-                    try { stream?.Dispose(); }
-                    finally { if (serviceTouched) ServiceAccess.Run("remove"); }
-                },
+                () => motion?.Dispose(),
                 () => output?.Dispose(), result);
             exclusion.ReleaseMutex();
             Diagnostics.Write($"control stopped neutral={shutdown.Neutral} service={shutdown.Service} released={shutdown.Released}");
@@ -247,12 +227,6 @@ internal sealed class Engine
         catch (Exception error) { detail = Join(detail, Friendly(error)); }
         return new(neutral, service, released, detail);
     }
-    private static void CheckService()
-    {
-        string reason = Path.Combine(Install.Root, "reason.txt");
-        if (File.Exists(reason)) throw new UserIssue(File.ReadAllText(reason));
-    }
-
     private static void Neutral(VJoy output)
     {
         if (output is not null && !output.Neutral()) throw new UserIssue("Windows 没确认方向已回中，请检查 vJoy。");
