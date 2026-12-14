@@ -3,15 +3,14 @@ namespace G7Pro;
 // Display-only. The shared sequence fixtures also run against the browser adapter.
 internal static class EffectLook
 {
-    internal const string Classic = "classic", Pulse = "pulse", Warp = "warp", Road = "road", Wind = "wind", Rain = "rain", Off = "off";
-    internal static readonly IReadOnlyList<string> Choices = Array.AsReadOnly(new[] { Classic, Pulse, Warp, Road, Wind, Rain, Off });
-    internal static string Key(string key) => key is Pulse or Warp or Road or Wind or Rain or Off ? key : Classic;
-    internal static bool Forward(string key) => key is Wind or Warp or Road;
+    internal const string Classic = "classic", Warp = "warp", Off = "off";
+    internal static readonly IReadOnlyList<string> Choices = Array.AsReadOnly(new[] { Classic, Warp, Off });
+    internal static string Key(string key) => key is Warp or Off ? key : Classic;
     internal static string Name(string key) => Key(key) switch
     {
-        Pulse => "能量脉冲环", Warp => "曲速星海", Road => "红蓝折光",
-        Wind => "迎面风洞", Rain => "雨痕玻璃", Off => "关闭", _ => "原版"
+        Warp => "星空", Off => "关闭动效", _ => "默认"
     };
+
 }
 
 internal readonly record struct EffectInput(int Mode, double? Turn, double? Gas, double? Brake)
@@ -36,7 +35,7 @@ internal sealed class EffectMotion
     internal double Energy { get; private set; }
     internal bool Moving { get; private set; }
     // Kept out of the physical input path. Long gaps are capped, never catch up.
-    internal void Step(EffectInput input, double seconds, bool forwardOnly = false)
+    internal void Step(EffectInput input, double seconds)
     {
         if (input.Mode < 2)
         {
@@ -50,7 +49,7 @@ internal sealed class EffectMotion
         double target = gas * (1 - brake);
         Energy += Math.Clamp(target - Energy, -dt * (1.9 + brake * 4), dt * 3.8);
         if (Energy < .002) Energy = 0;
-        double flow = Energy * (forwardOnly ? 1 - brake * .92 : 1 - brake * 2);
+        double flow = Energy * (1 - brake * .92);
         Moving = Math.Abs(flow) >= .009 || Energy != target;
         Phase = (Phase + flow * dt * .92 + 1) % 1;
     }

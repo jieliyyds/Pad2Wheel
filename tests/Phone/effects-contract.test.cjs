@@ -11,6 +11,8 @@ for(const {name,wire,mode,turn,gas,brake,energy} of JSON.parse(readFileSync(join
 }
 assert(!motion.moving && motion.phase===0);
 assert.equal(effectKey(undefined),'classic');
+for(const old of ['pulse','road','wind','rain'])assert.equal(effectKey(old),'classic');
+for(const active of ['warp','off'])assert.equal(effectKey(active),active);
 assert.equal(effectInput({stage:4,fresh:true,angle:10,fxPedals:true,gas:99,brake:NaN}).brake,null);
 console.log('PASS: same cross-platform visual sequence plus malformed inputs; no residual on reconnect');
 
@@ -25,5 +27,5 @@ assert(near[0]-.5 > 3*(far[0]-.5),'far-to-near expansion');
 const left=effectFront(.41,.8,-.6,0),right=effectFront(Math.PI-.41,.8,.6,0);
 assert(Math.abs(left[0]+right[0]-1)<1e-9 && Math.abs(left[1]-right[1])<1e-9,'left/right symmetry');
 assert(effectFront(.75,.8,0,.8)[1]<effectFront(.75,.8,0,0)[1],'brake compresses visual field');
-const slowBrake=effectStep({phase:.25,energy:.8},{mode:3,gas:0,brake:.94},.03,true);
+const slowBrake=effectStep({phase:.25,energy:.8},{mode:3,gas:0,brake:.94},.03);
 assert(slowBrake.phase>.25 && slowBrake.energy<.8,'brake slows front motion without reversal');

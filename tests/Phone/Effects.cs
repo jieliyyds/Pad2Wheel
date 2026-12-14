@@ -38,6 +38,9 @@ internal static partial class Verification
             Require(frame.Mode == 3 && Math.Abs(frame.Turn.Value-turn)<1e-8 &&
                 Math.Abs(frame.Gas.Value-gas)<1e-8 && Math.Abs(frame.Brake.Value-brake)<1e-8, "preview step " + ms);
         }
+        Require(EffectLook.Choices.SequenceEqual(new[] { "classic", "warp", "off" }) &&
+            new[] { "pulse", "road", "wind", "rain", "unknown" }.All(key => EffectLook.Key(key) == EffectLook.Classic),
+            "retired old effects fall back, while off is accessible");
         var far = EffectSpace.Front(.41,.15,0,0);
         var near = EffectSpace.Front(.41,.8,0,0);
         var left = EffectSpace.Front(.41,.8,-.6,0);
@@ -46,9 +49,9 @@ internal static partial class Verification
         Require(Math.Abs(left.X + right.X - 1)<1e-9 && Math.Abs(left.Y-right.Y)<1e-9, "steering mirror symmetry");
         Require(EffectSpace.Front(.75,.8,0,.8).Y < EffectSpace.Front(.75,.8,0,0).Y, "brake compresses visual field");
         var front = new EffectMotion();
-        for (int i = 0; i < 5; i++) front.Step(new(3, 0, .93, 0), .03, true);
+        for (int i = 0; i < 5; i++) front.Step(new(3, 0, .93, 0), .03);
         double priorEnergy = front.Energy, priorPhase = front.Phase;
-        front.Step(new(3, 0, 0, .94), .03, true);
+        front.Step(new(3, 0, 0, .94), .03);
         Require(front.Phase>priorPhase && front.Energy<priorEnergy,"brake slows without reversal");
         Console.WriteLine("PASS: shared effects signal sequence: unavailable, valid 0, preview, acceleration, steering, braking, loss, rejoin");
     }

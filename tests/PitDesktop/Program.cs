@@ -229,15 +229,17 @@ static class PitDesktop
         Shot("06b-classic");
         await Click("effect-settings");
         var preview = Review();
+        foreach (var id in new[] { "pulse", "road", "wind", "rain" })
+            Require(Find(preview, "effect-" + id) == null, "retired style still in WPF choices");
         bool Playing(string id) => AutomationProperties.GetItemStatus(Locate("effect-" + id, preview)) == "模拟预览播放中";
         if (SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast)
         {
             Move(Center("effect-warp", preview), preview); await Settle();
-            Require(Playing("warp") && !Playing("pulse"), "exactly one effect thumbnail after real hover");
-            Move(Center("effect-pulse", preview), preview); await Settle();
-            Require(!Playing("warp") && Playing("pulse"), "switch preview on real pointer move");
+            Require(Playing("warp") && !Playing("classic"), "exactly one effect thumbnail after real hover");
+            Move(Center("effect-classic", preview), preview); await Settle();
+            Require(!Playing("warp") && Playing("classic"), "switch preview on real pointer move");
             Move(Center("effect-cancel", preview), preview); await Settle();
-            Require(!Playing("pulse"), "pointer exit stops thumbnail");
+            Require(!Playing("classic"), "pointer exit stops thumbnail");
             await Key(0x09, preview); await Key(0x09, preview); await Key(0x09, preview);
             Require(Playing("classic"), "real keyboard focus previews the first tile");
         }
@@ -246,9 +248,9 @@ static class PitDesktop
         string Effect() => Get(Get(Make("Profiles", scratch), "Settings"), "Effect").ToString();
         Require(Effect() == "classic", "cancel saved an appearance preview");
         await Click("effect-settings");
-        await Click("effect-pulse", Review());
+        await Click("effect-warp", Review());
         await Click("effect-apply", Review());
-        Require(Effect() == "pulse", "desktop effect not saved");
+        Require(Effect() == "warp", "desktop effect not saved");
         Unchanged();
         await Click("nav-home"); Shot("06c-effect");
         await Click("nav-settings");

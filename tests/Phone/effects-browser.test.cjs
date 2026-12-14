@@ -34,6 +34,8 @@ const { chromium }=require('playwright'),assert=require('node:assert/strict'),fs
   const playing=()=>picker.locator('.effect-play[aria-pressed="true"]').count();
   await select.tap();
   assert(await picker.isVisible());
+  assert.deepEqual(await picker.locator('[data-effect]').evaluateAll(list=>list.map(e=>e.dataset.effect)),['classic','warp','off']);
+  assert.equal(await play.count(),1);
   assert.equal(await p.locator(':focus').getAttribute('id'),'effect-cancel');
   const before=await p.evaluate(()=>sends.filter(x=>Array.isArray(x)&&x[1]===1).length);
   const png=loc=>loc.locator('canvas').evaluate(c=>c.toDataURL());
@@ -43,10 +45,11 @@ const { chromium }=require('playwright'),assert=require('node:assert/strict'),fs
   assert.notEqual(await png(play.nth(0)),original,'preview did not move');
   assert.equal(await playing(),1);
   assert.equal(await play.nth(0).locator('canvas').evaluate(c=>c.width*c.height),16128,'pixel budget');
-  await play.nth(1).tap();
-  assert.equal(await playing(),1);
-  assert.equal(await png(play.nth(0)),original,'switch left stale preview');
-  await option('road').tap();
+  await play.tap();
+  assert.equal(await playing(),0);
+  assert.equal(await png(play),original,'stopped preview retained a stale frame');
+  await play.tap();
+  await option('warp').tap();
   assert.equal(await select.getAttribute('data-current'),'classic','draft leaked into live choice');
   assert.equal(await p.evaluate(()=>localStorage.getItem('pad2wheel.effect.v1')),null,'preview persisted');
   assert.equal(await p.evaluate(()=>sends.filter(x=>Array.isArray(x)&&x[1]===1).length),before,'preview sent a recenter command');
@@ -63,20 +66,20 @@ const { chromium }=require('playwright'),assert=require('node:assert/strict'),fs
   await p.waitForFunction(()=>Array.from(document.querySelectorAll('.effect-play')).every(x=>x.disabled));
   assert.equal(await playing(),0);
   await p.emulateMedia({forcedColors:'none'});
-  await play.nth(3).tap();
+  await play.tap();
   await p.evaluate(()=>dispatchEvent(new Event('blur')));
   assert.equal(await playing(),0);
-  await play.nth(4).tap();assert.equal(await playing(),1);
+  await play.tap();assert.equal(await playing(),1);
   await p.waitForFunction(()=>!document.querySelector('.effect-play[aria-pressed=true]'),{},{timeout:5000});
   await p.keyboard.press('Escape');
   assert(!await picker.isVisible());assert.equal(await select.getAttribute('data-current'),'classic');
-  await select.tap();await play.nth(2).tap();assert.equal(await playing(),1);
+  await select.tap();await play.tap();assert.equal(await playing(),1);
   await p.locator('#effect-cancel').tap();
   assert(!await picker.isVisible());assert.equal(await playing(),0);
   await p.setViewportSize({width:844,height:390});
   await p.evaluate(()=>Object.assign(frame,{gas:230,angle:-48}));
   await p.waitForTimeout(350);assert.equal(await p.evaluate(()=>paints),0,'default canvas cost');
-  for(const id of (process.env.FX_EXTRA==='1'?['pulse','warp','road','wind','rain']:['pulse','warp'])){
+  for(const id of ['warp']){
    await apply(id);
    await p.waitForFunction(()=>{const c=document.querySelector('#effect-scene'),d=c.getContext('2d').getImageData(0,0,c.width,c.height).data;return d.some((v,i)=>i%4===3&&v>30)});
    await p.waitForTimeout(350);
@@ -117,6 +120,16 @@ const { chromium }=require('playwright'),assert=require('node:assert/strict'),fs
   await p.emulateMedia({forcedColors:'none'});
   await apply('off');await scene.waitFor({state:'hidden'});
   await p.reload();assert.equal(await select.getAttribute('data-current'),'off','local preference not retained');
+  for(const old of ['pulse','road','wind','rain','unsupported']){
+    await p.evaluate(value=>{
+      localStorage.setItem('pad2wheel.effect.v1',value);
+      localStorage.setItem('pad2wheel.keepLevel','off');
+    },old);
+    await p.reload();
+    assert.equal(await select.getAttribute('data-current'),'classic','removed effect did not fall back: '+old);
+    assert.equal(await p.evaluate(()=>localStorage.getItem('pad2wheel.keepLevel')),'off','other setting changed');
+    assert(!await scene.isVisible());
+  }
   assert.deepEqual(faults,[]);
   console.log('PASS: actual Canvas and dashboard controls, peer sync pause, no redraw, DPR cap, local settings and accessibility gates');
  }finally{await browser.close()}

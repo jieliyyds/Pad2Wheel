@@ -11,10 +11,10 @@ internal sealed partial class MainWindow
 {
     private void ChooseEffects()
     {
-        var dial = Dialog("底座动效", 748, 421);
+        var dial = Dialog("底座动效", 579, 286);
         if (verifying && IsVisible) dial.Owner = this;
         var body = (Canvas)dial.Content;
-        Add(body, Text("悬停或用 Tab 聚焦可播放模拟预览。点击选中，应用后生效。", 15, colors.Muted), 24, 67, 700, 27);
+        Add(body, Text("悬停或用 Tab 聚焦可播放模拟预览。点击选中，应用后生效。", 15, colors.Muted), 24, 67, 531, 27);
         var tiles = new Dictionary<string, (Button Button, Action<double?> Render, TextBlock Mark)>();
         string selected = store.Settings.Effect, playing = null;
         var clock = new Stopwatch();
@@ -58,7 +58,7 @@ internal sealed partial class MainWindow
         for (int i = 0; i < EffectLook.Choices.Count; i++)
         {
             string key = EffectLook.Choices[i];
-            var tile = PitAction(body, "", () => Choose(key), 24 + 177 * (i % 4), 105 + 117 * (i / 4), 167, 107);
+            var tile = PitAction(body, "", () => Choose(key), 24 + 177 * i, 105, 167, 107);
             Identify(tile, "effect-" + key);
             AutomationProperties.SetHelpText(tile, key == EffectLook.Off ? "关闭背景动效，保留仪表和提示。" : "鼠标悬停或键盘聚焦播放；空格选中，不会立即应用。");
             tile.Padding = new Thickness(0);
@@ -73,7 +73,7 @@ internal sealed partial class MainWindow
             if (key == EffectLook.Classic)
                 Add(frame, road = new PitRoad(colors), 0, 0, 764, 320);
             else if (key != EffectLook.Off)
-                Add(frame, scene = new EffectBackdrop(colors, key), 0, 0, 764, 320);
+                Add(frame, scene = new EffectBackdrop(colors), 0, 0, 764, 320);
             // Tiny neutral reference stays fixed, like the real wheel and instruments.
             // No live gauge, wheel image, or service involved in these thumbnails.
             var anchor = new System.Windows.Shapes.Ellipse { Stroke = colors.Edge, StrokeThickness = 4 };
@@ -101,9 +101,9 @@ internal sealed partial class MainWindow
             tile.LostKeyboardFocus += (_, _) => { if (playing == key && !tile.IsMouseOver) Stop(); };
         }
         Choose(selected);
-        var cancel = PitAction(body, "取消", dial.Close, 461, 357, 111, 40);
+        var cancel = PitAction(body, "取消", dial.Close, 292, 228, 111, 40);
         Identify(cancel, "effect-cancel");
-        Identify(PitAction(body, "应用", () => dial.DialogResult = true, 582, 357, 142, 40, true), "effect-apply");
+        Identify(PitAction(body, "应用", () => dial.DialogResult = true, 413, 228, 142, 40, true), "effect-apply");
         dial.Loaded += (_, _) => { cancel.Focus(); };
         dial.Deactivated += (_, _) => Stop();
         dial.Closed += (_, _) => Stop();

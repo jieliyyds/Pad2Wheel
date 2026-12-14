@@ -170,9 +170,9 @@ internal sealed partial class MainWindow
             Add(stage, road, 21, 161, 1003, 365);
             Grow(road);
         }
-        else if (store.Settings.Effect != EffectLook.Off)
+        else if (store.Settings.Effect == EffectLook.Warp)
         {
-            effects = new EffectBackdrop(colors, store.Settings.Effect) { IsHitTestVisible = false };
+            effects = new EffectBackdrop(colors) { IsHitTestVisible = false };
             Add(stage, effects, 21, 130, 1003, 414);
             Grow(effects);
         }
