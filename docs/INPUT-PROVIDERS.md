@@ -52,3 +52,9 @@ dotnet run --project tests/Phone --no-build -- --shipping .\artifacts\test\G7Pro
 ```
 
 最后一项加载编译后的实际程序程序集，确认同一哈希下可读持久化配置、接入两个独立进程、带输出拔掉、换另一种声明再接入。测试用子进程标准输出替代命名管道句柄，经过真实解析与合成代码。HID 验证为描述符和数据夹具；XInput 震动使用模拟写入端和真实回环 UDP。Windows WPF 画面、驱动、USB 拔插、命名管道、握把力度和游戏内表现未因此得到实机验证。
+
+## 版本 1：机器可读契约
+
+[设备声明 Schema](protocol/p2w-v1-descriptor.schema.json) · [快照 Schema](protocol/p2w-v1-report.schema.json) · [开发与验收说明](protocol/README.md)。
+
+这两个 JSON Schema 用于生成或检查 **规范写法**，不是连接器，不代替程序的时序与安全校验。它们记录现有协议，不改变软件行为或配置。优先复用现有的 [Bridge 示例](../examples/Bridge)，无需针对设备型号改主程序。

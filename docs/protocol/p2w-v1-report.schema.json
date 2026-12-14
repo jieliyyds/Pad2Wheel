@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Pad2Wheel protocol v1 report (canonical producer)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "Seq",
+    "Axes",
+    "Buttons"
+  ],
+  "properties": {
+    "Seq": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9223372036854775807
+    },
+    "Axes": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "number"
+      }
+    },
+    "Buttons": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "integer",
+        "enum": [
+          0,
+          1
+        ]
+      }
+    },
+    "Ms": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0
+    }
+  }
+}
