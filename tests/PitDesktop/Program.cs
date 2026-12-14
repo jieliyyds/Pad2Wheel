@@ -93,9 +93,9 @@ static class PitDesktop
         Send(new Input { MouseFlags = 2 }, new Input { MouseFlags = 4 });
         await Settle();
     }
-    static async Task Key(ushort key)
+    static async Task Key(ushort key, Window owner = null)
     {
-        Foreground(win);
+        Foreground(owner ?? win);
         Send(new Input { Type = 1, Key = key }, new Input { Type = 1, Key = key, KeyFlags = 2 });
         await Settle();
     }
@@ -226,7 +226,20 @@ static class PitDesktop
         Require(!(bool)Get(settings, "Light") && Get(settings, "Livery").ToString() == "classic", "settings selection");
         Shot("06b-classic");
         await Click("effect-settings");
-        await Click("effect-warp", Review());
+        var preview = Review();
+        bool Playing(string id) => AutomationProperties.GetItemStatus(Locate("effect-" + id, preview)) == "模拟预览播放中";
+        if (SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast)
+        {
+            Move(Center("effect-warp", preview), preview); await Settle();
+            Require(Playing("warp") && !Playing("pulse"), "exactly one effect thumbnail after real hover");
+            Move(Center("effect-pulse", preview), preview); await Settle();
+            Require(!Playing("warp") && Playing("pulse"), "switch preview on real pointer move");
+            Move(Center("effect-cancel", preview), preview); await Settle();
+            Require(!Playing("pulse"), "pointer exit stops thumbnail");
+            await Key(0x09, preview); await Key(0x09, preview); await Key(0x09, preview);
+            Require(Playing("classic"), "real keyboard focus previews the first tile");
+        }
+        await Click("effect-warp", preview);
         await Click("effect-cancel", Review());
         string Effect() => Get(Get(Make("Profiles", scratch), "Settings"), "Effect").ToString();
         Require(Effect() == "classic", "cancel saved an appearance preview");

@@ -12,3 +12,5 @@ powershell -NoProfile -File .\tests\PitDesktop\Verify-Isolated.ps1 -IsolatedDesk
 4. 未调用原生输入的纯逻辑回归可在有 .NET 10 的环境运行 `dotnet run --project tests/Phone`。不能据此放行 Windows 指针、真机手感或游戏兼容性。
 
 此测试程序不随 Pad2Wheel 发布，不创建 CI、不上传截图、不联系外部服务。
+
+底座动效选项另验收：悬停 A 实际播放、移到 B 后只有 B 播放，移出停播；通过 Tab 可不点击即预览。预览 4 秒后停止，不改变当前配置；点击只进草稿，Esc 或取消不写入，应用才保存。关闭系统动画或启用高对比度时，不播放但仍可选。手机可在同一页点缩略图（播放/停播）和名称（选择）分别操作，应用前原背景不变；未改采样、回中或实际控制。手机的原版和关闭没有可播放的背景。浏览器面积/画布、选中、暂停和取消用 `tests/Phone/effects-browser.test.cjs`；实际 HTTPS/WebSocket 与回中的隔离用 `tests/Phone/reconnect.test.cjs`。

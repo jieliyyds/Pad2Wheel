@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const html = readFileSync(join(__dirname, '../../desktop-v1/Phone/index.html'), 'utf8');
 const source = html.match(/<script>([\s\S]+?)<\/script>/)[1];
 async function simulate(steering,dashboard=true,legacy=false) {
-  const fields = Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(m => [m[1], {style:{},value:''}]));
+  const fields = Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(m => [m[1], {style:{},dataset:{},value:'',setAttribute(){},addEventListener(){}}]));
   let sock, tick, n=0, hidden, disconnected=false, awake=false, requested=0, closeCode;
   const events = {}, packets = [];
   const window = {

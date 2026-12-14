@@ -13,6 +13,8 @@ internal sealed class EffectBackdrop : FrameworkElement
     private long previous;
     private readonly Pen rim, ink, pulse, bright, heat, sleeve;
     private readonly Brush dot, warmDot, coldDot;
+    private readonly Brush airCold, airWarm, airMist, glassCold, glassWarm, glassBrake;
+    private readonly Pen airThreads, lensIce, lensRose;
     private readonly (double x, double y, double z, double size)[] stars = new (double, double, double, double)[102];
     private const int PaintRate = 30;
 
@@ -22,6 +24,15 @@ internal sealed class EffectBackdrop : FrameworkElement
         light = colors.Light;
         ClipToBounds = true;
         rim = Pen(colors.Muted, .16, 1);
+        airCold = AirSheet(light ? "#3B5B80" : "#587DA8", light ? "#225589" : "#B5D9F4");
+        airMist = AirSheet(light ? "#617499" : "#365377", light ? "#668BA9" : "#86B9D7");
+        airWarm = AirSheet(light ? "#693E36" : "#CD766A", light ? "#85463D" : "#FFE0B9");
+        glassCold = Halo(light ? "#6388C0" : "#437ECF");
+        glassWarm = Halo(light ? "#D27777" : "#DD4C60");
+        glassBrake = Halo(light ? "#DA7D61" : "#FE634B");
+        lensIce = Pen(Colorset.Brush(light ? "#2B5499" : "#A8D7FF"), .66, 1.25);
+        lensRose = Pen(Colorset.Brush(light ? "#9C485D" : "#FFAFBC"), .66, 1.25);
+        airThreads = Pen(Colorset.Brush(light ? "#364765" : "#C2DFFF"), .82, .86);
         ink = Pen(colors.Muted, .34, 1);
         var ice = Colorset.Brush(light ? "#225A7D" : "#93D6F4");
         var ultraviolet = Colorset.Brush(light ? "#575390" : "#A8A6FA");
@@ -39,6 +50,31 @@ internal sealed class EffectBackdrop : FrameworkElement
             double theta = Math.Tau * Rand(), d = .35 + .95 * Rand();
             stars[i] = (Math.Cos(theta) * d, Math.Sin(theta) * d, Rand(), .5 + 1.25 * Rand());
         }
+    }
+    private static Brush Halo(string baseColor)
+    {
+        var hue = (Color)ColorConverter.ConvertFromString(baseColor);
+        Color Shade(byte a) => Color.FromArgb(a, hue.R, hue.G, hue.B);
+        var halo = new RadialGradientBrush();
+        halo.GradientStops.Add(new(Shade(190), 0));
+        halo.GradientStops.Add(new(Shade(83), .47));
+        halo.GradientStops.Add(new(Shade(28), .75));
+        halo.GradientStops.Add(new(Shade(0), 1));
+        halo.Freeze();
+        return halo;
+    }
+    private static Brush AirSheet(string shade, string lip)
+    {
+        var material = new LinearGradientBrush { StartPoint = new Point(0, .85), EndPoint = new Point(.9, .15) };
+        var cold = (Color)ColorConverter.ConvertFromString(shade);
+        var edge = (Color)ColorConverter.ConvertFromString(lip);
+        Color At(Color source, byte alpha) => Color.FromArgb(alpha, source.R, source.G, source.B);
+        material.GradientStops.Add(new(At(cold, 0), 0));
+        material.GradientStops.Add(new(At(cold, 84), .29));
+        material.GradientStops.Add(new(At(edge, 206), .62));
+        material.GradientStops.Add(new(At(cold, 0), 1));
+        material.Freeze();
+        return material;
     }
     private static Brush Dot(Brush color, double opacity)
     {
@@ -73,7 +109,7 @@ internal sealed class EffectBackdrop : FrameworkElement
         if (!changed && !motion.Moving) return;
         if (previous != 0 && now - previous < Stopwatch.Frequency / PaintRate && next.Mode == input.Mode) return;
         if (next.Mode != input.Mode) motion.Clear();
-        motion.Step(next, previous == 0 ? 1d / PaintRate : (now - previous) / (double)Stopwatch.Frequency);
+        motion.Step(next, previous == 0 ? 1d / PaintRate : (now - previous) / (double)Stopwatch.Frequency, EffectLook.Forward(look));
         input = next;
         previous = now;
         InvalidateVisual();
@@ -89,11 +125,11 @@ internal sealed class EffectBackdrop : FrameworkElement
         if (look == EffectLook.Pulse)
             Ring(dc, center, w, h, turn, brake, energy);
         else if (look == EffectLook.Warp)
-            Warp(dc, center, w, h, turn, brake, energy);
+            Warp(dc, w, h, turn, brake, energy);
         else if (look == EffectLook.Road)
-            Lane(dc, center, w, h, turn, brake, energy);
+            Prism(dc, w, h, turn, brake, energy);
         else if (look == EffectLook.Wind)
-            Wind(dc, center, w, h, turn, brake, energy);
+            Wind(dc, w, h, turn, brake, energy);
         else if (look == EffectLook.Rain)
             Rain(dc, center, w, h, turn, brake, energy);
         if (input.Mode != 0) dc.Pop();
@@ -146,113 +182,146 @@ internal sealed class EffectBackdrop : FrameworkElement
         }
     }
 
-    private void Warp(DrawingContext dc, Point c, double w, double h, double turn, double brake, double energy)
+    private void Warp(DrawingContext dc, double w, double h, double turn, double brake, double energy)
     {
-        c.X += turn * w * .09;
-        c.Y += brake * h * .07;
-        double reach = .23 * energy * (1 - .78 * brake);
-        foreach (var star in stars)
+        // One sparse field: the exact same distant lights become trails.
+        // No rings, galaxy, horizon, floating map or extra animation at idle.
+        for (int i = 0; i < 27; i++)
         {
-            double z = (star.z + 1 - motion.Phase) % 1;
-            double opacity = Math.Clamp((z - .025) * 9, 0, 1) * Math.Clamp((.99 - z) * 8, 0, 1);
-            Point At(double d)
+            var star = stars[i];
+            double z = (star.z + motion.Phase * 2) % 1;
+            double az = Math.Atan2(star.y, star.x);
+            double ridge = Math.Sqrt(star.x * star.x + star.y * star.y);
+            double fade = Math.Clamp((z - .15) * 4, 0, 1) * Math.Clamp((1 - z) * 6, 0, 1);
+            Point At(double depth)
             {
-                double g = .26 / (.12 + d);
-                return c + new Vector((star.x * .55 * g - turn * .061 * g * g) * w,
-                    (star.y * .59 * g * (1 - brake * .27) + turn * .13 * star.x * g) * h);
+                var p = EffectSpace.Front(az, depth, turn, brake);
+                return new(w * (.5 + (p.X-.5) * (ridge*.48+.48)), h * (.51 + (p.Y-.51) * (ridge*.58+.51)));
             }
-            var p = At(z);
-            opacity *= Math.Min(Math.Clamp(Math.Min(p.X / w, 1 - p.X / w) * 14, 0, 1),
-                Math.Clamp(Math.Min(p.Y / h, 1 - p.Y / h) * 14, 0, 1));
-            if (opacity < .036) continue;
-            dc.PushOpacity(opacity);
-            if (reach > .012)
+            var head = At(z);
+            fade *= Math.Clamp(Math.Min(Math.Min(head.X/w, 1-head.X/w), Math.Min(head.Y/h, 1-head.Y/h)) * 8, 0, 1);
+            if (fade < .018) continue;
+            double tailLength = energy * (.14 + star.size * .142) * (1 - .86 * brake);
+            if (tailLength > .018)
             {
-                var tail = At(z + reach * (star.size * .43 + .4));
-                if (!light && star.size > 1.32) dc.DrawLine(sleeve, tail, p);
-                dc.DrawLine(brake > .08 ? heat : bright, tail, p);
+                var tail = At(Math.Max(.04, z - tailLength));
+                dc.PushOpacity(fade * (.43 + .57 * energy));
+                if (!light && i % 9 == 0) dc.DrawLine(sleeve, tail, head);
+                dc.DrawLine(brake > .12 ? heat : bright, tail, head);
+                dc.Pop();
             }
-            dc.DrawEllipse(brake > .08 ? warmDot : energy > .06 ? coldDot : dot, null, p, star.size, star.size);
-            dc.Pop();
-        }
-    }
-    private void Lane(DrawingContext dc, Point c, double w, double h, double turn, double brake, double energy)
-    {
-        // The world points share the same bend; lanes curve, rather than the panel tilting.
-        c.X += turn * w * .071;
-        c.Y -= h * (.125 + brake * .035);
-        double Phase(double at, double lane)
-        {
-            double depth = Math.Clamp(at, 0, 1);
-            return c.X + lane * w * (.105 + .54 * depth * depth)
-                - turn * w * .22 * depth * depth * depth;
-        }
-        Point PointAt(double at, double lane) => new(Phase(at, lane), c.Y + h * (.06 + .47 * at * (1 - brake * .18)));
-        for (int lane = -4; lane <= 4; lane++)
-        {
-            var path = new StreamGeometry();
-            using (var b = path.Open())
-            {
-                double x = lane / 4d;
-                b.BeginFigure(PointAt(0, x), false, false);
-                for (int i = 1; i <= 14; i++) b.LineTo(PointAt(i / 14d, x), true, true);
-            }
-            path.Freeze();
-            if (lane is -2 or 2 && energy > .04)
-            {
-                if (!light) dc.DrawGeometry(null, sleeve, path);
-                dc.DrawGeometry(null, brake > .12 ? heat : bright, path);
-            }
-            else dc.DrawGeometry(null, lane is -4 or 4 ? ink : rim, path);
-        }
-        for (int i = 0; i < 13; i++)
-        {
-            double f = (i / 13d + motion.Phase) % 1, z = Math.Pow(f, 2);
-            double fade = Math.Min(f * 6, (1 - f) * 9);
-            dc.PushOpacity(Math.Clamp(fade, 0, 1) * (.40 + energy * .60));
-            dc.DrawLine(i % 3 == 0 ? ink : rim, PointAt(z, -1), PointAt(z, 1));
-            for (int side = -1; side <= 1; side += 2)
-            {
-                var start = PointAt(z, side * .92);
-                double post = (3 + z * 15) * (1 + energy * .33);
-                dc.DrawLine(brake > .08 ? heat : bright, start, start - new Vector(side * .14 * post, post));
-            }
+            dc.PushOpacity(fade * (input.Mode == 0 ? .52 : .73));
+            double size = .65 + .65 * star.size * z;
+            dc.DrawEllipse(brake > .12 ? warmDot : i % 3 == 0 ? coldDot : dot, null, head, size, size);
             dc.Pop();
         }
     }
 
-    private void Wind(DrawingContext dc, Point c, double w, double h, double turn, double brake, double energy)
+    private void Prism(DrawingContext dc, double w, double h, double turn, double brake, double energy)
     {
-        double bank = turn * .19;
+        // A continuous intangible field: chromatic spill at opposite angles,
+        // without a horizon, road, image plate, or stationary "world".
+        var c = new Point(w * (.5 + turn * .066), h * (.50 + brake * .035));
+        double weight = input.Mode == 0 ? 0 : Math.Max(energy, Math.Abs(turn) * .31);
+        double sheen = .21 + .49 * weight;
         for (int side = -1; side <= 1; side += 2)
-            for (int i = 0; i < 5; i++)
+        {
+            Brush color = side < 0 ? glassWarm : glassCold;
+            dc.PushOpacity(Math.Clamp(sheen + turn * side * .15, .12, .79));
+            var pc = new Point(c.X + side * w * (.37 + energy * .093), c.Y + h * (side * .17 - side * turn * .095));
+            dc.DrawEllipse(color, null, pc, w * (.55 + energy * .16), h * (.67 - brake * .25));
+            dc.Pop();
+            if (brake > .035)
             {
-                double plane = i / 4d;
-                Point At(double z)
-                {
-                    double lift = Math.Exp(-Math.Pow((z - .51) * (5 + plane), 2));
-                    return c + new Vector((z - .5) * w, h * (side * (.096 + plane * .067 + lift * (.14 - plane * .045) * (1 - brake * .45))
-                        + bank * (z - .42)));
-                }
-                var p = new StreamGeometry();
-                using (var v = p.Open())
-                {
-                    v.BeginFigure(At(0), false, false);
-                    for (int n = 1; n <= 16; n++) v.LineTo(At(n / 16d), true, true);
-                }
-                p.Freeze();
-                dc.DrawGeometry(null, i is 0 or 4 ? ink : rim, p);
-                if (energy > .018)
-                {
-                    double head = .08 + .84 * ((motion.Phase + .173 * i + (side == 1 ? .27 : 0)) % 1);
-                    double width = .04 + .13 * energy;
-                    Point start = At(Math.Max(.01, head - width)), end = At(head);
-                    dc.PushOpacity(.38 + .62 * energy);
-                    if (!light) dc.DrawLine(sleeve, start, end);
-                    dc.DrawLine(brake > .08 ? heat : pulse, start, end);
-                    dc.Pop();
-                }
+                dc.PushOpacity(brake * .37);
+                dc.DrawEllipse(glassBrake, null, new(c.X + side * w * .38, c.Y + h * .43), w * .29, h * .36);
+                dc.Pop();
             }
+            if (weight < .025) continue;
+            for (int i = 0; i < 3; i++)
+            {
+                double t = (motion.Phase * 2 + i / 3d + (side > 0 ? .23 : 0)) % 1;
+                double d = t * t;
+                double fade = Math.Min(t * 4, (1-t) * 4) * weight * (1-.72*brake);
+                var o = new Point(c.X + w * (side * (.1 + d * .61) - turn * .17 * d), c.Y - h * .095 * side);
+                var path = new StreamGeometry();
+                using (var v = path.Open())
+                {
+                    v.BeginFigure(new(o.X + side * w * .11, o.Y - h * (.31 + d * .31)), false, false);
+                    v.BezierTo(new(o.X - side * w * .11, o.Y - h * .16), new(o.X - side * w * .053, o.Y + h * .13),
+                        new(o.X + side * w * .16, o.Y + h * (.33 + d*.28)), true, false);
+                }
+                path.Freeze();
+                dc.PushOpacity(fade);
+                dc.DrawGeometry(null, side < 0 ? lensRose : lensIce, path);
+                dc.Pop();
+            }
+        }
+    }
+
+    private void Wind(DrawingContext dc, double w, double h, double turn, double brake, double energy)
+    {
+        static double Cl(double value) => Math.Clamp(value, 0, 1);
+        double intensity = Math.Max(Math.Max(energy, Math.Abs(turn) * .42), brake * .38);
+        if (input.Mode == 0 || (intensity < .012 && brake < .03)) return;
+        Point At(double azimuth, double depth)
+        {
+            var p = EffectSpace.Front(azimuth, depth, turn, brake);
+            return new(p.X * w, p.Y * h);
+        }
+        // Broad refractive sheets; each has a feathered envelope and a thin lip.
+        // Render these before the instrument, never above the foreground/status.
+        double az0 = Math.PI * .15;
+        for (int i = 0; i < 14; i++)
+        {
+            double az = az0 + i * 2.3999632;
+            double q = (i * .61803399 + motion.Phase * 2) % 1;
+            double tail = Math.Max(.04, q - (.13 + .39 * energy + .18 * brake) * (1 - brake * .57));
+            double opacity = Cl((q - .08) * 5) * Cl((.99 - q) * 6) * (.35 + .65 * intensity);
+            if (opacity < .016 || q - tail < .024) continue;
+            double spread = (.019 + .062 * energy) * (1 - brake * .49);
+            var path = new StreamGeometry();
+            var lip = new StreamGeometry();
+            var veil = new StreamGeometry();
+            Point Edge(int n, double side)
+            {
+                double t = n * .125, depth = tail + (q - tail) * t;
+                double bend = Math.Sin(t * Math.PI) * (turn * .10 + (i % 2 == 0 ? .055 : -.055));
+                double width = spread * Math.Sin(Math.PI * t) * (.68 + .47 * depth);
+                return At(az + bend + width * side, depth);
+            }
+            using (var shape = path.Open())
+            using (var haze = veil.Open())
+            using (var shine = lip.Open())
+            {
+                shape.BeginFigure(Edge(0, 1), true, true);
+                haze.BeginFigure(Edge(0, 2.2), true, true);
+                shine.BeginFigure(Edge(0, 1), false, false);
+                for (int n = 1; n <= 8; n++)
+                {
+                    var p = Edge(n, 1);
+                    shape.LineTo(p, true, false);
+                    haze.LineTo(Edge(n, 2.2), true, false);
+                    shine.LineTo(p, true, false);
+                }
+                for (int n = 7; n > 0; n--) { shape.LineTo(Edge(n, -1), true, false); haze.LineTo(Edge(n, -1.8), true, false); }
+            }
+            path.Freeze();
+            lip.Freeze();
+            veil.Freeze();
+            dc.PushOpacity(opacity);
+            dc.PushOpacity(.40);
+            dc.DrawGeometry(brake > .16 ? airWarm : airMist, null, veil);
+            dc.Pop();
+            dc.DrawGeometry(brake > .16 ? airWarm : airCold, null, path);
+            if (i % 3 == 0)
+            {
+                dc.PushOpacity(.35 + energy * .31);
+                dc.DrawGeometry(null, airThreads, lip);
+                dc.Pop();
+            }
+            dc.Pop();
+        }
     }
 
     private void Rain(DrawingContext dc, Point c, double w, double h, double turn, double brake, double energy)
