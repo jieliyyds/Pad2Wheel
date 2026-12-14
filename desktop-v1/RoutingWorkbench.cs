@@ -313,7 +313,7 @@ internal sealed partial class MainWindow
         saveDraft.IsEnabled = draft.Dirty && !stale && draft.Error == null && !Locked;
         foreach (var (role, label, changed, incomplete) in roleStatus)
         {
-            var state = RoutingDraft.State(Work, role, view, phoneHost?.Connected == true, phoneHost?.HasPaired == true);
+            var state = RoutingDraft.State(Work, role, view, phoneHost?.Connected == true, phoneHost?.HasPaired == true, phoneHost != null);
             if (changed) state = ("草稿", "warn");
             if (incomplete) state = (draft.Diagram ? "待连线" : "分配不完整", "bad");
             Set(label, state.Label, StateBrush(state.Tone));
@@ -322,7 +322,7 @@ internal sealed partial class MainWindow
             Locked ? "可编辑草稿。保存前请在底座停止并关闭配对，返回这里继续。" :
             wire != null ? "已选  " + PinName(wire) + "   →   选择高亮的兼容通道。再点来源或取消可退出。" :
             draft.Error ?? (store.InvalidDevices ? "原设备配置无效，未启用。请重新分配并确认保存。" :
-            (Work.UsesPad ? "需一只 XInput 手柄" : "无需 XInput 手柄") + (Work.CanStart ? "" : "   ·   尚未指定转向"));
+            (Work.UsesPad ? "驾驶使用 XInput 扳机 / 按键" : "驾驶不依赖 XInput") + (Work.CanStart ? "" : "   ·   尚未指定转向"));
         Set(draftNote, (historyCue == null ? "" : historyCue + "   ·   ") + (draft.Dirty ? "●  草稿未保存" : "当前生效") + "   /   " + note,
             draft.Error != null || store.InvalidDevices ? colors.Bad : Locked || draft.Dirty ? colors.Warm : colors.Muted);
     }

@@ -11,7 +11,7 @@ namespace G7Pro;
 
 internal sealed partial class MainWindow
 {
-    // One node per physical source, with an input picker for devices that supply several axes.
+    // One card per device/capability group. Built-in readers remain separate routing endpoints.
     // Edges are in the gutter only; never cross controls. No external drag payloads accepted.
     private void DrawBoard()
     {
@@ -68,12 +68,76 @@ internal sealed partial class MainWindow
         scroll.ScrollChanged += (_, _) => { if (scroll.IsLoaded) sourceOffset = scroll.VerticalOffset; Draw(); };
         scroll.Loaded += (_, _) => scroll.ScrollToVerticalOffset(restoreOffset);
         var pins = RoutingDraft.Pins(Work).ToArray();
+        bool controllerCombined = RoutingDraft.GroupController(Work);
+        double sourceTop = 0;
         foreach (var group in pins.GroupBy(NodeKey))
         {
             var key = group.Key;
             var list = group.ToArray();
-            int center = stack.Children.Count * 86 + (list.Length > 1 ? 18 : 34);
+            if (controllerCombined && key == "@Pad") continue;
+            if (controllerCombined && key == "@G7")
+            {
+                var activePad = pins.Where(p => NodeKey(p) == "@Pad").ToArray();
+                var pad = sourceSelections.TryGetValue("@Pad", out var selectedPad) && activePad.Contains(selectedPad)
+                    ? selectedPad : activePad[0];
+                int height = RoutingDraft.ControllerCardHeight(Work);
+                var row = new Canvas { Height = height };
+                stack.Children.Add(row);
+                var combinedFace = Panel(row, 0, 0, 277, height - 5, darkInset: true);
+                Identify(combinedFace, "controller-capability-group");
+                combinedFace.ToolTip = "同一只 G7 Pro 可以同时提供这两类输入。这里按手柄能力分组，不识别或绑定物理设备身份。";
+                Add(combinedFace, Text("手柄", 17, strong: true), 13, 9, 227, 26);
+                Add(combinedFace, Text("扳机 · 按键 · 2.4G 体感", 13, colors.Muted), 13, 36, 228, 22);
+                void Input(Pin selected, string inputKey, string label, int y)
+                {
+                    locations.Add(inputKey, (int)sourceTop + y + 15);
+                    bool isChosen = wire == selected;
+                    var button = PitAction(row, label, () => { }, 10, y, 263, 30);
+                    Identify(button, "pin-" + inputKey);
+                    button.Template = SocketFrame;
+                    button.BorderBrush = isChosen ? colors.Accent : colors.Edge;
+                    button.Background = colors.Panel;
+                    button.ToolTip = "点选或拖至目标，F2 编辑  /  " + PinName(selected);
+                    AutomationProperties.SetName(button, PinName(selected));
+                    button.PreviewKeyDown += (_, e) => { if (e.Key == Key.F2) { e.Handled = true; ShowSource(selected); } };
+                    var labelAndPort = new Canvas { Width = 247, Height = 26 };
+                    Add(labelAndPort, Text(label, 13, isChosen ? colors.Accent : colors.Ink), 8, 5, 205, 20);
+                    var socket = new System.Windows.Shapes.Ellipse { Fill = isChosen ? colors.Accent : colors.Panel, Stroke = colors.Accent, StrokeThickness = 2.5 };
+                    Add(labelAndPort, socket, 229, 5, 16, 16);
+                    Identify(socket, "port-" + inputKey);
+                    socket.Cursor = Cursors.Cross;
+                    button.Content = labelAndPort;
+                    button.MouseEnter += (_, _) => Draw(inputKey);
+                    button.MouseLeave += (_, _) => Draw();
+                    void Select()
+                    {
+                        wire = isChosen ? null : selected;
+                        inspectorOpen = false; editingSource = null;
+                        pendingFocus = "pin-" + inputKey;
+                        Rebuild();
+                    }
+                    button.Click += (_, _) => Select();
+                    WirePointer(board, ghost, button, socket, selected, dropZones, Select, hint);
+                }
+                Input(list[0], "@G7", "2.4G 体感转向", 62);
+                Input(pad, "@Pad", pad.Kind == Source.External ? pad.Input + " 扳机辅助" : "XInput 扳机 / 按键", 97);
+                if (activePad.Length > 1)
+                {
+                    var choose = PitAction(row, "选择手柄输入  ▾", () => { }, 10, 131, 263, 29);
+                    choose.Click += (_, _) => PinMenu(choose, activePad, p =>
+                    {
+                        sourceSelections["@Pad"] = p;
+                        inspectorOpen = false; editingSource = null;
+                        wire = p; pendingFocus = "pin-@Pad";
+                        Rebuild();
+                    });
+                }
+                sourceTop += height;
+                continue;
+            }
+            int center = (int)sourceTop + (list.Length > 1 ? 18 : 34);
             locations.Add(key, center);
+            sourceTop += 86;
             var source = new Canvas { Height = 86 };
             stack.Children.Add(source);
             Pin pin = sourceSelections.TryGetValue(key, out var existing) && list.Contains(existing) ? existing : list[0];

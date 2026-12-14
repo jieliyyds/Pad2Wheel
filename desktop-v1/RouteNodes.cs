@@ -24,8 +24,12 @@ internal sealed partial class MainWindow
     {
         if (!RoutingDraft.Pins(Work).Contains(pin)) return;
         var key = NodeKey(pin);
-        int n = RoutingDraft.Pins(Work).Select(NodeKey).Distinct().ToList().IndexOf(key);
-        sourceOffset = Math.Max(0, n * 86 - 110);
+        var groups = RoutingDraft.Pins(Work).Select(NodeKey).Distinct();
+        bool joined = RoutingDraft.GroupController(Work);
+        string focus = joined && key == "@Pad" ? "@G7" : key;
+        int top = groups.Where(k => !joined || k != "@Pad").TakeWhile(k => k != focus)
+            .Sum(k => joined && k == "@G7" ? RoutingDraft.ControllerCardHeight(Work) : 86);
+        sourceOffset = Math.Max(0, top - 90);
         sourceSelections[key] = pin;
         inspectorOpen = false;
         editingSource = null;

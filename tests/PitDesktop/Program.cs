@@ -173,6 +173,8 @@ static class PitDesktop
             }
         }
         await Click("graph");
+        Locate("controller-capability-group");
+        Require(Center("port-@G7").Y < Center("port-@Pad").Y, "group keeps distinct native endpoints visible");
         string Route(string key = "Steering") => Get(Get(win, "Work"), key).ToString();
         void Unchanged() => Require(before.SequenceEqual(File.ReadAllBytes(file)), "wrote pending draft before confirmation");
         const string phone = "port-@Phone", turn = "target-Steering-0";
@@ -266,6 +268,15 @@ static class PitDesktop
         Require(!before.SequenceEqual(File.ReadAllBytes(file)) &&
             Get(Get(Make("Profiles", scratch), "Devices"), "Steering").ToString() == "Phone", "persisted selection");
         Shot("07-committed");
+        var savedMap = Get(profiles, "Devices");
+        var dashboardOnly = Call(savedMap, "Assign", Enum.Parse(TypeOf("Role"), "Steering"), Enum.Parse(TypeOf("Source"), "G7"));
+        Call(profiles, "SaveDevices", dashboardOnly);
+        await Click("nav-home");
+        Require(((Button)Locate("home-drive-start")).Content.ToString() == "连接并启动设备", "dashboard-aware start label");
+        Require(((Button)Locate("home-dashboard-link")).Content.ToString().Contains("未连接"), "dashboard CTA before engine start");
+        await Click("home-dashboard-link");
+        Require((bool)win.GetType().GetField("pairingOpen", All).GetValue(win), "start-side CTA opens pairing before hardware starts");
+        Shot("08-dashboard-pairing");
         File.WriteAllText(Path.Combine(folder, "PASS.txt"), "Native pointer capture, preview, cancel, mismatched target, fan-out, undo/redo, unlink, switching, apply; no hardware.");
     }
     [STAThread]

@@ -129,6 +129,21 @@ internal static partial class Verification
                 RoutingDraft.State(persisted,Role.Steering,s,false,true).Label=="已断连"&&
                 RoutingDraft.State(persisted,Role.Buttons,s,false,true).Label=="可选"&&
                 RoutingDraft.State(DeviceMap.Empty,Role.Steering,s,false,true).Tone=="bad","failure vs optional vs offline");
+            var simple = DeviceMap.Default.Add(Source.Phone).Assign(Role.Dashboard, Source.Phone);
+            var unstarted = new Telemetry("service stopped");
+            Require(RoutingDraft.State(simple, Role.Dashboard, unstarted, false, false).Label == "未开启" &&
+                RoutingDraft.State(simple, Role.Dashboard, unstarted, false, false, true).Label == "等待扫码" &&
+                RoutingDraft.State(simple, Role.Dashboard, unstarted, true, true, true).Label == "已连接" &&
+                RoutingDraft.State(simple, Role.Dashboard, unstarted, false, true, true).Label == "已断开",
+                "dashboard transport state is separate from wheel, even with no driver service");
+            var g7 = new Pin(Source.G7);
+            var padCapability = new Pin(Source.Pad);
+            Require(RoutingDraft.GroupController(simple) && !RoutingDraft.GroupController(simple.Remove(Source.Pad)) &&
+                 g7.Supports(simple, Role.Steering) && !g7.Supports(simple, Role.Pedals) &&
+                 padCapability.Supports(simple, Role.Pedals) && !padCapability.Supports(simple, Role.Steering) &&
+                 RoutingDraft.Sockets.Single(x => x.Role == Role.Steering).Origins(simple).Single() == "@G7" &&
+                 RoutingDraft.Sockets.Single(x => x.Role == Role.Buttons).Origins(simple).Single() == "@Pad",
+                 "controller card shares layout only; routing origins, restricted targets and identities do not merge");
             Console.WriteLine("PASS: editable paths, phone fan-out, hardware split, undo, cross-view, conflict, draft/persistence, lock, disconnect and missing-source status.");
         }
         finally{if(Directory.Exists(dir))Directory.Delete(dir,true);}

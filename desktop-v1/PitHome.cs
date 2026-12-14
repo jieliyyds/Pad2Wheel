@@ -88,6 +88,7 @@ internal sealed partial class MainWindow
         serviceNote = Text("", 16, colors.Muted);
         Add(canvas, serviceNote, 1173, 43, 148, 28);
         homeStart = PitAction(canvas, "启动", StartOrStop, 1335, 32, 223, 47, true);
+        Identify(homeStart, "home-drive-start");
         var inputs = Panel(canvas, 42, 112, 453, 690);
         PitSection(inputs, "01", "输入来源");
         var assignments = PitAction(inputs, "查看分配  ›", () => Navigate("devices"), 297, 20, 131, 39);
@@ -138,12 +139,18 @@ internal sealed partial class MainWindow
             Add(inputs, leds, x, 498, 186, 16);
             if (braking) { brake = amount; brakeBar = leds; } else { throttle = amount; throttleBar = leds; }
         }
-        if (Map.UsesPhone) phoneLink = PitAction(inputs, "手机连接", OpenPhonePanel, 26, 548, 191);
+        if (Map.Dashboard == Source.Phone && !phoneSteering)
+        {
+            phoneLink = PitAction(canvas, "手机仪表未连接 · 去连接", OpenPhonePanel, 913, 32, 230, 47);
+            Identify(phoneLink, "home-dashboard-link");
+        }
+        else if (Map.UsesPhone) phoneLink = PitAction(inputs, "手机连接", OpenPhonePanel, 26, 548, 191);
         else PitAction(inputs, "＋ 添加设备", () => Navigate("devices"), 26, 548, 191);
         if (Map.Hardware.Ports.Length > 0) PitAction(inputs, "外设连接与校准", ProbePorts, 229, 548, 198);
         if (Map.Steering == Source.G7)
             PitAction(inputs, "60° 手持快速校准", Calibrate, 229, Map.Hardware.Ports.Length > 0 ? 606 : 548, 198);
-        Add(inputs, Text(Map.UsesPad ? "需一只 XInput 手柄" : "无需 XInput 手柄", 15, colors.Muted), 26, 620, 198, 34);
+        if (Map.UsesPad)
+            Add(inputs, Text("驾驶油门 / 按键可用同一只手柄", 14, colors.Muted), 26, 620, 386, 32);
 
         StretchPanel(inputs);
         Lower(inputs, 420);
@@ -256,7 +263,7 @@ internal sealed partial class MainWindow
         }
         foreach (var (role, label) in pitLabels)
         {
-            var state = RoutingDraft.State(Map, role, s, showSample && s.MotionReady || phoneHost?.Connected == true, phoneHost?.HasPaired == true);
+            var state = RoutingDraft.State(Map, role, s, showSample && s.MotionReady || phoneHost?.Connected == true, phoneHost?.HasPaired == true, phoneHost != null);
             Set(label, state.Label, StateBrush(state.Tone));
         }
     }

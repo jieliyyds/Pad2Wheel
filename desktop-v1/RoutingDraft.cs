@@ -114,6 +114,9 @@ internal sealed class RoutingDraft(DeviceMap baseline)
         }
     }
 
+    // Visual capability grouping only; source identities and socket origins are independent.
+    internal static bool GroupController(DeviceMap map) => map.Has(Source.G7) && map.Has(Source.Pad);
+    internal static int ControllerCardHeight(DeviceMap map) => map.Pedals == Source.External ? 174 : 138;
     // The diagram is a projection, not a second collection of editable topology.
     internal sealed record Destination(Role Role, int Slot, string Label)
     {
@@ -211,14 +214,16 @@ internal sealed class RoutingDraft(DeviceMap baseline)
             yield return "辅助优先于同号手柄按键：" + string.Join("、", after.Where(a => a.Auxiliary).Select(a => a.Label));
         if (!to.CanStart) yield return "未分配转向，暂不能启动。";
     }
-    internal static (string Label, string Tone) State(DeviceMap map, Role role, Telemetry s, bool paired, bool wasPaired)
+    internal static (string Label, string Tone) State(DeviceMap map, Role role, Telemetry s, bool paired, bool wasPaired, bool listening = false)
     {
         if (map[role] == Source.None)
             return role == Role.Steering ? ("缺少转向", "bad") : ("可选", "");
         if (map[role] == Source.Phone)
         {
+            if (role == Role.Dashboard)
+                return paired ? ("已连接", "good") : wasPaired ? ("已断开", "warn") :
+                    listening ? ("等待扫码", "") : ("未开启", "");
             if (!paired) return wasPaired ? ("已断连", "warn") : ("待配对", "");
-            if (role == Role.Dashboard) return ("已配对", "good");
             if (!s.Running) return ("已配对", "");
             return s.MotionReady || s.Fresh ? ("数据正常", "good") : ("等待数据", "warn");
         }

@@ -73,8 +73,10 @@ namespace G7Pro
         {
             int centered = 0;
             long fakeFrame = 0;
+            int dashboardRunning = steering ? 1 : 0;
             var host = new PhoneHost(new("test", IPAddress.Loopback, 8), steering,
-                () => new Telemetry("fixture", 4, true, true, true, -450, 200, 15, 61, FrameAt: Volatile.Read(ref fakeFrame)), press => { Interlocked.Increment(ref centered); press.Cancel("release"); }, showDashboard, pedalsMapped: true);
+                () => Volatile.Read(ref dashboardRunning) == 0 ? new Telemetry("unstarted") :
+                    new Telemetry("fixture", 4, true, true, true, -450, 200, 15, 61, FrameAt: Volatile.Read(ref fakeFrame)), press => { Interlocked.Increment(ref centered); press.Cancel("release"); }, showDashboard, pedalsMapped: true);
             using var deadline = new CancellationTokenSource(12000);
             var ct = deadline.Token;
             await host.StartAsync();
@@ -118,6 +120,18 @@ namespace G7Pro
                 using (var other = await Connect(key)) Require(await Read(other) == "", "second simultaneous client refused");
                 var dashboard = JsonDocument.Parse(await Read(conn)).RootElement;
                 Require(auth.GetProperty("dashboard").GetBoolean() == showDashboard, "independent dashboard capability");
+                if (!steering)
+                {
+                    Require(host.Connected && !dashboard.GetProperty("running").GetBoolean() &&
+                        !dashboard.GetProperty("ready").GetBoolean() && !dashboard.GetProperty("fxPedals").GetBoolean(),
+                        "real dashboard-only socket pairs with no steering engine, hand controller or calibration");
+                    Volatile.Write(ref dashboardRunning, 1);
+                    do {
+                        await conn.SendAsync(Encoding.UTF8.GetBytes($"[{dashboard.GetProperty("echo").GetInt64()},0]"),
+                            WebSocketMessageType.Text, true, ct);
+                        dashboard = JsonDocument.Parse(await Read(conn)).RootElement;
+                    } while (!dashboard.GetProperty("running").GetBoolean());
+                }
                 if (showDashboard && steering)
                 {
                     Require(!dashboard.GetProperty("ready").GetBoolean() && !dashboard.GetProperty("fresh").GetBoolean() &&

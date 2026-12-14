@@ -59,6 +59,7 @@ internal sealed partial class MainWindow
         Add(pairing, phoneStatus, 25, 75, 705, 58);
         phoneOpen = Action(phoneSteering ? "扫码连接手机" : "扫码开启仪表盘", async () => await StartPhone(), true);
         Add(pairing, phoneOpen, 24, 137, 215, 50);
+        Identify(phoneOpen, "phone-pair-start");
         var copy = Action("复制配对链接", () => { if (phoneHost != null) Clipboard.SetText(phoneHost.Link); });
         copy.IsEnabled = phoneHost != null;
         Add(pairing, copy, 252, 137, 181, 50);
@@ -75,7 +76,7 @@ internal sealed partial class MainWindow
         simpleGuide = new Canvas { Visibility = expanded ? Visibility.Collapsed : Visibility.Visible };
         Add(pairing, simpleGuide, 24, 207, 800, 156);
         Add(simpleGuide, Text(phoneSteering ? "手机平贴在转盘轴心，屏幕朝自己，锁定屏幕方向。" : "独立仪表盘  /  不读取手机运动传感器。", 17, strong:true), 0, 3, 806, 36);
-        Add(simpleGuide, Text(phoneSteering ? "电脑可以插网线。手机连同一路由器的 Wi-Fi，扫码后允许运动权限，再点首页「启动」。摆正静止半秒，松开已分配的输入，点「回中」。" : "需要仪表盘时，先启动转向设备，再回来扫码。手机只显示状态并支持回中，不替代转向来源。", 16, colors.Muted), 0, 45, 803, 63);
+        Add(simpleGuide, Text(phoneSteering ? "电脑可以插网线。手机连同一路由器的 Wi-Fi，扫码后允许运动权限，再点首页「启动」。摆正静止半秒，松开已分配的输入，点「回中」。" : "手机与电脑在同一局域网即可扫码，不用先启动手柄。若电脑端因管理员授权重开软件，请重新扫码。", 16, colors.Muted), 0, 45, 803, 63);
         Add(simpleGuide, Text("证书告警请先核对指纹。防火墙仅允许专用网络。连接失败请查看「网络与证书」。", 14, colors.Warm), 0, 115, 806, 40);
         pairingDetails = new Canvas { Visibility = expanded ? Visibility.Visible : Visibility.Collapsed };
         Add(pairing, pairingDetails, 24, 204, 828, 166);
@@ -126,8 +127,7 @@ internal sealed partial class MainWindow
 
     private async Task StartPhone()
     {
-        if (selectedLan == null || phoneHost != null || changingHost || clearing) return;
-        if (!phoneSteering && !engine.Busy) { Banner("请先启动转向设备，再来开启独立仪表盘。"); return; }
+        if (!Map.UsesPhone || selectedLan == null || phoneHost != null || changingHost || clearing) return;
         changingHost = true;
         pairingError = null;
         var next = new PhoneHost(selectedLan, phoneSteering, () => engine.State, engine.RequestCenter, Map.Dashboard == Source.Phone, engine.Race, Map.Pedals != Source.None);
@@ -171,9 +171,14 @@ internal sealed partial class MainWindow
         bool paired = phoneHost?.Connected == true;
         bool active = phoneHost != null;
         bool ready = !changingHost && !clearing;
-        phoneLink.IsEnabled = ready && (phoneSteering || active || engine.Busy);
-        phoneLink.Content = paired ? "手机已连接 · 管理" : active ? "手机配对 · 查看二维码" :
-            phoneSteering ? "手机网络与配对" : engine.Busy ? "连接手机仪表" : "启动后连接手机仪表";
+        bool reconnect = active && phoneHost.HasPaired && !paired;
+        phoneLink.IsEnabled = ready;
+        phoneLink.Content = phoneSteering
+            ? paired ? "手机已连接 · 管理" : reconnect ? "手机已断开 · 重连" : active ? "手机配对 · 扫码" : "手机网络与配对"
+            : paired ? "手机仪表已连接 · 管理" : reconnect ? "手机仪表已断开 · 重连" :
+                active ? "手机仪表等待扫码  ›" : "手机仪表未连接 · 去连接";
+        phoneLink.Foreground = paired ? colors.Good : reconnect ? colors.Warm : colors.Ink;
+        phoneLink.ToolTip = phoneSteering ? "手机转向与网络配对" : "独立仪表位于同一局域网，不要求先启动或校准转向设备。";
         if (!pairingOpen || phoneOpen == null) return;
         if (closeOnPair && paired && ready)
         {
@@ -189,7 +194,7 @@ internal sealed partial class MainWindow
             var data = phoneHost?.Input.Diagnostic;
             Set(rawValues, data is { } f ? $"#{f.Sequence}   ω (°/s)  {f.Gyro.X:F1}  {f.Gyro.Y:F1}  {f.Gyro.Z:F1}    a (m/s²)  {f.Gravity.X:F1}  {f.Gravity.Y:F1}  {f.Gravity.Z:F1}" : "");
         }
-        Set(dashValue, paired ? phoneHost.Ping < 0 ? "建立连接…" : $"已连接  ·  往返 {phoneHost.Ping} ms" : active ? "等待手机" : "未开启");
+        Set(dashValue, paired ? phoneHost.Ping < 0 ? "建立连接…" : $"已连接  ·  往返 {phoneHost.Ping} ms" : active ? reconnect ? "已断开 · 可重连" : "等待扫码" : "未开启");
         if (active && paired && qrArea.Child != qrPending)
         {
             qrPending.Text = "✓  已连接\n" + (phoneSteering ? "等待启动或回中" : "仪表数据同步中");

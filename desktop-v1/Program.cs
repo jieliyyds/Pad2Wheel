@@ -34,7 +34,7 @@ internal static class Program
         }
 
         var window = new MainWindow(new Profiles(Diagnostics.Root));
-        if (args is ["--start"]) window.Loaded += (_, _) => window.BeginHardware();
+        if (args is ["--start"]) window.Loaded += (_, _) => window.BeginHardware(offerDashboard: true);
         if (args.Length == 0) window.ContentRendered += (_,_)=>window.FirstRun();
         return app.Run(window);
     }

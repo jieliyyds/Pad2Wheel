@@ -657,9 +657,12 @@ $('connect').onclick=async()=>{
     const pose=m.ready?m.angle:preview?m.preview:null;
     $('angle').textContent=pose==null?'—':pose.toFixed(1)+'°';
     let status=m.live?'输出中':m.ready?'已就绪 · 等待游戏或松开扳机':m.running===false?'请点电脑左下角「启动」':!m.fresh?'等待转向及手柄':m.stage===3?'摆正停稳 · 松开扳机再回中':'请在电脑上完成校准';
-    if(preview)status='预览 · 未回中，不输出';
-    if(m.stage===3 && notices[m.centerHint])status=(preview?'预览 · ':'')+notices[m.centerHint];
-    if(m.stage===3 && m.fresh && m.centerHint==='ready')status=steering && !preview?'基准失效 · 摆正后点回中':'未回中 · 摆正后点回中';
+    if(!steering){
+      const driveState=m.live?'电脑正在输出':m.race?.state==='live'?'游戏仪表已就绪':m.ready?'转向已就绪':preview?'电脑转向预览':'暂无驾驶输入';
+      status='仪表已连接 · '+driveState;
+    }else if(preview)status='预览 · 未回中，不输出';
+    if(steering && m.stage===3 && notices[m.centerHint])status=(preview?'预览 · ':'')+notices[m.centerHint];
+    if(steering && m.stage===3 && m.fresh && m.centerHint==='ready')status=steering && !preview?'基准失效 · 摆正后点回中':'未回中 · 摆正后点回中';
     centerFeedback(m,status);
     updatePedal('gas',m.gas,m.fresh);updatePedal('brake',m.brake,m.fresh);
     updateInstruments(m.race,pose);

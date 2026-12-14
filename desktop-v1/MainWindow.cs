@@ -565,7 +565,7 @@ internal sealed partial class MainWindow : Window
         dialog.ShowDialog();
     }
 
-    internal void BeginHardware()
+    internal void BeginHardware(bool offerDashboard = false)
     {
         if (isolationBusy) { Banner("正在切换防抢输入，请稍候。"); return; }
         if (changingHost || clearing) return;
@@ -581,7 +581,13 @@ internal sealed partial class MainWindow : Window
             engine.Start(true, Map.Bind(phoneHost.Input));
             return;
         }
-        if (Map.Steering == Source.External) { engine.Start(true,Map.Bind(null)); return; }
+        void StartAndOfferDashboard()
+        {
+            engine.Start(true, Map.Bind(null));
+            if (offerDashboard && Map.Dashboard == Source.Phone && phoneHost?.Connected != true)
+                OpenPhonePanel();
+        }
+        if (Map.Steering == Source.External) { StartAndOfferDashboard(); return; }
         if (!ServiceAccess.Admin)
         {
             if(draft?.Dirty==true) { Banner("提权会重启软件，请先保存或放弃设备草稿。"); return; }
@@ -589,14 +595,14 @@ internal sealed partial class MainWindow : Window
             catch (Exception error) { Banner(Engine.Friendly(error)); }
             return;
         }
-        engine.Start(true, Map.Bind(null));
+        StartAndOfferDashboard();
     }
 
     private void StartOrStop()
     {
         if (changingHost || clearing) return;
         if (engine.Busy) StopDialog(exit: false);
-        else BeginHardware();
+        else BeginHardware(offerDashboard: true);
     }
 
     private void InterceptClose(object sender, CancelEventArgs args)
@@ -632,8 +638,11 @@ internal sealed partial class MainWindow : Window
                 try
                 {
                     var report = await engine.Stop();
-                    await StopPhone();
-                    pairingOpen = false;
+                    if (exit || phoneHost?.Steering == true)
+                    {
+                        await StopPhone();
+                        pairingOpen = false;
+                    }
                     Rebuild();
                     message.Text = report.Summary + (report.Detail.Length > 0 ? "\n" + report.Detail : "");
                     finished = true;
@@ -705,7 +714,7 @@ internal sealed partial class MainWindow : Window
         if (page == "home")
         {
             homeStart.Content = s.Running ? "安全停止" : !Map.CanStart ? "分配转向" :
-                phoneSteering ? phoneHost?.Connected == true ? "启动手机转向" : "扫码连接手机" : Map.Steering == Source.External ? "启动外设转向" : "连接并启动手柄";
+                phoneSteering ? phoneHost?.Connected == true ? "启动手机转向" : "扫码连接手机" : Map.Dashboard == Source.Phone ? "连接并启动设备" : Map.Steering == Source.External ? "启动外设转向" : "连接并启动手柄";
             homeStart.IsEnabled = !changingHost && !clearing;
             homeCenter.IsEnabled = s.Fresh && s.Stage >= 3;
         }

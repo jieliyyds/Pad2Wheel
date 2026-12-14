@@ -35,7 +35,7 @@ async function simulate(steering,dashboard=true,legacy=false) {
   await new Promise(resolve=>setImmediate(resolve));
   const frame = {echo:700, angle:45, live:true, ready:true, fresh:true, stage:4, gas:255, brake:0, hz:60, ping:14};
   message({...frame,live:false,ready:false,running:false,fresh:false});
-  assert.match(fields.msg.textContent,/启动/);assert.equal(fields.center.disabled,true);
+  assert.match(fields.msg.textContent,steering?/启动/:/仪表已连接 · 暂无驾驶输入/);assert.equal(fields.center.disabled,true);
   if(!dashboard){
     message({echo:701,running:true});
     assert.equal(fields.angle.hidden,true);assert.equal(fields.center.hidden,true);
@@ -45,7 +45,7 @@ async function simulate(steering,dashboard=true,legacy=false) {
     return;
   }
   message({...frame,ready:false,live:false,stage:3,preview:-26});
-  assert.equal(fields.angle.textContent,'-26.0°');assert.match(fields.msg.textContent,/预览.*不输出/);
+  assert.equal(fields.angle.textContent,'-26.0°');assert.match(fields.msg.textContent,steering?/预览.*不输出/:/仪表已连接 · 电脑转向预览/);
   const race={state:'live',kmh:184,rpm:6870,gear:5,limit:8050};
   for (const [gear,label] of [[0,'R'],[11,'N'],[5,'5']]) {
     message({...frame,race:{...race,gear}});
