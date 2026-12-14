@@ -29,5 +29,5 @@
 
 ## Windows 验收
 
-- `G7Pro.exe --pit-preview <空目录>` 用合成配置检查实际 WPF 控件，输出单独的 PIT 目录、24 张图及 PASS.txt 或 FAILED.txt。包含 4 页 × 5 尺寸 × 3 比例的布局测量。此入口不移动鼠标、不开配对、不读真实游戏和设备，不等于真实 Windows 缩放或拖线测试。
+- `Pad2Wheel.exe --pit-preview <空目录>` 用合成配置检查实际 WPF 控件，输出单独的 PIT 目录、24 张图及 PASS.txt 或 FAILED.txt。包含 4 页 × 5 尺寸 × 3 比例的布局测量。此入口不移动鼠标、不开配对、不读真实游戏和设备，不等于真实 Windows 缩放或拖线测试。
 - [隔离桌面验收](../tests/PitDesktop/README.md)另行验证原生指针事件。只有实际运行并检查图片后才可确认 Windows 视觉与交互结果。

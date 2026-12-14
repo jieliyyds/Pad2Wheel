@@ -64,7 +64,8 @@ internal static class Diagnostics
         lines.Add("");
         lines.Add("最近两天 Windows 记录的 Pad2Wheel 崩溃");
         const string query = "*[System[Provider[@Name='Application Error'] and EventID=1000 and " +
-            "TimeCreated[timediff(@SystemTime) <= 172800000]] and EventData[Data[@Name='AppName']='G7Pro.exe' " +
+            "TimeCreated[timediff(@SystemTime) <= 172800000]] and EventData[Data[@Name='AppName']='Pad2Wheel.exe' " +
+            "or Data[@Name='AppName']='G7Pro.exe' " +
             "or Data[@Name='AppName']='G7Pro.Motion.exe']]";
         try
         {

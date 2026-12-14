@@ -31,5 +31,20 @@
   <PropertyGroup Condition="Exists('Assets/G7Pro.ico')">
     <ApplicationIcon>Assets/G7Pro.ico</ApplicationIcon>
   </PropertyGroup>
+  <!-- Rename only the SDK-generated native apphost copy, not TargetPath,
+       AssemblyName, deps/runtimeconfig, service paths, or the manifest. -->
+  <Target Name="NamePad2WheelAppHost" AfterTargets="_ComputeNETCoreBuildOutputFiles"
+          BeforeTargets="AssignTargetPaths"
+          Condition="'$(UseAppHost)' == 'true' and '$(AppHostIntermediatePath)' != '' and '$(_NativeExecutableExtension)' == '.exe'">
+    <ItemGroup>
+      <None Update="$(AppHostIntermediatePath)" Link="Pad2Wheel.exe" TargetPath="Pad2Wheel.exe" />
+    </ItemGroup>
+  </Target>
+  <Target Name="RunPad2WheelAppHost" AfterTargets="ComputeRunArguments"
+          Condition="'$(UseAppHost)' == 'true' and '$(_NativeExecutableExtension)' == '.exe' and '$(RunCommand)' == '$(TargetDir)$(AssemblyName)$(_NativeExecutableExtension)'">
+    <PropertyGroup>
+      <RunCommand>$(TargetDir)Pad2Wheel.exe</RunCommand>
+    </PropertyGroup>
+  </Target>
 </Project>
 

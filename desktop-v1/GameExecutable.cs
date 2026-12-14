@@ -26,6 +26,7 @@ internal static partial class GameExecutable
         string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
         string name = Path.GetFileName(fullPath);
         if ((!string.IsNullOrEmpty(windows) && fullPath.StartsWith(windows + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) ||
+            name.Equals("Pad2Wheel.exe", StringComparison.OrdinalIgnoreCase) ||
             name.Equals("G7Pro.exe", StringComparison.OrdinalIgnoreCase) ||
             name.Equals("G7Pro.Motion.exe", StringComparison.OrdinalIgnoreCase) ||
             !File.Exists(fullPath))

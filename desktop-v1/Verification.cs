@@ -238,9 +238,12 @@ internal static partial class Verification
         RequireThrows(() => GameExecutable.SelectFile(localized.Executable), "阻止选择不存在的程序");
         File.WriteAllText(localized.Executable, "程序测试夹具");
         Require(GameExecutable.SelectFile(localized.Executable) == localized.Executable, "可选择中文和空格路径");
-        string otherPad2Wheel = Path.Combine(path, "G7Pro.exe");
-        File.WriteAllText(otherPad2Wheel, "另一个安装目录的 Pad2Wheel");
-        RequireThrows(() => GameExecutable.SelectFile(otherPad2Wheel), "排除其他目录中的 Pad2Wheel");
+        foreach (var own in new[] { "Pad2Wheel.exe", "G7Pro.exe", "G7Pro.Motion.exe" })
+        {
+            string otherPad2Wheel = Path.Combine(path, own);
+            File.WriteAllText(otherPad2Wheel, "另一个安装目录的 Pad2Wheel");
+            RequireThrows(() => GameExecutable.SelectFile(otherPad2Wheel), "排除新旧 Pad2Wheel 及服务入口");
+        }
         settings.Save(localized);
         Require(new Profiles(path).Games.Contains(localized), "中文和空格的主程序可保存并重读");
         var updated = rules with { Games = [.. rules.Games, localized] };
