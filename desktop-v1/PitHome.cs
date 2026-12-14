@@ -141,7 +141,7 @@ internal sealed partial class MainWindow
         }
         if (Map.Dashboard == Source.Phone && !phoneSteering)
         {
-            phoneLink = PitAction(canvas, "手机仪表未连接 · 去连接", OpenPhonePanel, 913, 32, 230, 47);
+            phoneLink = PitAction(inputs, "连接手机仪表", OpenPhonePanel, 26, 548, 191);
             Identify(phoneLink, "home-dashboard-link");
         }
         else if (Map.UsesPhone) phoneLink = PitAction(inputs, "手机连接", OpenPhonePanel, 26, 548, 191);

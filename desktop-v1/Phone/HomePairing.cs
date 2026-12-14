@@ -175,8 +175,8 @@ internal sealed partial class MainWindow
         phoneLink.IsEnabled = ready;
         phoneLink.Content = phoneSteering
             ? paired ? "手机已连接 · 管理" : reconnect ? "手机已断开 · 重连" : active ? "手机配对 · 扫码" : "手机网络与配对"
-            : paired ? "手机仪表已连接 · 管理" : reconnect ? "手机仪表已断开 · 重连" :
-                active ? "手机仪表等待扫码  ›" : "手机仪表未连接 · 去连接";
+            : paired ? "手机仪表 · 已连接" : reconnect ? "手机仪表 · 重连" :
+                active ? "手机仪表 · 扫码" : "连接手机仪表";
         phoneLink.Foreground = paired ? colors.Good : reconnect ? colors.Warm : colors.Ink;
         phoneLink.ToolTip = phoneSteering ? "手机转向与网络配对" : "独立仪表位于同一局域网，不要求先启动或校准转向设备。";
         if (!pairingOpen || phoneOpen == null) return;

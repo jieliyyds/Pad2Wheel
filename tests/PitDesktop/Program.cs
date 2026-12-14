@@ -275,7 +275,9 @@ static class PitDesktop
         Call(profiles, "SaveDevices", dashboardOnly);
         await Click("nav-home");
         Require(((Button)Locate("home-drive-start")).Content.ToString() == "连接并启动设备", "dashboard-aware start label");
-        Require(((Button)Locate("home-dashboard-link")).Content.ToString().Contains("未连接"), "dashboard CTA before engine start");
+        Require(((Button)Locate("home-dashboard-link")).Content.ToString() == "连接手机仪表" &&
+            Center("home-dashboard-link").Y > Center("home-drive-start").Y &&
+            Center("home-dashboard-link").X < Center("home-drive-start").X, "dashboard CTA in the lower input panel before engine start");
         await Click("home-dashboard-link");
         Require((bool)win.GetType().GetField("pairingOpen", All).GetValue(win), "start-side CTA opens pairing before hardware starts");
         Shot("08-dashboard-pairing");
