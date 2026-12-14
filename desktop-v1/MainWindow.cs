@@ -70,7 +70,7 @@ internal sealed partial class MainWindow : Window
         StateChanged += (_,_)=>SyncChrome();
         SourceInitialized += (_,_)=>ApplyFrame(this,colors.Light);
         PreviewKeyDown += PitKeyDown;
-        Deactivated += (_,_) => { CancelPointer(); StopCues(); };
+        Deactivated += (_,_) => { CancelPointer(); StopCues(); effects?.Clear(); };
         Rebuild();
         Route();
         timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(33) };
@@ -143,6 +143,7 @@ internal sealed partial class MainWindow : Window
         Background = colors.Canvas;
         Foreground = colors.Ink;
         road = null;
+        effects = null;
         gauge = null;
         if (trace?.Parent is Canvas oldHost) oldHost.Children.Remove(trace);
         if (page != "home" || !Snapshot.Running) trace = null;
@@ -467,7 +468,8 @@ internal sealed partial class MainWindow : Window
 
         Canvas appearance = Panel(canvas, 808, 112, 750, 166);
         Add(appearance, Text("外观", 22, strong: true), 23, 16, 210);
-        Add(appearance, Text(colors.Palette.Label, 15, colors.Muted, align: TextAlignment.Right), 419, 20, 307, 29);
+        Identify(PitAction(appearance, "底座动效 · " + EffectLook.Name(store.Settings.Effect) + "  ›", ChooseEffects,
+            462, 14, 265, 36), "effect-settings");
         AppearanceOptions(appearance, 59, ApplyAppearance);
 
         Canvas rates = Panel(canvas, 808, 294, 750, 166);
@@ -719,6 +721,7 @@ internal sealed partial class MainWindow : Window
         if (store.Settings.Freeze && s.Live && !IsActive && !showSample)
         {
             road?.Sample(null,false,false);
+            effects?.Clear();
             Set(liveNote,"按设置暂停画面刷新；方向盘仍在输出。",colors.Muted);
             return;
         }

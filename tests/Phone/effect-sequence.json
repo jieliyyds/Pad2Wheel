@@ -1,0 +1,11 @@
+[
+  {"name":"disconnected","wire":{},"mode":0,"turn":null,"gas":null,"brake":null,"energy":"zero"},
+  {"name":"preview","wire":{"angle":20,"preview":-45,"stage":3,"fresh":true,"fxPedals":true,"gas":255,"brake":0},"mode":1,"turn":-0.5,"gas":null,"brake":null,"energy":"zero"},
+  {"name":"no pedals assigned","wire":{"angle":0,"stage":4,"fresh":true,"gas":0,"brake":0},"mode":2,"turn":0,"gas":null,"brake":null,"energy":"zero"},
+  {"name":"valid released","wire":{"angle":0,"stage":4,"fresh":true,"fxPedals":true,"gas":0,"brake":0,"live":true},"mode":3,"turn":0,"gas":0,"brake":0,"energy":"zero"},
+  {"name":"accelerate","wire":{"angle":0,"stage":4,"fresh":true,"fxPedals":true,"gas":255,"brake":0,"live":true},"mode":3,"turn":0,"gas":1,"brake":0,"energy":"positive"},
+  {"name":"turn","wire":{"angle":-45,"stage":4,"fresh":true,"fxPedals":true,"gas":255,"brake":0,"live":true},"mode":3,"turn":-0.5,"gas":1,"brake":0,"energy":"positive"},
+  {"name":"brake","wire":{"angle":-45,"stage":4,"fresh":true,"fxPedals":true,"gas":0,"brake":255,"live":true},"mode":3,"turn":-0.5,"gas":0,"brake":1,"energy":"down"},
+  {"name":"sync or stale brake","wire":{"angle":-45,"stage":4,"fresh":false,"fxPedals":true,"gas":255,"brake":0},"mode":0,"turn":null,"gas":null,"brake":null,"energy":"zero"},
+  {"name":"reconnect preview","wire":{"preview":18,"stage":3,"fresh":true,"gas":0,"brake":0},"mode":1,"turn":0.2,"gas":null,"brake":null,"energy":"zero"}
+]

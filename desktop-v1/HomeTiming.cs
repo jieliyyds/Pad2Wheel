@@ -46,7 +46,12 @@ internal sealed partial class MainWindow
         bool unavailable = s.Running && !visible;
         bool movingDisplay = SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast && !detailsOpen && !pairingOpen &&
             (verifying || (IsVisible && IsActive && WindowState!=WindowState.Minimized));
-        road?.Sample(visible && s.Fresh ? degrees : null,s.Live,movingDisplay);
+        if (road != null) road.Sample(visible && s.Fresh ? degrees : null,s.Live,movingDisplay);
+        if (effects != null)
+        {
+            if (!movingDisplay) effects.Clear();
+            else effects.Show(EffectInput.From(s, Map.Pedals != Source.None));
+        }
         // A missing pose is not a zero-degree reading. Dim the last drawing and
         // blank its numeric value instead of snapping the wheel to straight ahead.
         if (!unavailable && gauge.Angle != degrees) gauge.Angle = degrees;

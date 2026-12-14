@@ -225,6 +225,18 @@ static class PitDesktop
         settings = Get(Make("Profiles", scratch), "Settings");
         Require(!(bool)Get(settings, "Light") && Get(settings, "Livery").ToString() == "classic", "settings selection");
         Shot("06b-classic");
+        await Click("effect-settings");
+        await Click("effect-warp", Review());
+        await Click("effect-cancel", Review());
+        string Effect() => Get(Get(Make("Profiles", scratch), "Settings"), "Effect").ToString();
+        Require(Effect() == "classic", "cancel saved an appearance preview");
+        await Click("effect-settings");
+        await Click("effect-pulse", Review());
+        await Click("effect-apply", Review());
+        Require(Effect() == "pulse", "desktop effect not saved");
+        Unchanged();
+        await Click("nav-home"); Shot("06c-effect");
+        await Click("nav-settings");
         await Click("theme");
         await Click("theme-apex-dark", Review());
         Require(Get(Get(Make("Profiles", scratch), "Settings"), "Livery").ToString() == "apex", "return to red");

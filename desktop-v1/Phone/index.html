@@ -24,12 +24,17 @@ button:focus-visible,input:focus-visible{outline:2px solid white;outline-offset:
 #compat{margin:16px 0 0;color:var(--mute);font-size:13px}#compat label{display:block;padding-top:10px}
 #cockpit{position:fixed;inset:0;overflow:hidden;isolation:isolate;display:grid;place-items:center;
 background:radial-gradient(ellipse at center,#202b31 0,#10171b 49%,#080b0e 78%)}
+#effect-scene{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:-1}
+#effect-choice{color:#e8f1f3;background:#1b252a;border:1px solid #46545d;border-radius:7px;min-height:44px;max-width:110px;font-size:12px;padding:4px;touch-action:manipulation}
+#effect-choice:focus-visible{outline:2px solid white;outline-offset:3px}
+@media(max-width:430px){#effect-choice{width:76px}header{gap:5px}}
 #cockpit:before{content:"";position:absolute;inset:0;opacity:.13;pointer-events:none;
 background:repeating-linear-gradient(115deg,transparent 0 3px,#344049 3px 4px)}
 header,footer{position:absolute;left:max(4vw,env(safe-area-inset-left));right:max(4vw,env(safe-area-inset-right));display:flex;align-items:center;justify-content:space-between;gap:10px}
-header{top:max(5vh,env(safe-area-inset-top));font-size:clamp(14px,2.2vw,24px)}
+header{z-index:2;top:max(5vh,env(safe-area-inset-top));font-size:clamp(14px,2.2vw,24px)}
 #link{font:bold clamp(11px,1.5vw,16px) Arial,sans-serif;letter-spacing:.09em;color:var(--acid)}
 #level{font-weight:600;font-size:clamp(12px,1.7vw,16px);display:flex;align-items:center;gap:6px;min-height:40px;margin:-10px 0;cursor:pointer;touch-action:manipulation}
+#link,#level{margin-inline-start:auto}
 #upright{accent-color:var(--acid);width:18px;height:18px;margin:0}
 #link:before{content:"";display:inline-block;width:.56em;height:.56em;background:currentColor;border-radius:50%;box-shadow:0 0 10px #cef96170;margin-right:.62em;vertical-align:.08em}
 footer{bottom:max(5vh,env(safe-area-inset-bottom));font-size:clamp(11px,1.5vw,16px);color:var(--mute)}
@@ -80,7 +85,8 @@ margin-top:calc(2.2 * var(--u));border-radius:calc(2.2 * var(--u));z-index:1}
 <input id="pin" type="text" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="电脑上的配对码"><button id="connect">连接电脑</button>
 <details id="compat"><summary>转轴兼容设置</summary><label><input id="legacyAxis" type="checkbox">仅旧浏览器：以 α 代替 γ 作为屏幕转轴</label></details></section>
 <section id="cockpit" hidden>
-<header><span class="logo">PAD<b>2</b>WHEEL</span><span id="link">LINKED</span><label id="level" hidden><input id="upright" type="checkbox" checked>保持仪表水平</label></header>
+<canvas id="effect-scene" aria-hidden="true" width="1" height="1" hidden></canvas>
+<header><span class="logo">PAD<b>2</b>WHEEL</span><span id="link">LINKED</span><label id="level" hidden><input id="upright" type="checkbox" checked>保持仪表水平</label><select id="effect-choice" aria-label="仪表动效" title="仪表动效" hidden><option value="classic">原版</option><option value="pulse">能量环</option><option value="warp">曲速星海</option><option value="road">霓虹公路</option><option value="wind">风洞</option><option value="rain">雨痕玻璃</option><option value="off">关闭动效</option></select></header>
 <div id="pedals">
 <div class="pedal"><label>刹车 · BRK</label><output id="brakeValue">—</output><div class="track"><i id="brakeBar"></i></div></div>
 <div class="pedal"><label>油门 · THR</label><output id="gasValue">—</output><div class="track"><i id="gasBar"></i></div></div>
@@ -121,9 +127,215 @@ $('upright').onchange=()=>{
 };
 let token=location.hash.slice(1), ws=null, active=false, steering=false, dashboard=true, echo=0, last=0, seq=0, angle=0, rate=0, wake=null, timer=0, lastMotion=0, lastStatus=0;
 if(token){history.replaceState(null,'',location.pathname);$('pin').hidden=true}
+// BEGIN EFFECT CONTRACT (also exercised from Node without the rest of the page)
+const effectKey=id=>['pulse','warp','road','wind','rain','off'].includes(id)?id:'classic';
+const effectClamp=(v,min=0,max=1)=>Math.max(min,Math.min(max,v));
+function effectInput(m){
+  const turn=v=>Number.isFinite(v)?effectClamp(v/90,-1,1):null;
+  const a=m?.fresh===true && m.stage===4?turn(m.angle):null;
+  if(a===null){
+    const p=turn(m?.preview);
+    return p===null?{mode:0,turn:null,gas:null,brake:null}:{mode:1,turn:p,gas:null,brake:null};
+  }
+  const level=v=>m.fxPedals===true && Number.isInteger(v) && v>=0 && v<=255?v/255:null;
+  return {mode:m.live===true?3:2,turn:a,gas:level(m.gas),brake:level(m.brake)};
+}
+function effectStep(f,s,dt){
+  if(s.mode<2)return {phase:0,energy:0,moving:false};
+  const gas=s.gas>.016?s.gas:0,brake=s.brake>.016?s.brake:0;
+  dt=effectClamp(dt,0,.075);
+  const target=gas*(1-brake);
+  let energy=f.energy+effectClamp(target-f.energy,-dt*(1.9+brake*4),dt*3.8);
+  if(energy<.002)energy=0;
+  const flow=energy*(1-brake*2);
+  return {energy,moving:Math.abs(flow)>=.009||energy!==target,phase:(f.phase+flow*dt*.92+1)%1};
+}
+// END EFFECT CONTRACT
+// Canvas sits behind the fixed DOM instruments, not inside the rotating dial.
+const effectCanvas=$('effect-scene'), effectSelect=$('effect-choice');
+const reduceFx=globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
+const forcedFx=globalThis.matchMedia?.('(forced-colors: active)');
+let fxChoice='classic',fxFrame=0,fxAt=0,fxDraw=0,fxMode=0,fxCtx=null,fxSlow=0,fxLimited=false,fxSizeDirty=true;
+let fxState=effectInput(null),fxFlow=effectStep({},fxState,0),fxPainted=false,fxDirty=false;
+try{fxChoice=effectKey(localStorage.getItem('pad2wheel.effect.v1'))}catch{}
+effectSelect.value=fxChoice;
+const fxStars=(()=>{
+  let n=2319;const r=()=>{n=(Math.imul(n,1664525)+1013904223)>>>0;return (n>>>8)/16777216};
+  return Array.from({length:68},()=>{const a=r()*Math.PI*2,d=.35+.95*r();return [Math.cos(a)*d,Math.sin(a)*d,r(),.5+1.25*r()]});
+})();
+function fxOn(){return active && dashboard && !document.hidden && !reduceFx?.matches && !forcedFx?.matches && fxChoice!=='classic' && fxChoice!=='off'}
+function stopEffects(paint=false){
+  if(fxFrame)cancelAnimationFrame(fxFrame);
+  fxFrame=fxDraw=fxMode=0;fxFlow=effectStep({},effectInput(null),0);
+  if(paint && fxOn()){
+    // Loss of a usable signal clears now; never keep the last bright frame.
+    fxDirty=true; fxFrame=requestAnimationFrame(renderEffects);
+  }
+  // Hide the previous surface synchronously, before any next-frame draw.
+  effectCanvas.hidden=true;fxPainted=false;
+}
+function renderEffects(now){
+  fxFrame=0;
+  if(!fxOn()){stopEffects();return}
+  if(now-fxAt>=250){fxState=effectInput(null);fxFlow=effectStep({},fxState,0)}
+  const budget=fxLimited?50:32;
+  if(fxDraw && now-fxDraw<budget){
+    fxFrame=requestAnimationFrame(renderEffects);return;
+  }
+  const begin=performance.now();
+  const missed=fxFlow.moving && fxDraw && now-fxDraw>74;
+  if(!fxCtx)fxCtx=effectCanvas.getContext('2d',{alpha:true});
+  if(!fxCtx){effectCanvas.hidden=true;return}
+  if(fxSizeDirty){
+    const a=Math.max(1,innerWidth),b=Math.max(1,innerHeight);
+    const r=Math.min(1,640/Math.max(a,b),Math.sqrt(180000/(a*b)))*(fxLimited?.76:1);
+    const w=Math.max(1,Math.round(a*r)),h=Math.max(1,Math.round(b*r));
+    if(effectCanvas.width!==w||effectCanvas.height!==h){effectCanvas.width=w;effectCanvas.height=h}
+    fxSizeDirty=false;
+  }
+  if(fxMode!==fxState.mode)fxFlow=effectStep({},effectInput(null),0);
+  fxMode=fxState.mode;
+  fxFlow=effectStep(fxFlow,fxState,fxDraw?(now-fxDraw)/1000:.033);
+  fxDraw=now;fxDirty=false;fxPainted=true;
+  effectCanvas.hidden=false;
+  paintEffect(fxCtx,effectCanvas.width,effectCanvas.height,fxChoice,fxState,fxFlow,fxLimited);
+  fxSlow=(missed||performance.now()-begin>7)?fxSlow+1:Math.max(0,fxSlow-1);
+  if(fxSlow>4 && !fxLimited){fxLimited=true;fxSizeDirty=true;fxDirty=true}
+  if(fxDirty||fxFlow.moving)fxFrame=requestAnimationFrame(renderEffects);
+}
+function setEffectSnapshot(m){
+  const next=effectInput(m);
+  fxAt=performance.now();
+  const changed=fxState.mode!==next.mode||fxState.turn!==next.turn||fxState.gas!==next.gas||fxState.brake!==next.brake;
+  fxState=next;
+  if(!fxOn())return;
+  if(next.mode===0 && changed){stopEffects(true);return}
+  if(changed||!fxPainted||fxSizeDirty){
+    fxDirty=true;if(!fxFrame)fxFrame=requestAnimationFrame(renderEffects);
+  }
+}
+function paintEffect(c,w,h,look,s,f,low){
+  c.clearRect(0,0,w,h);
+  const turn=s.turn??0,br=s.brake??0,energy=f.energy;
+  const strength=s.mode===1?.55:s.mode===2?.73:1;
+  const scale=Math.max(.65,Math.min(w,h)/410);
+  c.lineCap='round';
+  const ice='#94d6fe',neon='#a19cf5',warm='#ffbf8b',chrome='#9bacbd';
+  if(look==='pulse'){
+    const xx=w*.5+turn*w*.032, yy=h*.49+br*h*.025, ry=h*.39, skew=turn*.13;
+    function arc(rx,y,a,b,color,alpha,l){
+      c.globalAlpha=alpha*strength;c.strokeStyle=color;c.lineWidth=l*scale;
+      c.beginPath();c.ellipse(xx,yy,rx,y,0,a,b);c.stroke();
+    }
+    for(let side=0;side<2;side++){
+      // Left/right arcs stay outside the readout and control stack.
+      const a=side*Math.PI+skew;
+      for(let i=0;i<3;i++)arc(w*(.316+.037*i),ry*(.86+.10*i),a-.68,a+.68,chrome,i===2?.25:.14,1);
+      for(let i=0;i<7;i++){
+        const phi=a+(i-3)*.16,x=xx+Math.cos(phi)*w*.43,y=yy+Math.sin(phi)*ry*1.13,d=i===3?12:5;
+        c.strokeStyle=chrome;c.lineWidth=.7*scale;c.globalAlpha=(i===3?.30:.19)*strength;
+        c.beginPath();c.moveTo(x,y);c.lineTo(x+Math.cos(phi)*d*scale,y+Math.sin(phi)*d*scale);c.stroke();
+      }
+      const power=Math.max(energy,br*.72);
+      if(power>.01){
+        const pulse=br>.08?1-br*.18-f.phase*.12:.80+f.phase*.22;
+        const rad=w*.394*pulse,r=ry*pulse,angle=.24+.28*power,alpha=effectClamp(.24+.75*power);
+        if(!low)arc(rad,r,a-angle,a+angle,br>.08?warm:neon,alpha*.20,8);
+        arc(rad,r,a-angle,a+angle,br>.08?warm:ice,alpha*.78,2.5);
+        arc(rad+w*.006,r,a-angle*.83,a+angle*.83,ice,alpha*.67,.9);
+      }else if(Math.abs(turn)>.016&&(turn>0)===(side===0))arc(w*.394,ry,a-.16,a+.16,ice,.63,1.6);
+    }
+  }else if(look==='warp'){
+    const cx=w*.5+turn*w*.09,cy=h*.50+br*h*.07, reach=.23*energy*(1-.78*br);
+    const count=low?35:fxStars.length;
+    for(let i=0;i<count;i++){
+      const [x,y,z0,size]=fxStars[i],z=(z0+1-f.phase)%1,g=.26/(.12+z);
+      const px=cx+(x*.55*g-turn*.061*g*g)*w,py=cy+(y*.59*g*(1-br*.27)+turn*.13*x*g)*h;
+      const edge=Math.min(effectClamp(Math.min(px/w,1-px/w)*14),effectClamp(Math.min(py/h,1-py/h)*14));
+      const a=edge*effectClamp((z-.025)*9)*effectClamp((.99-z)*8)*strength;
+      if(a<.036)continue;
+      if(reach>.012){
+        const gg=.26/(.12+z+reach*(.4+.43*size)),tx=cx+(x*.55*gg-turn*.061*gg*gg)*w,ty=cy+(y*.59*gg*(1-br*.27)+turn*.13*x*gg)*h;
+        c.beginPath();c.moveTo(tx,ty);c.lineTo(px,py);
+        if(!low&&size>1.32){c.globalAlpha=a*.16;c.lineWidth=5*scale;c.strokeStyle=neon;c.stroke()}
+        c.globalAlpha=a*.72;c.lineWidth=(br>.08?1.4:.92)*scale;c.strokeStyle=br>.08?warm:ice;c.stroke();
+      }
+      c.globalAlpha=a*.53;c.fillStyle=br>.08?warm:energy>.06?ice:chrome;
+      c.beginPath();c.arc(px,py,size*scale,0,Math.PI*2);c.fill();
+    }
+  }else if(look==='road'){
+    const horizon=w*.50+turn*w*.074,top=h*(.361-br*.035);
+    function pt(z,lane){
+      return [horizon+lane*w*(.105+.54*z*z)-turn*w*.22*z*z*z,top+h*(.055+.52*z*(1-br*.18))];
+    }
+    function line(a,b,alpha,color,ww){c.globalAlpha=alpha*strength;c.strokeStyle=color;c.lineWidth=ww*scale;c.beginPath();c.moveTo(...a);c.lineTo(...b);c.stroke()}
+    for(let lane=-4;lane<=4;lane++){
+      c.globalAlpha=(Math.abs(lane)===2?.47:.24)*strength;
+      c.strokeStyle=Math.abs(lane)===2 && energy>.04?(br>.10?warm:'#9a88ed'):'#8184ad';
+      c.lineWidth=(Math.abs(lane)===2?1.55:.75)*scale;
+      c.beginPath();c.moveTo(...pt(0,lane/4));
+      for(let n=1;n<=12;n++)c.lineTo(...pt(n/12,lane/4));
+      c.stroke();
+    }
+    const bands=low?8:12;
+    for(let i=0;i<bands;i++){
+      const phase=(i/bands+f.phase)%1,z=phase*phase,a=Math.min(phase*6,(1-phase)*9)*(.30+energy*.45);
+      line(pt(z,-1),pt(z,1),a,'#8273b8',.65);
+      for(const side of [-1,1]){
+        const p=pt(z,side*.92),h=(2+z*9)*(1+energy*.33)*scale;
+        line(p,[p[0]-side*.15*h,p[1]-h],a,br>.10?warm:ice,1.15);
+      }
+    }
+  }else if(look==='wind'){
+    for(const side of [-1,1])for(let i=0;i<(low?3:5);i++){
+      const span=i/4;
+      function pt(z){
+        const lift=Math.exp(-Math.pow((z-.51)*(5+span),2));
+        return [w*z,h*(.53+side*(.096+span*.067+lift*(.14-span*.045)*(1-br*.45))+turn*.19*(z-.42))];
+      }
+      c.globalAlpha=(i===0?.30:.18)*strength;c.strokeStyle=chrome;c.lineWidth=.83*scale;
+      c.beginPath();c.moveTo(...pt(0));
+      for(let n=1;n<=14;n++)c.lineTo(...pt(n/14));c.stroke();
+      if(energy>.018){
+        const at=.08+.84*((f.phase+.173*i+(side===1?.27:0))%1);
+        c.beginPath();c.moveTo(...pt(Math.max(.01,at-.04-.13*energy)));c.lineTo(...pt(at));
+        if(!low){c.strokeStyle=neon;c.lineWidth=5.5*scale;c.globalAlpha=.15*strength;c.stroke()}
+        c.globalAlpha=(.38+.48*energy)*strength;c.strokeStyle=br>.1?warm:ice;c.lineWidth=1.5*scale;c.stroke();
+      }
+    }
+  }else if(look==='rain'){
+    const rush=energy*(1-br*.68);
+    for(let i=0;i<(low?27:49);i++){
+      const [x,y,z,bead]=fxStars[i],p=(z+f.phase*(1-br*.59))%1,spread=.28+.72*p;
+      const xx=w*.5+(x*spread-turn*.12*p)*w*.47,yy=(.11+(y*.32+.5+p*.16)%.85)*h;
+      const dim=Math.min(effectClamp(Math.min(xx/w,1-xx/w)*12),effectClamp(Math.min(yy/h,1-yy/h)*12))*strength;
+      if(dim<.04)continue;
+      const r=bead*(i%8===0?2.4:1.05)*scale;
+      if(rush>.025||br>.10){
+        const tail=rush*(13+45*bead)*scale,
+          tx=xx-(x-turn*.51)*tail*(1-br*.7),ty=yy-(br*25*scale-y*tail);
+        c.beginPath();c.moveTo(tx,ty);c.quadraticCurveTo((tx+xx)/2+turn*5*scale,(ty+yy)/2,xx,yy);
+        if(!low){c.globalAlpha=dim*.15;c.strokeStyle=br>.12?warm:ice;c.lineWidth=5*scale;c.stroke()}
+        c.globalAlpha=dim*.36;c.strokeStyle=br>.12?warm:chrome;c.lineWidth=.67*scale;c.stroke();
+      }
+      c.beginPath();c.ellipse(xx,yy,r,r*1.36,turn*.15,0,Math.PI*2);
+      c.globalAlpha=dim*.27;c.lineWidth=.85*scale;c.strokeStyle=chrome;c.stroke();
+      c.beginPath();c.ellipse(xx-r*.29,yy-r*.45,r*.31,r*.53,0,0,Math.PI*2);
+      c.globalAlpha=dim*.64;c.fillStyle=br>.12?warm:ice;c.fill();
+    }
+  }
+  c.globalAlpha=1;
+}
+effectSelect.onchange=()=>{
+  fxChoice=effectKey(effectSelect.value);try{localStorage.setItem('pad2wheel.effect.v1',fxChoice)}catch{}
+  fxSizeDirty=true;stopEffects(true);
+};
+for(const mq of [reduceFx,forcedFx])mq?.addEventListener?.('change',()=>stopEffects(true));
+window.addEventListener('resize',()=>{fxSizeDirty=true;if(fxOn()&&!fxFrame){fxDirty=true;fxFrame=requestAnimationFrame(renderEffects)}});
+
 function reset(reason,code=1000){
   resetPress();poseAngle=null;
-  active=false; echo=0; last=0; seq=0; angle=0; lastMotion=0; clearInterval(timer);
+  active=false; fxState=effectInput(null);stopEffects(); echo=0; last=0; seq=0; angle=0; lastMotion=0; clearInterval(timer);
   window.removeEventListener('devicemotion',measure);
   if(ws){const old=ws;ws=null;old.close(code)}
   if(wake){wake.release().catch(()=>{});wake=null}
@@ -188,6 +400,7 @@ let centerSeq=0, pending=0, sentAt=0, notice='', showUntil=0;
 let syncSince=0,awaitingProbe=false;
 function pauseDisplay(){
   if(syncSince)return;
+  fxState=effectInput(null);stopEffects(true);
   syncSince=performance.now()||1;
   pending=0;notice=''; // Keep the dial orientation, but blank unavailable values.
   $('center').disabled=true;$('center').textContent='回中';
@@ -253,12 +466,12 @@ $('connect').onclick=async()=>{
       resetPress();poseAngle=null;
       $('level').hidden=!(dashboard && steering);$('link').hidden=dashboard && steering;
       $('center').disabled=true;
-      for(const id of ['angle','angleLabel','pedals','rpm','stats','feed','center'])$(id).hidden=!dashboard;
+      for(const id of ['angle','angleLabel','pedals','rpm','stats','feed','center','effect-choice'])$(id).hidden=!dashboard;
       $('cockpit').hidden=false;clearInstruments();
       if(steering && (!permitted || !needsMotion)){reset('请允许浏览器访问运动传感器后再试。',4207);return}
       active=true;$('join').hidden=true;$('dial').hidden=false;
       $('dial').style.transform='';$('angle').textContent='—';$('msg').textContent='正在同步';$('pin').value='';
-      keepAwake();lastStatus=performance.now();lastMotion=lastStatus;
+      keepAwake();lastStatus=performance.now();lastMotion=lastStatus;fxState=effectInput(null);stopEffects(true);
       if(steering)window.addEventListener('devicemotion',measure);
       timer=setInterval(()=>{
         const silent=performance.now()-lastStatus;
@@ -287,6 +500,7 @@ $('connect').onclick=async()=>{
     centerFeedback(m,status);
     updatePedal('gas',m.gas,m.fresh);updatePedal('brake',m.brake,m.fresh);
     updateInstruments(m.race,pose);
+    setEffectSnapshot(m);
     $('stats').textContent=m.hz+' Hz  ·  往返 '+(m.ping<0?'—':m.ping)+' ms';
     if(pose!=null){poseAngle=pose;updateLevel()}
   }

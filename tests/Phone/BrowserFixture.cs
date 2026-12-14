@@ -14,7 +14,7 @@ internal static partial class Verification
         var mailbox = new CenterMailbox();
         Telemetry snapshot = new("fixture", 3, true);
         var host = new PhoneHost(new("test", IPAddress.Loopback, 8), true,
-            () => Volatile.Read(ref snapshot), mailbox.Submit);
+            () => Volatile.Read(ref snapshot), mailbox.Submit, pedalsMapped: true);
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(8));
         await host.StartAsync();
         try
@@ -28,7 +28,7 @@ internal static partial class Verification
                 {
                     var cmd = await read;
                     if (cmd is null or "quit") break;
-                    pad = new Pad { Buttons = cmd == "hold" ? 1u : 0u };
+                    pad = new Pad { Buttons = cmd == "hold" ? 1u : 0u, Throttle = cmd == "accelerate" ? (byte)74 : (byte)0 };
                     read = Task.Run(() => Console.ReadLine());
                 }
                 if (!host.Input.Drain(_ => drive.AcceptPhone(host.Input.Current))) drive.PhoneInterrupted();
@@ -36,7 +36,7 @@ internal static partial class Verification
                 bool fresh = drive.UpdateInput(now, true, false, pad);
                 mailbox.Process(drive, now, fresh, pad);
                 Volatile.Write(ref snapshot, new Telemetry("fixture", drive.Stage, true,
-                    drive.MaySend(fresh, pad), fresh, drive.Angle, FrameAt: drive.Latest.At, Preview: drive.Preview,
+                    drive.MaySend(fresh, pad), fresh, drive.Angle, pad.Throttle, pad.Brake, FrameAt: drive.Latest.At, Preview: drive.Preview,
                     CenterHint: drive.CenterGate(fresh, pad), CenterEpoch: drive.CenterEpoch));
                 await Task.Delay(2);
             }

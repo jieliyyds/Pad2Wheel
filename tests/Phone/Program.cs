@@ -54,6 +54,7 @@ namespace G7Pro
             TestDraft();
             TestPit();
             TestPalette();
+            TestEffects();
             TestChanges();
             TestProviderContract();
             TestRace();
@@ -73,7 +74,7 @@ namespace G7Pro
             int centered = 0;
             long fakeFrame = 0;
             var host = new PhoneHost(new("test", IPAddress.Loopback, 8), steering,
-                () => new Telemetry("fixture", 4, true, true, true, -450, 200, 15, 61, FrameAt: Volatile.Read(ref fakeFrame)), press => { Interlocked.Increment(ref centered); press.Cancel("release"); }, showDashboard);
+                () => new Telemetry("fixture", 4, true, true, true, -450, 200, 15, 61, FrameAt: Volatile.Read(ref fakeFrame)), press => { Interlocked.Increment(ref centered); press.Cancel("release"); }, showDashboard, pedalsMapped: true);
             using var deadline = new CancellationTokenSource(12000);
             var ct = deadline.Token;
             await host.StartAsync();
@@ -120,15 +121,15 @@ namespace G7Pro
                 if (showDashboard && steering)
                 {
                     Require(!dashboard.GetProperty("ready").GetBoolean() && !dashboard.GetProperty("fresh").GetBoolean() &&
-                        dashboard.GetProperty("angle").GetDouble() == 0, "hide the last session's stale stage and angle");
+                        dashboard.GetProperty("angle").GetDouble() == 0 && !dashboard.GetProperty("fxPedals").GetBoolean(), "hide the last session's stale stage and angle");
                     Volatile.Write(ref fakeFrame, System.Diagnostics.Stopwatch.GetTimestamp());
                     do { dashboard = JsonDocument.Parse(await Read(conn)).RootElement; }
                     while (!dashboard.GetProperty("fresh").GetBoolean());
                 }
                 if (showDashboard)
-                    Require(dashboard.GetProperty("angle").GetDouble() == -450 && dashboard.GetProperty("gas").GetInt32() == 200,
+                    Require(dashboard.GetProperty("angle").GetDouble() == -450 && dashboard.GetProperty("gas").GetInt32() == 200 && dashboard.GetProperty("fxPedals").GetBoolean(),
                         "dashboard telemetry");
-                else Require(!dashboard.TryGetProperty("angle", out _) && !dashboard.TryGetProperty("gas", out _),
+                else Require(!dashboard.TryGetProperty("angle", out _) && !dashboard.TryGetProperty("gas", out _) && !dashboard.TryGetProperty("fxPedals", out _),
                     "steering-only link sends no dashboard values");
                 long stamp = dashboard.GetProperty("echo").GetInt64();
                 async Task Send(string text) => await conn.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, true, ct);

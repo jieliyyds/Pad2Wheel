@@ -10,6 +10,7 @@ internal sealed partial class MainWindow
     private readonly Dictionary<Role, TextBlock> pitLabels = [];
     private TextBlock pitState, sessionCaption;
     private PitRoad road;
+    private EffectBackdrop effects;
     private Border statusStrip;
     private void PitTitle(string number, string name, string caption)
     {
@@ -156,9 +157,18 @@ internal sealed partial class MainWindow
         Add(stage, deadzoneInfo, 847, 27, 165, 29);
         Add(stage, new Border { Background = colors.Edge }, 30, 82, 985, 1);
         StretchPanel(stage);
-        road = new PitRoad(colors) { IsHitTestVisible = false };
-        Add(stage, road, 21, 161, 1003, 365);
-        Grow(road);
+        if (store.Settings.Effect == EffectLook.Classic)
+        {
+            road = new PitRoad(colors) { IsHitTestVisible = false };
+            Add(stage, road, 21, 161, 1003, 365);
+            Grow(road);
+        }
+        else if (store.Settings.Effect != EffectLook.Off)
+        {
+            effects = new EffectBackdrop(colors, store.Settings.Effect) { IsHitTestVisible = false };
+            Add(stage, effects, 21, 130, 1003, 414);
+            Grow(effects);
+        }
         gauge = new Gauge(colors) { Range = Current.Range };
         Add(stage, gauge, 324.5, 147, 396, 396);
         reflow += extra =>

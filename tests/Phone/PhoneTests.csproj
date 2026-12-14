@@ -8,11 +8,12 @@
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <None Update="effect-sequence.json" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="../../desktop-v1/Phone/GripTarget.cs;../../desktop-v1/Phone/RemoteCenter.cs;../../desktop-v1/Phone/RaceFeed.cs;../../desktop-v1/Phone/PhoneInput.cs;../../desktop-v1/Phone/PhoneHost.cs;../../desktop-v1/Phone/VerificationPhone.cs" />
     <Compile Include="../../desktop-v1/GameConfig.cs;../../desktop-v1/GameChanges.cs" />
     <EmbeddedResource Include="../../desktop-v1/Assets/TruckBindings.sii" LogicalName="G7Pro.TruckBindings.sii" />
     <EmbeddedResource Include="../../desktop-v1/Assets/ForzaWheel.xml" LogicalName="G7Pro.ForzaWheel.xml" />
-    <Compile Include="../../desktop-v1/InputIsolation.cs" />
+    <Compile Include="../../desktop-v1/InputIsolation.cs;../../desktop-v1/EffectState.cs" />
     <Compile Include="../../desktop-v1/LogicalOutputs.cs;../../desktop-v1/RoutingDraft.cs;../../desktop-v1/PitMetrics.cs;../../desktop-v1/PitPalette.cs" />
     <Compile Include="../../desktop-v1/Extensions/*.cs" />
     <Compile Include="../../desktop-v1/InputProvider.cs;../../desktop-v1/PresentationMeter.cs;../../desktop-v1/DeviceMap.cs;../../desktop-v1/VerificationDrive.cs;../../desktop-v1/Engine.cs;../../desktop-v1/Channels.cs;../../desktop-v1/Profiles.cs;../../desktop-v1/VerificationChannels.cs;../../desktop-v1/DesktopVJoy.cs;../../desktop-v1/GameExecutable.cs" />

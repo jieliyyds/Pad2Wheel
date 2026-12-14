@@ -14,7 +14,7 @@ using G7Probe;
 
 namespace G7Pro;
 
-internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetry> snapshot, Action<RemoteCenter> dashboardCenter, bool dashboard = true, RaceHub raceHub = null)
+internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetry> snapshot, Action<RemoteCenter> dashboardCenter, bool dashboard = true, RaceHub raceHub = null, bool pedalsMapped = false)
 {
     internal const int Port = 38671;
     private volatile bool raceEnabled;
@@ -384,6 +384,7 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
                 echo,
                 centerHint = view.CenterHint, centerId = center?.Id, centerState = center?.State,
                 angle = Math.Round(view.Angle, 1), gas = view.Throttle, brake = view.Brake,
+                fxPedals = pedalsMapped && view.Fresh,
                 preview = view.Preview.HasValue ? Math.Round(view.Preview.Value, 1) : (double?)null,
                 race = race == null ? null : new { state = race.State, kmh = race.Kmh, rpm = race.Rpm, limit = race.Limit, gear = race.Gear },
                 hz = Math.Round(view.InputRate), ping = Ping, ready = view.Fresh && view.Stage == 4,

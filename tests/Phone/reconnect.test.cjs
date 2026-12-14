@@ -66,6 +66,10 @@ const path=require('node:path');
    await center();await wait('请松开');await p.waitForFunction(()=>document.querySelector('#center').disabled===false);
    app.stdin.write('release\n');await wait('摆正后点回中');
    await center();await wait('已回中');await wait('输出中');
+   await p.locator('#effect-choice').selectOption('warp');
+   app.stdin.write('accelerate\n');
+   await p.waitForFunction(()=>document.getElementById('gasValue').textContent==='29');
+   assert(await p.isVisible('#effect-scene'), 'real socket effect not rendered');
    for(const sign of [1,-1]){
      await p.evaluate(k=>{window.spin=-k*120},sign);
      await p.waitForFunction(k=>parseFloat(document.querySelector('#angle').textContent)*k>8,sign);
@@ -81,7 +85,9 @@ const path=require('node:path');
    await p.evaluate(()=>{window.spin=-150});
    await p.waitForFunction(()=>parseFloat(document.querySelector('#angle').textContent)>6);
    await p.evaluate(()=>{window.spin=0});
+   app.stdin.write('release\n');
    await leave();
+   assert(!await p.isVisible('#effect-scene'),'effect remained after disconnect');
    for(let n=1;n<=3;n++){
      await p.setViewportSize(n===2?{width:390,height:844}:{width:844,height:390});
      await connect();

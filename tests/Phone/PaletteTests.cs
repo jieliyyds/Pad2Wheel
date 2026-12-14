@@ -51,6 +51,13 @@ internal static partial class Verification
                 Require(PitPalette.Resolve(after) == p && after == store.Settings &&
                     (after with { Light = original.Light, Livery = original.Livery }) == original, "livery-only round trip");
             }
+            foreach (string id in EffectLook.Choices)
+            {
+                store.Save(original with { Effect = id, Livery = PitPalette.Mono });
+                var after = new Profiles(temp).Settings;
+                Require(after.Effect == id && after.Livery == PitPalette.Mono &&
+                    (after with { Effect = original.Effect, Livery = original.Livery }) == original, "effect theme isolation");
+            }
             Require(keys.Count == 6 && Directory.GetFiles(temp).All(f => !Path.GetFileName(f).StartsWith("game-") &&
                 Path.GetFileName(f) != "devices.json"), "theme must not write games or device map");
             Console.WriteLine("PASS: six liveries, brightness migration, contrast tokens and isolated settings.");

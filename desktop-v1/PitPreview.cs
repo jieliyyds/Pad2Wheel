@@ -109,6 +109,18 @@ internal sealed partial class MainWindow
         VerifyPage("home", preview);
         Check(gauge.Angle == 18.4 && homeCenter.IsEnabled && !preview.Live, "wrong preview");
         Shot("05-home");
+        foreach (string id in EffectLook.Choices)
+        {
+            store.Save(store.Settings with { Effect = id });
+            var demo = preview with { Angle = -52, Preview = null, Stage = 4, Live = true, Fresh = true, Throttle = 230 };
+            VerifyPage("home", demo);
+            Check(gauge.Angle == demo.Angle, "background modified pose");
+            if (effects != null)
+                for (int i = 1; i < 18; i++) effects.Show(EffectInput.From(demo, true), i * System.Diagnostics.Stopwatch.Frequency / 20);
+            Shot("effect-" + id);
+        }
+        store.Save(store.Settings with { Effect = EffectLook.Classic });
+        VerifyPage("home", preview);
         Press("diagnostics");
         Shot("06-diagnostics");
         VerifyPage("home", preview with { Preview = null, Fresh = false, MotionReady = false, ExternalIssue = "踏板中断" });

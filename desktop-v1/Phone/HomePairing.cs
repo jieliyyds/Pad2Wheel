@@ -130,7 +130,7 @@ internal sealed partial class MainWindow
         if (!phoneSteering && !engine.Busy) { Banner("请先启动转向设备，再来开启独立仪表盘。"); return; }
         changingHost = true;
         pairingError = null;
-        var next = new PhoneHost(selectedLan, phoneSteering, () => engine.State, engine.RequestCenter, Map.Dashboard == Source.Phone, engine.Race);
+        var next = new PhoneHost(selectedLan, phoneSteering, () => engine.State, engine.RequestCenter, Map.Dashboard == Source.Phone, engine.Race, Map.Pedals != Source.None);
         try
         {
             if (!LanAdapter.Discover().Contains(selectedLan)) throw new InvalidOperationException("网卡已变化，请刷新后重新选择。");
