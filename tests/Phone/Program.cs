@@ -55,6 +55,7 @@ namespace G7Pro
             TestPit();
             TestPalette();
             TestEffects();
+            TestDrivingReport();
             TestChanges();
             TestProviderContract();
             TestRace();

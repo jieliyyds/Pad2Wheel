@@ -10,6 +10,7 @@ internal sealed partial class MainWindow
 {
     private PresentationMeter meter = new();
     private TextBlock renderStat, transportStat, outputStat, angleCaption, phoneSamples, phoneDelivery;
+    private TextBlock driveStamp, driveRates, driveNote;
     private Button homeStart, homeCenter;
     private long lastStats;
     private bool renderAttached;
@@ -62,6 +63,22 @@ internal sealed partial class MainWindow
     }
 
     private static string Ms(double value) => value < 0 ? "—" : $"{value:F1} ms";
+    private void ShowDrivingReport(Telemetry view)
+    {
+        var report = view.PreviousDrive;
+        string stamp = report is null ? "仅本次打开软件有效" :
+            $"{report.Game}  ·  {report.Source}  ·  {report.EndedAt.LocalDateTime:MM-dd HH:mm:ss}";
+        string rates = report is null ? "还没有已结束的驾驶记录" : !report.EnoughData ? "本段不足 1 秒，不计算频率" :
+            $"接纳的转向样本  {report.InputHz:F1} Hz　 ·　 vJoy 写入  {report.WriteHz:F1} Hz　 ·　 样本最长间隔  {Ms(report.LongestInputGapMs ?? -1)}";
+        string note = report is null ? "进入白名单游戏且实际输出后，切回时可在这里查看。" :
+            $"取结束前 {report.Seconds:F1} 秒  ·  {report.EndNote}  ·  非实时";
+        Set(driveStamp, stamp);
+        Set(driveRates, rates);
+        Set(driveNote, note);
+        driveStamp.ToolTip = stamp;
+        driveNote.ToolTip = note;
+    }
+
     private void Timing(Telemetry view)
     {
         long now = Stopwatch.GetTimestamp();
@@ -70,6 +87,7 @@ internal sealed partial class MainWindow
         Set(renderStat, meter.Fps > 0 ? $"首页 {meter.Fps:F0} 帧/秒   ·   收到→绘制 {Ms(meter.ReceiveToFrameMs)}" : "首页帧率  —   ·   收到→绘制  —");
         Set(outputStat, "收到→vJoy  " + (view.Live ? Ms(view.OutputMs) : "待机，不输出"));
         Set(transportStat, Map.UsesPhone ? $"手机往返  {Ms(phoneHost?.Ping ?? -1)}" : "本地读取  ·  随新样本输出");
+        ShowDrivingReport(view);
         if (!phoneSteering) return;
         var input = phoneHost?.Input;
         var f = input?.Diagnostic;

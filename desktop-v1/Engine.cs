@@ -12,7 +12,8 @@ internal sealed record Telemetry(string Message, int Stage = 0, bool Running = f
     double OutputRate = 0, string Game = "", string Foreground = "", long FrameAt = 0,
     bool Recenter = false, bool ResumePending = false, uint Buttons = 0,
     bool MotionReady = false, bool PadReady = false, bool Ambiguous = false,
-    double? Preview = null, double OutputMs = -1, string CenterHint = null, int CenterEpoch = 0, string ExternalIssue = null, bool GripEnabled = false, double SentTurn = 0)
+    double? Preview = null, double OutputMs = -1, string CenterHint = null, int CenterEpoch = 0, string ExternalIssue = null,
+    bool GripEnabled = false, double SentTurn = 0, DrivingReport PreviousDrive = null)
 {
     internal double DisplayAngle => Preview ?? Angle;
 }
@@ -31,6 +32,7 @@ internal sealed class Engine
     private CancellationTokenSource cancellation;
     private Task<StopReport> worker;
     private Telemetry state = new("体感服务未启动。");
+    private readonly DrivingHistory drivingHistory = new(Stopwatch.Frequency);
     private Routing routing = new([], true, "");
     internal Telemetry State => Volatile.Read(ref state);
     internal bool Busy => worker is { IsCompleted: false };
@@ -53,7 +55,7 @@ internal sealed class Engine
         cancellation?.Dispose();
         cancellation = new CancellationTokenSource();
         CancellationToken token = cancellation.Token;
-        Publish(new("正在准备体感服务…", Running: true));
+        Publish(new("正在准备体感服务…", Running: true, PreviousDrive: drivingHistory.Previous));
         worker = Task.Run(() =>
         {
             try { return Run(wireless, setup ?? ChannelSetup.Default, token); }
@@ -61,7 +63,7 @@ internal sealed class Engine
             {
                 Diagnostics.Write("control worker could not run", error);
                 string message = Friendly(error);
-                Publish(new(message));
+                Publish(new(message, PreviousDrive: drivingHistory.Previous));
                 return new StopReport(false, false, false, message);
             }
         });
@@ -84,7 +86,7 @@ internal sealed class Engine
         catch (AbandonedMutexException) { held = true; }
         if (!held)
         {
-            Publish(new("请先退出已有的方向盘试跑版。"));
+            Publish(new("请先退出已有的方向盘试跑版。", PreviousDrive: drivingHistory.Previous));
             return new(true, true, true, "");
         }
 
@@ -127,10 +129,13 @@ internal sealed class Engine
             {
                 long now = Stopwatch.GetTimestamp();
                 bool wasLive = output is not null;
+                int priorCenter = session.CenterEpoch;
+                DriveEnd? ended = null;
                 if (wasLive && Frame.Seconds(now, lastControlTick) >= Steering.Timeout)
                 {
                     Neutral(output);
                     session.Lost("方向盘输出中断，已回中。");
+                    ended = DriveEnd.ControlStall;
                 }
                 lastControlTick = now;
                 motion.Heartbeat(now);
@@ -141,15 +146,17 @@ internal sealed class Engine
                 }
                 bool connected = mixer.Read(Stopwatch.GetTimestamp(), out var pad, out bool ambiguous);
                 if (Race.Armed && mixer.GripSlot < 0) Race.Disarm();
-                bool newSample = false;
-                if (!motion.Drain(frame =>
+                SteeringBatch samples = default;
+                bool drained = motion.Drain(frame =>
                 {
                     if (phone != null ? session.AcceptPhone(phone.Current) : absolute != null ? session.AcceptAbsolute(frame, absolute.Degrees) : session.Accept(frame, wasLive))
                     {
-                        newSample = true;
+                        samples.Add(frame.At);
                         inputRate.Add();
                     }
-                }))
+                });
+                bool newSample = samples.Count != 0;
+                if (!drained)
                 {
                     Diagnostics.Write(phone == null ? "motion overflow or buffer discontinuity" : "phone session changed, manual center required");
                     if (phone != null) session.PhoneInterrupted();
@@ -159,6 +166,14 @@ internal sealed class Engine
                 if (external != null && !connected && session.Stage is 1 or 2 or 4)
                     session.Lost("外设不可用，已停止输出。请检查设备后重新启动。");
                 bool fresh = session.UpdateInput(now, connected, ambiguous, pad, wasLive);
+                if (wasLive && ended is null)
+                {
+                    if (!drained) ended = phone == null ? DriveEnd.Steering : DriveEnd.Phone;
+                    else if (ambiguous) ended = DriveEnd.Ambiguous;
+                    else if (!connected) ended = external == null ? DriveEnd.Pad : DriveEnd.External;
+                    else if (!fresh || priorCenter != session.CenterEpoch)
+                        ended = phone == null ? DriveEnd.Steering : DriveEnd.Phone;
+                }
                 if (fresh != wasFresh)
                 {
                     double age = session.Latest.At == 0 ? -1 : Frame.Seconds(now, session.Latest.At) * 1000;
@@ -191,11 +206,14 @@ internal sealed class Engine
                     external?.Reset();
                     previouslySent = false;
                     activeId = nextId;
+                    ended ??= DriveEnd.Foreground;
                 }
                 // Tuning changes may be previewed immediately but must not step the
                 // virtual wheel while negotiating a turn or holding a control.
                 tuning = GameProfile.ForOutput(tuning, profile, session.Angle, pad, fresh);
                 bool live = profile is not null && (external == null || previouslySent || pad.Buttons == 0) && session.MaySend(fresh, pad);
+                bool wrote = false;
+                long observedAt = now;
                 if (external != null && !fresh) external.Reset();
                 if (!live)
                 {
@@ -222,19 +240,26 @@ internal sealed class Engine
                         pad.Brake != previousPad.Brake || pad.Throttle != previousPad.Throttle || pad.Buttons != previousPad.Buttons)
                     {
                         output.Send(turn, pad);
-                        if (newSample) outputMs = Frame.Seconds(Stopwatch.GetTimestamp(), session.Latest.At) * 1000;
+                        observedAt = Stopwatch.GetTimestamp();
+                        wrote = true;
+                        if (newSample) outputMs = Frame.Seconds(observedAt, session.Latest.At) * 1000;
                         outputRate.Add();
                         previousPad = pad;
                         previousTurn = turn;
                         previouslySent = true;
                     }
                 }
+                // The report observes the existing gate and completed writes, never controls them.
+                // Close the old segment even when another eligible game starts in this cycle.
+                if (priorCenter != session.CenterEpoch) ended ??= DriveEnd.Gate;
+                drivingHistory.Cycle(now, observedAt, profile?.Name, motion.Name, samples, live, wrote, ended);
                 double inputHz = inputRate.Measure(now);
                 double outputHz = outputRate.Measure(now);
                 Publish(new Telemetry(session.Message, session.Stage, true, live, fresh, session.Angle,
                     pad.Throttle, pad.Brake, session.IsFresh(now) ? inputHz : 0, live ? outputHz : 0, nextId, name, session.Latest.At,
                     session.Recenter, session.ResumePending, pad.Buttons, session.IsFresh(now), connected && !ambiguous, ambiguous,
-                    session.IsFresh(now) ? session.Preview : null, outputMs, session.CenterGate(fresh, pad), session.CenterEpoch, external?.Problem, rules.WantsGrip(profile), live ? previousTurn : 0));
+                    session.IsFresh(now) ? session.Preview : null, outputMs, session.CenterGate(fresh, pad), session.CenterEpoch,
+                    external?.Problem, rules.WantsGrip(profile), live ? previousTurn : 0, drivingHistory.Previous));
                 if (phone != null) phone.WaitForUpdate();
                 else token.WaitHandle.WaitOne(2);
             }
@@ -243,15 +268,17 @@ internal sealed class Engine
         catch (Exception error) { Diagnostics.Write("control stopped after error", error); result = Friendly(error); }
         finally
         {
+            long endedAt = Stopwatch.GetTimestamp();
             remote.Cancel("stopped");
             shutdown = Shutdown(
                 () => output?.Neutral() ?? true,
                 () => motion?.Dispose(),
                 () => output?.Dispose(), result);
             exclusion.ReleaseMutex();
+            drivingHistory.End(endedAt, result.Length == 0 ? DriveEnd.Stopped : DriveEnd.Error);
             Diagnostics.Write($"control stopped neutral={shutdown.Neutral} service={shutdown.Service} released={shutdown.Released}");
         }
-        Publish(new(shutdown.Detail.Length == 0 ? "体感服务已停止。" : shutdown.Detail));
+        Publish(new(shutdown.Detail.Length == 0 ? "体感服务已停止。" : shutdown.Detail, PreviousDrive: drivingHistory.Previous));
         return shutdown;
     }
 

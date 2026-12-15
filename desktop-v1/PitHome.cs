@@ -221,9 +221,11 @@ internal sealed partial class MainWindow
         var cover = new Canvas { Background = new SolidColorBrush(Color.FromArgb(180, 0, 0, 0)) };
         Add(canvas, cover, 0, 0, canvas.Width, canvas.Height);
         Grow(cover);
-        var panel = Panel(cover, 290, 125, 1020, 570);
+        int reportTop = phoneSteering ? 516 : 380;
+        int height = reportTop + 142;
+        var panel = Panel(cover, 290, 410 - height / 2d, 1020, height);
         AnchorY((FrameworkElement)panel.Parent, .5);
-        Add(panel, Text("链路诊断   /   最近 150 次采样", 23, strong: true), 26, 24, 555);
+        Add(panel, Text("实时链路   /   最近 150 次采样", 23, strong: true), 26, 24, 555);
         PitAction(panel, "返回底座", () => { detailsOpen = false; Rebuild(); }, 839, 18, 151);
         Add(panel, Text("转向角度", 15, colors.Accent), 28, 115, 108);
         Add(panel, Text("输入心跳", 15, colors.Good), 28, 201, 108);
@@ -238,12 +240,28 @@ internal sealed partial class MainWindow
         Add(panel, renderStat, 486, 268, 500, 32);
         Add(panel, outputStat, 486, 302, 500, 32);
         Add(panel, transportStat, 486, 336, 500, 32);
-        if (!phoneSteering) return;
-        phoneSamples = Text("", 16, colors.Ink);
-        phoneDelivery = Text("", 16, colors.Ink);
-        Add(panel, phoneSamples, 27, 392, 960, 33);
-        Add(panel, phoneDelivery, 27, 432, 960, 33);
-        Add(panel, Text("跳过为本次累计，不等于网络丢包；重复指一秒内画面沿用旧样本。往返不代表端到端延迟。", 15, colors.Muted), 27, 488, 961, 45);
+        if (phoneSteering)
+        {
+            phoneSamples = Text("", 16, colors.Ink);
+            phoneDelivery = Text("", 16, colors.Ink);
+            Add(panel, phoneSamples, 27, 386, 960, 28);
+            Add(panel, phoneDelivery, 27, 420, 960, 28);
+            Add(panel, Text("跳过为本次累计，不等于网络丢包；重复指一秒内画面沿用旧样本。往返不代表端到端延迟。", 15, colors.Muted), 27, 463, 961, 38);
+        }
+        Add(panel, new Border { Background = colors.Recess, CornerRadius = new CornerRadius(5) },
+            27, reportTop, 966, 114);
+        Add(panel, Text("上一段驾驶", 17, strong: true), 43, reportTop + 10, 153, 25);
+        driveStamp = Text("", 14, colors.Muted, align: TextAlignment.Right);
+        driveRates = Text("", 16, colors.Ink);
+        driveNote = Text("", 14, colors.Muted);
+        driveStamp.TextWrapping = TextWrapping.NoWrap;
+        driveNote.TextWrapping = TextWrapping.NoWrap;
+        Identify(driveRates, "previous-drive-rates");
+        Identify(driveNote, "previous-drive-reason");
+        Add(panel, driveStamp, 203, reportTop + 11, 771, 25);
+        Add(panel, driveRates, 43, reportTop + 42, 929, 25);
+        Add(panel, driveNote, 43, reportTop + 77, 929, 24);
+        ShowDrivingReport(Snapshot);
     }
 
     private void RefreshPit(Telemetry s, string status, Brush color)

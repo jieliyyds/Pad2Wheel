@@ -123,6 +123,15 @@ internal sealed partial class MainWindow
         VerifyPage("home", preview);
         Press("diagnostics");
         Shot("06-diagnostics");
+        Check(driveRates.Text.Contains("还没有") && outputRate.Text == "—", "no history or live output before driving");
+        var recorded = new DrivingReport("地平线 4", "手机陀螺仪", DateTimeOffset.Now, DriveEnd.Phone, 18, 1080, 900, 41);
+        VerifyPage("home", preview with { PreviousDrive = recorded });
+        Press("diagnostics");
+        Check(driveRates.Text.Contains($"{recorded.InputHz:F1} Hz") && driveRates.Text.Contains($"{recorded.WriteHz:F1} Hz"),
+            "last drive input and output rates are shown separately");
+        Check(driveNote.Text.Contains("手机转向数据中断") && driveNote.Text.Contains("非实时") && outputRate.Text == "—",
+            "history must not masquerade as live output");
+        Shot("06b-diagnostics-last-drive");
         VerifyPage("home", preview with { Preview = null, Fresh = false, MotionReady = false, ExternalIssue = "踏板中断" });
         Check(!homeCenter.IsEnabled && angle.Text == "—", "lost source not gated");
         Shot("07-paused");
