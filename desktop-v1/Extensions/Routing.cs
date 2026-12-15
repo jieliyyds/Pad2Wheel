@@ -71,6 +71,7 @@ internal sealed class ExtensionBus : IDisposable
 {
     private readonly Rack rack;
     private readonly LiveProvider[] readers;
+    private readonly Task[] retiring;
     private readonly Func<Port,LiveProvider> create;
     private readonly Port[] ports;
     private readonly Dictionary<string, ProviderSample> batch = [];
@@ -79,6 +80,7 @@ internal sealed class ExtensionBus : IDisposable
     private readonly XInputPad pad;
     private readonly HashSet<(string,string)> signed = [];
     private bool ready;
+    private CancellationToken lifetime;
     internal string Problem { get; private set; }
     internal AbsoluteSource Steering { get; }
     internal ExtensionBus(Rack rack, XInputPad pad, Func<Port,LiveProvider> factory = null)
@@ -88,37 +90,46 @@ internal sealed class ExtensionBus : IDisposable
         create = factory ?? (p => p.Create());
         ports = rack.Used.ToArray();
         readers = ports.Select(create).ToArray();
+        retiring = new Task[readers.Length];
         foreach (var port in rack.Used)
             foreach (var a in port.Identity.Axes.Where(a => a.Center != null)) signed.Add((port.Identity.Id,a.Key));
         if (rack.Routes.Any(r => r.Role == Role.Steering)) Steering = new();
     }
     internal void Open(CancellationToken token)
     {
+        lifetime = token;
         if (rack.Triggers) pad.Triggers.Open();
         foreach (var reader in readers) reader.Open(token);
     }
     internal void Reset() { latched.Clear(); released.Clear(); }
-    internal void Retry(CancellationToken token)
+    internal void Retry()
     {
         Reset();
         ready = false;
         for (int i = 0; i < readers.Length; i++)
         {
-            if (!readers[i].Failed) continue;
-            readers[i].Dispose();
-            readers[i] = create(ports[i]);
-            readers[i].Open(token);
+            if (readers[i].Failed && retiring[i] == null) retiring[i] = readers[i].CloseAsync();
         }
     }
     internal bool Apply(long now, ref Pad result, ref bool ambiguous)
     {
         batch.Clear();
-        foreach (var reader in readers)
+        for (int i = 0; i < readers.Length; i++)
         {
+            if (retiring[i] is { IsCompleted: true } closed)
+            {
+                // Never reopen a cannot-be-shared Windows COM handle until its
+                // previous owner has actually exited. Do not block control while it closes.
+                closed.GetAwaiter().GetResult();
+                readers[i] = create(ports[i]);
+                readers[i].Open(lifetime);
+                retiring[i] = null;
+            }
+            var reader = readers[i];
             var value = reader.Read(now);
             if (value == null)
             {
-                Problem = reader.DeviceId + " · " + reader.Status;
+                Problem = reader.DeviceId + " · " + (retiring[i] != null ? "等待旧连接释放" : reader.Status);
                 ready = false;
                 Reset();
                 result = default;
@@ -178,7 +189,8 @@ internal sealed class ExtensionBus : IDisposable
         }
         return ready = true;
     }
-    public void Dispose() { foreach (var reader in readers) reader.Dispose(); }
+    internal Task CloseAsync() => Task.WhenAll(readers.Select(reader => reader.CloseAsync()));
+    public void Dispose() => _ = CloseAsync();
 }
 
 // Absolute steering has no IMU and never enters gyro calibration. The declared

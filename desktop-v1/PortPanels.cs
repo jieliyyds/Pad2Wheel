@@ -10,6 +10,7 @@ namespace G7Pro;
 
 internal sealed partial class MainWindow
 {
+    private Task portPreviewClosed = Task.CompletedTask;
     private static string Short(string value, int n = 18) => value.Length <= n ? value : value[..(n - 5)] + "…" + value[^4..];
     private static string PortName(Port p) => p.Type switch
     {
@@ -85,6 +86,7 @@ internal sealed partial class MainWindow
 
     private void ProbePorts()
     {
+        if (engine.ReleasingExternal) { Banner("外设连接仍在关闭。请稍候，再读取外设。"); return; }
         if (!engine.Busy && draft?.Dirty==true) { Banner("请先保存或放弃设备草稿，再连接并确认外设。"); return; }
         if (engine.Busy && engine.State.ExternalIssue is string issue)
         {
@@ -112,17 +114,29 @@ internal sealed partial class MainWindow
         Add(body,new ScrollViewer { Content=monitor, VerticalScrollBarVisibility=ScrollBarVisibility.Auto },24,195,690,126);
         LiveProvider active = null;
         Dictionary<string,(double Min,double Max)> range = new();
-        bool collect = false;
+        bool collect = false, closed = false;
         var timer = new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(40) };
-        Add(body, Action("连接并读取", () =>
+        Button connect = null;
+        connect = Action("连接并读取", async () =>
         {
-            active?.Dispose();
-            active = ports[select.SelectedIndex].Create();
-            select.IsEnabled = false;
-            collect = false;
-            active.Open(default);
-            timer.Start();
-        },true),506,75,216,42);
+            connect.IsEnabled = false;
+            timer.Stop();
+            status.Text = "正在准备连接…";
+            try
+            {
+                await (active?.CloseAsync() ?? portPreviewClosed).WaitAsync(TimeSpan.FromSeconds(3));
+                if (closed) return;
+                active = ports[select.SelectedIndex].Create();
+                select.IsEnabled = false;
+                collect = false;
+                active.Open(default);
+                timer.Start();
+            }
+            catch (TimeoutException) { status.Text = "旧外设连接还没有释放。请稍后重试。"; }
+            catch (Exception error) { status.Text = Engine.Friendly(error); }
+            finally { if (!closed) connect.IsEnabled = true; }
+        },true);
+        Add(body,connect,506,75,216,42);
         timer.Tick += (_,_) =>
         {
             var sample = active.Read(Stopwatch.GetTimestamp());
@@ -168,7 +182,12 @@ internal sealed partial class MainWindow
             SaveMap(next);
             window.Close();
         },true),529,421,191,45);
-        window.Closed += (_,_) => { timer.Stop(); active?.Dispose(); };
+        window.Closed += (_,_) =>
+        {
+            closed = true;
+            timer.Stop();
+            if (active != null) portPreviewClosed = active.CloseAsync();
+        };
         window.ShowDialog();
     }
 

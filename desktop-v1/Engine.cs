@@ -31,11 +31,13 @@ internal sealed class Engine
     private readonly ConcurrentQueue<string> requests = new();
     private CancellationTokenSource cancellation;
     private Task<StopReport> worker;
+    private Task externalClosed = Task.CompletedTask;
     private Telemetry state = new("体感服务未启动。");
     private readonly DrivingHistory drivingHistory = new(Stopwatch.Frequency);
     private Routing routing = new([], true, "");
     internal Telemetry State => Volatile.Read(ref state);
     internal bool Busy => worker is { IsCompleted: false };
+    internal bool ReleasingExternal => !Volatile.Read(ref externalClosed).IsCompleted;
 
     internal void SetRouting(Routing rules) => Volatile.Write(ref routing, rules);
     internal void Request(string command) { if (Busy) requests.Enqueue(command); }
@@ -50,6 +52,11 @@ internal sealed class Engine
     internal void Start(bool wireless, ChannelSetup setup = null)
     {
         if (Busy) return;
+        if (ReleasingExternal)
+        {
+            Publish(new("外设仍在关闭。请稍等，确认设备释放后再启动。", PreviousDrive: drivingHistory.Previous));
+            return;
+        }
         remote.Cancel();
         while (requests.TryDequeue(out _)) { }
         cancellation?.Dispose();
@@ -92,6 +99,7 @@ internal sealed class Engine
 
         VJoy output = null;
         IMotionSource motion = null;
+        ExtensionBus external = null;
         string result = "";
         StopReport shutdown = null;
         try
@@ -101,7 +109,7 @@ internal sealed class Engine
             using (var probe = DesktopVJoy.Instance.Open(false)) { }
             var (source, mixer) = Channels.Create(setup, wireless);
             Diagnostics.Write($"vJoy checked, binding inputs: steering={source.Name} pedals={mixer.Pedals.Name} buttons={mixer.Buttons.Name}");
-            using var external = mixer.Bus;
+            external = mixer.Bus;
             external?.Open(token);
             mixer.Pedals.Open();
             mixer.Buttons.Open();
@@ -170,7 +178,7 @@ internal sealed class Engine
                 {
                     if (!drained) ended = phone == null ? DriveEnd.Steering : DriveEnd.Phone;
                     else if (ambiguous) ended = DriveEnd.Ambiguous;
-                    else if (!connected) ended = external == null ? DriveEnd.Pad : DriveEnd.External;
+                    else if (!connected) ended = mixer.ExternalFailed ? DriveEnd.External : DriveEnd.Pad;
                     else if (!fresh || priorCenter != session.CenterEpoch)
                         ended = phone == null ? DriveEnd.Steering : DriveEnd.Phone;
                 }
@@ -186,7 +194,7 @@ internal sealed class Engine
                     if (request == "retry-external" && external != null && !connected)
                     {
                         session.Lost("正在重连外设。成功后请手动回中。");
-                        external.Retry(token);
+                        external.Retry();
                     }
                     else if (request == "calibrate") session.StartCalibration(now, fresh);
                     else if (request == "cancel") session.CancelCalibration();
@@ -274,6 +282,22 @@ internal sealed class Engine
                 () => output?.Neutral() ?? true,
                 () => motion?.Dispose(),
                 () => output?.Dispose(), result);
+            // Confirm external I/O has released only AFTER the safety shutdown above.
+            // Keep track of a timed-out close so a new run cannot race the same port.
+            if (external != null)
+            {
+                try
+                {
+                    Task closing = external.CloseAsync();
+                    Volatile.Write(ref externalClosed, closing);
+                    closing.WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+                }
+                catch (Exception error)
+                {
+                    Diagnostics.Write("external handle close not confirmed", error);
+                    shutdown = shutdown with { Detail = Join(shutdown.Detail, "外设连接尚未确认关闭。请检查设备。") };
+                }
+            }
             exclusion.ReleaseMutex();
             drivingHistory.End(endedAt, result.Length == 0 ? DriveEnd.Stopped : DriveEnd.Error);
             Diagnostics.Write($"control stopped neutral={shutdown.Neutral} service={shutdown.Service} released={shutdown.Released}");

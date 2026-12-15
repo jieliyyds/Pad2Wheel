@@ -73,11 +73,13 @@ internal static partial class Verification
             Require(motion == mobile && noPad.GripSlot == -1 && SpinWait.SpinUntil(() =>
                 noPad.Read(Stopwatch.GetTimestamp(), out var sample, out _) && sample.Buttons == 0,1000), "phone+pedals without XInput");
             Require(SpinWait.SpinUntil(() => !noPad.Read(Stopwatch.GetTimestamp(), out var sample, out _) &&
-                sample.Buttons == 0 && sample.Brake == 0 && sample.Throttle == 0,1000), "stale independent pedals fail closed");
+                sample.Buttons == 0 && sample.Brake == 0 && sample.Throttle == 0 && noPad.ExternalFailed,1000),
+                "stale independent pedals fail closed and report the external source");
         }
         Console.WriteLine("PASS: no-controller phone + pedals, optional keys, output ownership, action progress and stale stop");
         Pad xinput = new() { Buttons=7 };
-        var fake = new XInputPad(()=>{},(out Pad result,out bool multiple)=>{ result=xinput; multiple=false; return true; });
+        bool padOnline = true;
+        var fake = new XInputPad(()=>{},(out Pad result,out bool multiple)=>{ result=xinput; multiple=false; return padOnline; });
         var (_,mixer) = Channels.Create(setup.Bind(null),true,fake, candidate=>new TestProvider(candidate));
         using var bus = mixer.Bus;
         mixer.Buttons.Open();
@@ -93,6 +95,9 @@ internal static partial class Verification
         Require(Read() && pad.Buttons==3 && pad.Throttle==0, "RT shift only");
         bus.Reset();
         Require(Read() && pad.Buttons==1, "no latched shift after reset");
+        padOnline = false;
+        Require(!Read() && !mixer.ExternalFailed && pad.Buttons == 0 && pad.Throttle == 0 && pad.Brake == 0,
+            "XInput loss cannot be misreported as an external device loss");
         Console.WriteLine("PASS: external pedals + independent buttons + LT/RT overrides, hysteresis and reset");
         Console.WriteLine("PASS: HID descriptor fixture, signed data, sparse keys, calibration, invalid inputs and absolute steering");
     }
@@ -185,7 +190,7 @@ internal static partial class Verification
                 Require(pad.Buttons == 0 && pad.Throttle == 0 && pad.Brake == 0 && !phone.MaySend(true,pad) &&
                     phone.Preview is double angle && Math.Abs(angle-30) < .1, "neutral without changing phone reference");
                 Restart("p","pedals");
-                bus.Retry(default);
+                bus.Retry();
                 await Until(Read, () => bus.Problem);
                 phone.AcceptPhone(Imu(7,30));
                 Require(!phone.MaySend(true,pad) && Math.Abs(phone.Preview.Value - 30) < .1, "same device retry preserves preview, no re-arm");

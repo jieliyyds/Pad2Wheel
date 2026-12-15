@@ -569,6 +569,7 @@ internal sealed partial class MainWindow : Window
     {
         if (isolationBusy) { Banner("正在切换防抢输入，请稍候。"); return; }
         if (changingHost || clearing) return;
+        if (!portPreviewClosed.IsCompleted) { Banner("外设预览仍在关闭。请稍等，再启动底座。"); return; }
         if (!Map.CanStart) { Navigate("devices"); Banner("请先指定转向来源。"); return; }
         if (phoneSteering)
         {

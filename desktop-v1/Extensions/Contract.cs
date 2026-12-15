@@ -63,25 +63,32 @@ internal sealed record Port(string Type, string Address, Descriptor Identity = n
 internal abstract class LiveProvider(Port port) : InputProvider
 {
     protected Port Connection => port;
+    private readonly object lifecycle = new();
     private readonly CancellationTokenSource stop = new();
+    private Task worker = Task.CompletedTask;
+    private Task closing;
     private ProviderSample latest;
     private volatile Descriptor descriptor;
     private volatile string failure;
-    private int opened;
+    private bool opened;
     internal override string DeviceId => descriptor?.Id ?? port.Identity?.Id ?? port.Address;
     internal bool Failed => failure != null;
     internal string Status => failure ?? (descriptor == null ? "正在读取能力" : latest == null ? "等待完整数据" : "在线");
     internal Descriptor Identity => descriptor;
     internal override void Open(CancellationToken token)
     {
-        if (Interlocked.Exchange(ref opened, 1) != 0) throw new InvalidOperationException();
-        _ = Task.Run(async () =>
+        lock (lifecycle)
         {
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, token);
-            try { linked.Token.ThrowIfCancellationRequested(); await Pump(linked.Token); }
-            catch (Exception error) { failure = error is InvalidDataException ? error.Message : "连接中断或设备不可用"; }
-            finally { failure ??= "连接已关闭"; Volatile.Write(ref latest, null); }
-        });
+            if (opened || closing != null) throw new InvalidOperationException();
+            opened = true;
+            worker = Task.Run(async () =>
+            {
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, token);
+                try { linked.Token.ThrowIfCancellationRequested(); await Pump(linked.Token); }
+                catch (Exception error) { failure ??= error is InvalidDataException ? error.Message : "连接中断或设备不可用"; }
+                finally { failure ??= "连接已关闭"; Volatile.Write(ref latest, null); }
+            });
+        }
     }
     protected abstract Task Pump(CancellationToken ct);
     protected void Announce(Descriptor value)
@@ -104,13 +111,30 @@ internal abstract class LiveProvider(Port port) : InputProvider
     {
         var value = Volatile.Read(ref latest);
         if (value != null && now - value.Clock.ReceivedAt >= Stopwatch.Frequency / 5)
-        {
-            failure = "超过 200 ms 未更新，请重连";
-            stop.CancelAsync();
-        }
-        return failure == null && !stop.IsCancellationRequested ? value : null;
+            _ = CloseAsync("超过 200 ms 未更新，请重连");
+        return failure == null ? value : null;
     }
-    public override void Dispose() { failure = "已关闭"; stop.CancelAsync(); }
+    internal Task CloseAsync(string reason = "已关闭")
+    {
+        lock (lifecycle)
+        {
+            if (closing != null) return closing;
+            failure ??= reason;
+            Volatile.Write(ref latest, null);
+            return closing = Retire(stop.CancelAsync(), worker);
+        }
+    }
+    private async Task Retire(Task cancellation, Task completion)
+    {
+        try
+        {
+            try { await cancellation.ConfigureAwait(false); }
+            catch (Exception error) { Diagnostics.Write("external reader cancel callback failed", error); }
+            await completion.ConfigureAwait(false);
+        }
+        finally { stop.Dispose(); }
+    }
+    public override void Dispose() => _ = CloseAsync();
 }
 
 internal sealed class SerialProtocolProvider(Port port, Stream fixture = null) : LiveProvider(port)

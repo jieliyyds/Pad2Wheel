@@ -65,6 +65,7 @@ internal sealed class InputMixer(IPedalSource pedals, IButtonSource buttons, Ext
     internal int GripSlot => routed?.BoundSlot ?? -1;
     internal IPedalSource Pedals { get; } = pedals;
     internal IButtonSource Buttons { get; } = buttons;
+    internal bool ExternalFailed { get; private set; }
 
     internal bool Read(long now, out Pad pad, out bool ambiguous)
     {
@@ -75,8 +76,13 @@ internal sealed class InputMixer(IPedalSource pedals, IButtonSource buttons, Ext
         pad = connected
             ? new Pad { Throttle = pedal.Throttle, Brake = pedal.Brake, Buttons = button.Buttons }
             : new Pad();
+        ExternalFailed = false;
         if (!connected || ambiguous) bus?.Reset();
-        else if (bus != null) return bus.Apply(now, ref pad, ref ambiguous);
+        else if (bus != null)
+        {
+            connected = bus.Apply(now, ref pad, ref ambiguous);
+            ExternalFailed = !connected;
+        }
         return connected;
     }
 }
