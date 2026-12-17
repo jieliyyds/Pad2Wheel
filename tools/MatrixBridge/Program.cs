@@ -36,9 +36,14 @@ try
         throw new ArgumentException("请使用 --help 查看启动格式。");
     int selected = choice.ElementAtOrDefault(2)?.ToUpperInvariant() switch
         { "X" => 0, "Y" => 1, "Z" or null => 2, _ => throw new ArgumentException("轴必须是 X、Y 或 Z。") };
+    // There is no absolute position sensor in the compatible packet. Without
+    // an actual user confirming the physical position, never auto-accept zero.
+    if (Console.IsInputRedirected) throw new ArgumentException("归零需要现场确认，请从交互式终端启动。");
+    Console.WriteLine("把方向盘摆正、让开发板完全停稳，再按 Enter 确认。等到提示零点已设定前不要转动；输入其它内容退出。");
+    if (Console.ReadLine() != "" || stop.IsCancellationRequested) return 0;
     var frames = Channel.CreateBounded<Received>(new BoundedChannelOptions(48) { FullMode = BoundedChannelFullMode.DropOldest });
     var turns = Channel.CreateBounded<Turn>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest });
-    Console.WriteLine("把方向盘摆正并停稳，开始接收。Pad2Wheel 连接本机桥接名 matrix-gyro。");
+    Console.WriteLine("等待连续有效样本，暂未输出转向。Pad2Wheel 本机桥接名：matrix-gyro。");
     Task link = choice[0] switch
     {
         "--usb" when WindowsLinks.UsbPorts().Contains(choice[1], StringComparer.OrdinalIgnoreCase) =>
@@ -55,7 +60,8 @@ try
         while (!stop.IsCancellationRequested)
         {
             long now = Environment.TickCount64;
-            if (!noted && now - start >= 12000) throw new IOException("未能取得数据或未停稳。请摆正固定，再启动一次。");
+            if (!noted && now - start >= 12000)
+                throw new IOException("未通过零点校准。请让开发板完全停稳，检查转向轴，再重新启动。");
             int wait = motion.LastAt is long last ? Motion.Timeout - (int)(now - last) : 12000 - (int)(now - start);
             if (wait <= 0) throw new IOException("开发板数据中断；连接已关闭。");
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);

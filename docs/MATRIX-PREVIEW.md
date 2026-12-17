@@ -4,8 +4,8 @@
 
 ## 第一次接入：开发板转向，手柄管油门、刹车和按键
 
-1. 安全退出旧版，备份 %LOCALAPPDATA%\OpenBot\G7ProWheel\V1。完整解压候选到新目录。连接一只 XInput 手柄，保留可用的 vJoy 设备 1（X/Y/Z 和至少 14 键）。两个程序都用同一 Windows 帐号的普通权限运行。
-2. 固定已刷 Matrix.3 兼容固件的微雪 ESP32-S3-Matrix。摆正停稳，双击 **Start-Matrix.cmd**，选 USB 串口或蓝牙，再选自己的 COM 端口／蓝牙地址。轴通常先试 Z。等窗口显示「已识别开发板」；保持它打开。
+1. 安全退出旧版，备份 %LOCALAPPDATA%\OpenBot\G7ProWheel\V1。把源码检出到新目录并按下文编译，或完整解压已有的候选包。连接一只 XInput 手柄，保留可用的 vJoy 设备 1（X/Y/Z 和至少 14 键）。两个程序都用同一 Windows 帐号的普通权限运行。
+2. 固定已刷 Matrix.3 兼容固件的微雪 ESP32-S3-Matrix。打开接入器（候选包用 **Start-Matrix.cmd**），选 USB 串口或蓝牙，再选自己的 COM 端口／蓝牙地址。轴通常先试 Z。把方向盘摆正，让板子完全停稳，按 **Enter** 确认。直到窗口显示「零点已设定」再转动；保持接入器打开。
 3. 打开 **G7Pro.exe**。在「设备与通道 → 添加设备 → 登记外设」选「本机桥接 · P2W」，填 **matrix-gyro**，登记并保存分配；若原配置的手机配对还开着，请先关闭。回底座「外设连接与校准 → 连接并读取」，慢转确认 wheel 值变化，再「确认身份并保存」。
 4. 回设备与通道，把 matrix-gyro / wheel 分配给「转向」，油门／刹车和按键继续选 XInput 手柄。转向总行程先填 **360°**，反向可在这里勾选。保存分配。回底座启动，松开手柄输入，摆正后点「一键回中」。以后用同一路只需打开接入器和底座，不用反复登记。
 5. 先在熟悉的白名单游戏中静止验收 X 转向、Y 油门、Z 刹车和按键，再开车。游戏设置和软件都先用 360°。开发板这版只覆盖实体 ±90°，**不是实体 900°**。纯陀螺仪会漂移，不等于绝对角编码器。
@@ -18,4 +18,18 @@
 
 硬件协议（USB MGY1、BLE GATT UUID、14 字节帧）来自 [SunnyDay00 的 Pad2Wheel PR #2](https://github.com/jieliyyds/Pad2Wheel/pull/2) 和 Matrix.3。此候选把这些协议接到 Pad2Wheel 已有的 P2W v1 本机桥接，不引入 fork 的固件、安装工具、首页重排、程序改名、配置迁移或普通手柄扫描。桥接不访问 vJoy，只提供转向；实际输出仍由 Pad2Wheel 的既有保护控制。
 
-开发者在仓库根目录运行 powershell -NoProfile -File .\desktop-v1\Publish-Windows.ps1 -WithMatrix 打包，普通用户用完整 zip 不用装 SDK。测试：dotnet run --project tests/Phone -- --matrix-bridge 用内存传输验证实际解析和路由；支持本机管道的电脑可另跑 --matrix-pipe。它们不是 Windows 实板或游戏测试。
+### Windows x64 从源码编译（.NET 10 SDK）
+
+在仓库根目录运行：
+
+```powershell
+powershell -NoProfile -File .\desktop-v1\Service\Build.ps1
+dotnet build .\desktop-v1\G7Pro.csproj -c Release
+dotnet build .\tools\MatrixBridge\MatrixBridge.csproj -c Release
+```
+
+三个命令都成功后，从 `desktop-v1/bin/Release/net10.0-windows/G7Pro.exe` 和 `tools/MatrixBridge/bin/Release/net10.0-windows10.0.19041.0/Pad2Wheel.Matrix.exe` 启动，也可运行 `powershell -NoProfile -File .\desktop-v1\Publish-Windows.ps1 -WithMatrix` 自行打包。
+
+测试：`dotnet run --project tests/Phone -- --matrix-bridge` 用内存传输验证实际解析和路由；支持本机管道的电脑可另跑 `--matrix-pipe`。它们不是 Windows 实板或游戏测试。
+
+**为什么要按 Enter 确认停稳？** Matrix.3 只上报陀螺仪角速度，没有独立的角度参考，无法只凭恒定读数区分零偏和恒速旋转。校准要求至少 400 毫秒连续有效帧，保留选中轴原有的速度上限，同时观察三轴波动；未选轴有稳定偏移不再卡住。不在驾驶中重新估计零点。

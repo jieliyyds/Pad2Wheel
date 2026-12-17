@@ -28,30 +28,81 @@ internal static partial class Verification
         Require(parsed == Packet.Read(wire.AsSpan(4,14)) && parsed.Z == -517 && Packet.Read(wire) == null, "same USB/BLE payload");
         Require(SerialFrames.Crc("123456789"u8) == 0x29b1, "CRC known vector");
 
+        Turn? Step(Motion motion, uint seq, short z, long at, uint? deviceMs = null, short x = 557, short y = -216) =>
+            motion.Offer(new(new Packet(seq, deviceMs ?? seq * 20, x, y, z), at), at);
+
+        // 8.7°/s constant X (not a steering input), small selected-axis offset.
         var actual = new Motion(2, false);
         var inverse = new Motion(2, true);
+        var control = new Motion(2, false);
         long time = 1000;
-        Turn? Step(Motion axis, uint seq, short z, long at, uint? deviceMs = null) =>
-            axis.Offer(new(new Packet(seq, deviceMs ?? seq * 20, 0, 0, z), at), at);
-        for (uint i = 1; i <= 12; i++)
+        for (uint i = 1; i <= 21; i++)
         {
             time += 20;
-            var x = Step(actual, i, 32, time);
-            var y = Step(inverse, i, 32, time);
-            Require(i == 12 ? x?.Degrees == 0 && y?.Degrees == 0 : x == null && y == null, "stationary zero before any output");
+            var ordinary = Step(control, i, 32, time, x: 0, y: 0);
+            var normal = Step(actual, i, 32, time, x: (short)(557 + i % 3));
+            var reversed = Step(inverse, i, 32, time);
+            Require(i == 21 ? normal?.Degrees == 0 && reversed?.Degrees == 0 : normal == null && reversed == null,
+                "unassigned constant X bias must not prevent startup");
+            Require(i == 21 ? ordinary?.Degrees == 0 : ordinary == null,
+                "startup waits for a full stationary sample window");
         }
-        double pos = Step(actual, 13, 3232, time += 20).Value.Degrees;
-        Require(pos > 0 && Step(inverse, 13, 3232, time).Value.Degrees == -pos, "axis direction");
-        for (uint i = 14; i < 90; i++)
+        var moving = new Motion(2, false);
+        var varying = new Motion(2, false);
+        var wobbly = new Motion(2, false);
+        var backlog = new Motion(2, false);
+        var skipped = new Motion(2, false);
+        var staleStartup = new Motion(2, false);
+        for (uint i = 1; i <= 50; i++)
+        {
+            long at = i * 20;
+            Require(Step(moving, i, 557, at) == null, "constant selected-axis rotation above 5°/s cannot arm");
+            Require(Step(varying, i, (short)((i % 2 == 0 ? 3 : -3) * 64), at) == null,
+                "changing selected-axis rotation below 5°/s cannot arm");
+            Require(Step(wobbly, i, 32, at, x: (short)(i % 2 == 0 ? 490 : 625)) == null,
+                "changing unused-axis rates are distinct from a constant offset");
+            Require(Step(backlog, i, 32, 1500) == null, "a buffered burst cannot substitute for elapsed host time");
+            Require(Step(skipped, i * 2, 32, at) == null, "sequence gaps cannot complete calibration");
+            Require(staleStartup.Offer(new(new Packet(i, i * 20, 557, 0, 32), at), at + 200) == null,
+                "stale startup frames cannot arm");
+        }
+        Require(staleStartup.LastAt == null, "stale startup frames never refresh the link");
+        var noLink = new Motion(2, false);
+        Require(Step(noLink, 1, 32, 10) == null && Step(noLink, 1, 32, 60) == null && noLink.LastAt == 10,
+            "duplicate startup frame cannot arm or prevent a timeout");
+        try { Step(noLink, 2, 32, 210); throw new Exception("startup link timeout accepted"); }
+        catch (InvalidDataException) { }
+        var invalidStartup = new Motion(2, false);
+        try { Step(invalidStartup, 1, short.MaxValue, 20); throw new Exception("saturated startup frame accepted"); }
+        catch (InvalidDataException) { }
+        Require(invalidStartup.LastAt == null, "saturated startup frame never refreshes the link");
+        var interrupted = new Motion(2, false);
+        for (uint i = 1; i <= 42; i++)
+        {
+            var turn = Step(interrupted, i, i == 21 ? (short)557 : (short)32, i * 20);
+            Require(i == 42 ? turn?.Degrees == 0 : turn == null,
+                "movement right before zeroing restarts the full window");
+        }
+
+        double pos = Step(actual, 22, 3232, time += 20).Value.Degrees;
+        Require(pos > 0 && Step(inverse, 22, 3232, time).Value.Degrees == -pos, "axis direction");
+        for (uint i = 23; i < 99; i++)
             pos = Step(actual, i, 3232, time += 20).Value.Degrees;
-        Require(pos > 60 && Step(actual, 90, 32, time += 20).Value.Degrees >= pos, "no clamping before the declared range");
-        double held = Step(actual, 91, 32, time += 20).Value.Degrees;
-        Require(Step(actual, 92, 32, time += 20).Value.Degrees == held, "holding position cannot silently recenter");
-        Require(Step(actual, 92, 32, time + 50) == null && actual.LastAt == time, "duplicates never refresh liveness");
-        try { Step(actual, 93, 0, time + 200); throw new Exception("timeout accepted"); }
+        Require(pos > 60 && Step(actual, 99, 32, time += 20).Value.Degrees >= pos, "no clamping before the declared range");
+        double held = Step(actual, 100, 32, time += 20).Value.Degrees;
+        Require(Step(actual, 101, 32, time += 20).Value.Degrees == held, "holding position cannot silently recenter");
+        Require(Step(actual, 101, 32, time + 50) == null && actual.LastAt == time, "duplicates never refresh liveness");
+        try { Step(actual, 102, 0, time + 200); throw new Exception("timeout accepted"); }
         catch (InvalidDataException) { }
-        try { Step(inverse, 12, 0, time); throw new Exception("backward sequence accepted"); }
+        try { Step(inverse, 21, 0, time); throw new Exception("backward sequence accepted"); }
         catch (InvalidDataException) { }
+
+        // Produce a real calibrated 45° angle for the wire/mixer check.
+        var routed = new Motion(2, false);
+        for (uint i = 1; i <= 66; i++)
+            Step(routed, i, i <= 21 ? (short)32 : (short)3232, i * 20);
+        var routedTurn = Step(routed, 67, 32, 67 * 20).Value;
+        Require(routedTurn.Degrees == 45, "chosen-axis integration does not use the unassigned bias");
 
         // Use the actual P2W encoder, external provider and XInput mixer. Native IPC
         // is optional for sandboxes that cannot open Unix-domain sockets.
@@ -80,14 +131,14 @@ internal static partial class Verification
             bus.Open(default);
             mix.Pedals.Open(); mix.Buttons.Open();
             long seq = 0;
-            q.Writer.TryWrite(new(++seq, 45, Environment.TickCount64 - 500));
+            q.Writer.TryWrite(new(++seq, routedTurn.Degrees, Environment.TickCount64 - 500));
             await Task.Delay(200);
             Require(!mix.Read(Stopwatch.GetTimestamp(), out var stale, out _) && stale.Buttons == 0 &&
                 stale.Throttle == 0 && stale.Brake == 0, "old local snapshots must not arm vJoy");
             Pad pad = default;
             for (int i = 0; i < 150; i++)
             {
-                q.Writer.TryWrite(new(++seq, 45, Environment.TickCount64));
+                q.Writer.TryWrite(new(++seq, routedTurn.Degrees, Environment.TickCount64));
                 if (mix.Read(Stopwatch.GetTimestamp(), out pad, out _)) break;
                 await Task.Delay(20);
             }
@@ -106,6 +157,6 @@ internal static partial class Verification
             catch (OperationCanceledException) { }
             await bus.CloseAsync();
         }
-        Console.WriteLine("PASS: Matrix-sized USB/BLE frame fixtures, corruption/replay/timeout, zero on explicit new session, P2W v1 + Matrix steering + controller pedals/buttons, fail-closed.");
+        Console.WriteLine("PASS: Matrix-sized USB/BLE frame fixtures, off-axis bias vs motion, corruption/replay/timeout, startup zero, P2W v1 + Matrix steering + controller pedals/buttons, fail-closed.");
     }
 }

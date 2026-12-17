@@ -49,15 +49,24 @@ internal readonly record struct Turn(long Seq, double Degrees, long At);
 internal sealed class Motion(int axis, bool reverse)
 {
     internal const int Timeout = 200;
+    private const int ZeroWindowMs = 400;
+    private const int ZeroSamples = 12;
+    private const int MaxSteeringBias = 5 * 64; // preserve the selected-axis ceiling
+    private const int MaxWindowSpread = 96; // 1.5°/s peak-to-peak per axis
     private Packet? prior;
     private double angle, previousRate, load;
+    private double? bias;
     private int settled;
+    private uint firstZeroMs;
+    private long firstZeroAt;
+    private (short X, short Y, short Z) low, high;
     private long outputSeq;
     internal long? LastAt { get; private set; }
     internal Turn? Offer(Received data, long now)
     {
         if (data.At > now || now - data.At >= Timeout || LastAt is long at && data.At < at) return null;
         uint dt = 0;
+        bool contiguous = true;
         if (prior is Packet last)
         {
             uint ds = unchecked(data.Packet.Seq - last.Seq);
@@ -65,24 +74,41 @@ internal sealed class Motion(int axis, bool reverse)
             if (ds == 0) return null; // duplicates do not refresh liveness
             if (ds > 10 || dt is < 10 or >= Timeout || data.At - LastAt.Value >= Timeout)
                 throw new InvalidDataException("运动数据中断或顺序异常，请重新连接并回中。");
+            contiguous = ds == 1 && dt <= 80;
         }
         double x = data.Packet.X / 64d, y = data.Packet.Y / 64d, z = data.Packet.Z / 64d;
         if (Math.Max(Math.Abs(x), Math.Max(Math.Abs(y), Math.Abs(z))) >= 511)
             throw new InvalidDataException("运动数据超出量程，请停稳后重新连接并回中。");
         prior = data.Packet;
         LastAt = data.At;
-        double raw = axis == 0 ? x : axis == 1 ? y : z;
-        // Learn bias only at startup. Holding a turn never changes zero.
-        if (settled < 12)
+        int raw = axis == 0 ? data.Packet.X : axis == 1 ? data.Packet.Y : data.Packet.Z;
+        // Matrix.3 only reports rates. The user must hold the wheel physically
+        // still; a smooth constant rotation can be indistinguishable from bias.
+        // This check rejects detectable motion, not constant off-axis offsets.
+        // Learn the chosen axis once at startup; never adapt zero while driving.
+        if (bias is not double zero)
         {
-            if (Math.Max(Math.Abs(x), Math.Max(Math.Abs(y), Math.Abs(z))) > 5) { settled = 0; load = 0; return null; }
+            if (Math.Abs(raw) > MaxSteeringBias) { settled = 0; return null; }
+            var p = data.Packet;
+            var nextLow = (X: Math.Min(low.X, p.X), Y: Math.Min(low.Y, p.Y), Z: Math.Min(low.Z, p.Z));
+            var nextHigh = (X: Math.Max(high.X, p.X), Y: Math.Max(high.Y, p.Y), Z: Math.Max(high.Z, p.Z));
+            if (settled == 0 || !contiguous || nextHigh.X - nextLow.X > MaxWindowSpread ||
+                nextHigh.Y - nextLow.Y > MaxWindowSpread || nextHigh.Z - nextLow.Z > MaxWindowSpread)
+            {
+                settled = 0;
+                load = 0;
+                firstZeroMs = p.Ms;
+                firstZeroAt = data.At;
+                low = high = (p.X, p.Y, p.Z);
+            }
+            else { low = nextLow; high = nextHigh; }
             load += raw;
-            if (++settled < 12) return null;
-            load /= settled;
-            previousRate = 0;
+            if (++settled < ZeroSamples || unchecked(p.Ms - firstZeroMs) < ZeroWindowMs ||
+                data.At - firstZeroAt < ZeroWindowMs) return null;
+            bias = load / settled / 64d;
             return new(++outputSeq, 0, data.At);
         }
-        double rate = raw - load;
+        double rate = raw / 64d - zero;
         if (Math.Abs(rate) < .35) rate = 0;
         angle = Math.Clamp(angle + (previousRate + rate) * dt / 2000d, -90, 90);
         previousRate = rate;
