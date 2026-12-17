@@ -49,6 +49,7 @@ namespace G7Pro
             if (args is ["--browser-fixture"]) { await BrowserFixture(); return; }
             if (args is ["--shipping", var dll, var example]) { await ShippingProbe(Path.GetFullPath(dll),Path.GetFullPath(example)); return; }
             if (args is ["--bridges", var folder]) { TestPorts(); await TestBridges(Path.GetFullPath(folder)); return; }
+            if (args is ["--matrix-bridge" or "--matrix-pipe"]) { await TestMatrixBridge(args[0] == "--matrix-pipe"); return; }
             if (args is ["--lifecycle"]) { await TestLifecycle(); return; }
             TestPorts();
             List<string> proof = [];

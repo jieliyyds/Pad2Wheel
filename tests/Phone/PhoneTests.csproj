@@ -7,6 +7,7 @@
     <NoWarn>$(NoWarn);CA1416</NoWarn>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../tools/MatrixBridge/Core.cs" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <None Update="effect-sequence.json" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="../../desktop-v1/Phone/GripTarget.cs;../../desktop-v1/Phone/RemoteCenter.cs;../../desktop-v1/Phone/RaceFeed.cs;../../desktop-v1/Phone/PhoneInput.cs;../../desktop-v1/Phone/PhoneHost.cs;../../desktop-v1/Phone/VerificationPhone.cs" />

@@ -41,7 +41,7 @@ internal sealed record Descriptor(int Version, string Id, Axis[] Axes, string[] 
         return new(new(now, report.Seq, report.Ms), SourceHealth.Ready, axes, buttons);
     }
 }
-internal sealed record Report(long Seq, double[] Axes, int[] Buttons, double? Ms = null);
+internal sealed record Report(long Seq, double[] Axes, int[] Buttons, double? Ms = null, long? HostMs = null);
 internal sealed record Port(string Type, string Address, Descriptor Identity = null)
 {
     internal bool Valid => (Identity == null || Identity.Valid) && Address != null && (Type switch
@@ -171,7 +171,18 @@ internal sealed class SerialProtocolProvider(Port port, Stream fixture = null) :
                         if (Identity == null) Announce(descriptor);
                         else if (!Identity.Matches(descriptor)) throw new InvalidDataException("设备能力发生变化。");
                     }
-                    else Publish(JsonSerializer.Deserialize<Report>(bytes, Wire));
+                    else
+                    {
+                        var frame = JsonSerializer.Deserialize<Report>(bytes, Wire);
+                        if (frame?.HostMs is long stamp)
+                        {
+                            if (Connection.Type != "pipe") throw new InvalidDataException("主机时间只适用于本机桥接。");
+                            long clock = Environment.TickCount64;
+                            // For same-PC producers, cached pipe bytes must not look like live input.
+                            if (stamp < clock - 150 || stamp > clock) { size = 0; continue; }
+                        }
+                        Publish(frame);
+                    }
                     size = 0;
                 }
                 else if (size == line.Length) throw new InvalidDataException("输入行过长。");

@@ -1,4 +1,5 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿param([switch]$WithMatrix)
+$ErrorActionPreference = 'Stop'
 # Windows x64; no elevation, driver installers, config files or user-data directories.
 if ([Environment]::OSVersion.Platform -ne 'Win32NT' -or -not [Environment]::Is64BitOperatingSystem) { throw 'Requires Windows x64.' }
 $repo = Split-Path -Parent $PSScriptRoot
@@ -36,6 +37,14 @@ foreach ($pack in $packs) {
     if (-not $found) { throw "Missing package notice: $pack" }
 }
 Copy-Item -LiteralPath (Join-Path $repo 'docs\WINDOWS-SETUP.md') -Destination $out
+if ($WithMatrix) {
+    $matrix = Join-Path $out 'Matrix'
+    & dotnet publish (Join-Path $repo 'tools\MatrixBridge\MatrixBridge.csproj') -c Release -r win-x64 --self-contained true -p:DebugType=None -p:DebugSymbols=false -o $matrix
+    if ($LASTEXITCODE -ne 0) { throw 'Matrix adapter publish failed.' }
+    if (-not (Test-Path -LiteralPath (Join-Path $matrix 'Pad2Wheel.Matrix.exe') -PathType Leaf)) { throw 'Missing Matrix adapter.' }
+    Copy-Item -LiteralPath (Join-Path $repo 'tools\MatrixBridge\Start-Matrix.cmd') -Destination $out
+    Copy-Item -LiteralPath (Join-Path $repo 'docs\MATRIX-PREVIEW.md') -Destination $out
+}
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = $out + '.zip'
 [IO.Compression.ZipFile]::CreateFromDirectory($out,$zip)
