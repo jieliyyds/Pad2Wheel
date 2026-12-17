@@ -49,6 +49,19 @@ namespace G7Pro
             if (args is ["--browser-fixture"]) { await BrowserFixture(); return; }
             if (args is ["--shipping", var dll, var example]) { await ShippingProbe(Path.GetFullPath(dll),Path.GetFullPath(example)); return; }
             if (args is ["--bridges", var folder]) { TestPorts(); await TestBridges(Path.GetFullPath(folder)); return; }
+            if (args is ["--entry-name"])
+            {
+                foreach (string app in new[] { "Pad2Wheel.EXE", "G7Pro.exe", "G7Pro.Motion.exe", "Pad2Wheel.Matrix.exe" })
+                {
+                    var attempted = Profiles.Forza with { Process = app };
+                    Require(GameExecutable.IsManagedLaunch(app) && new Routing([attempted], true, attempted.Id).Match(app) == null,
+                        "our program or companion must not qualify as a game");
+                }
+                Require(new Routing([Profiles.Forza], true, Profiles.Forza.Id).Match("ForzaHorizon4.exe") != null,
+                    "real approved game remains eligible");
+                Console.WriteLine("PASS: old and new application and companion names not eligible for vJoy output; ordinary approved game unchanged.");
+                return;
+            }
             if (args is ["--lifecycle"]) { await TestLifecycle(); return; }
             TestPorts();
             List<string> proof = [];

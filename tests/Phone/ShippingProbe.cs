@@ -111,6 +111,6 @@ internal static partial class Verification
         }
         finally { if (Directory.Exists(scratch)) Directory.Delete(scratch,true); }
         Require(Digest().SequenceEqual(hash),"binary changed");
-        Console.WriteLine("PASS: unchanged shipping G7Pro.dll / real draft, persisted profiles + two processes + held disconnect + swapped hardware contract. SHA256 "+Convert.ToHexString(hash));
+        Console.WriteLine("PASS: unchanged shipping Pad2Wheel.dll / real draft, persisted profiles + two processes + held disconnect + swapped hardware contract. SHA256 "+Convert.ToHexString(hash));
     }
 }

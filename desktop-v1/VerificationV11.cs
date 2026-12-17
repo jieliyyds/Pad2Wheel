@@ -179,7 +179,7 @@ internal static partial class Verification
         Require(driver.Current.Apps.SequenceEqual([Native(fh4)]), "恢复总闸时不重新加回已删游戏");
         integration.Change(Profiles.Forza, null, false, running: Closed);
         Require(driver.Current.Same(original), "关闭最后一项后完整恢复原规则");
-        Require(HidHide.NativePath(Environment.ProcessPath).EndsWith("G7Pro.exe", StringComparison.OrdinalIgnoreCase), "Windows 真实程序路径解析");
+        Require(HidHide.NativePath(Environment.ProcessPath).EndsWith("Pad2Wheel.exe", StringComparison.OrdinalIgnoreCase), "Windows 真实程序路径解析");
         checks.Add("防抢输入：模拟设备规则通过单独启停、失败回滚、外部改动保护、关闭最后一款回到原规则。真实 Windows 路径解析通过，实际驱动和接收器待目标机。");
     }
 

@@ -205,7 +205,7 @@ internal sealed record Routing(GameProfile[] Games, bool Auto, string Selected, 
     internal bool WantsGrip(GameProfile game) => game is { Allowed: true } && (game.GripFeedback ?? GripFeedback);
     internal GameProfile Match(string name, Func<string> executable = null)
     {
-        if (string.IsNullOrEmpty(name)) return null;
+        if (string.IsNullOrEmpty(name) || GameExecutable.IsManagedLaunch(name)) return null;
         return Array.Find(Games, game => game.Allowed && (Auto || game.Id == Selected) &&
             string.Equals(name, game.Process, StringComparison.OrdinalIgnoreCase) &&
             (game.Executable is null || !Profiles.IsCustom(game.Id) ||

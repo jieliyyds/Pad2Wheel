@@ -11,7 +11,8 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <AssemblyName>G7Pro</AssemblyName>
+    <AssemblyName>Pad2Wheel</AssemblyName>
+    <RootNamespace>G7Pro</RootNamespace>
     <Product>Pad2Wheel</Product>
     <AssemblyTitle>Pad2Wheel</AssemblyTitle>
     <Description>Pad2Wheel · 多源虚拟方向盘</Description>

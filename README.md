@@ -14,7 +14,7 @@
 
 ### 1. 准备 Windows 电脑
 
-若已有可信的自包含包，完整解压后运行 G7Pro.exe，按首次指引只读检查驱动，不需要 SDK。以下 SDK 和构建命令只针对源码用户。
+若已有可信的自包含包，完整解压后运行 Pad2Wheel.exe，按首次指引只读检查驱动，不需要 SDK。以下 SDK 和构建命令只针对源码用户。
 
 - Windows 11 x64、PowerShell 和 [.NET 10 x64 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)。首次构建需联网还原 NuGet 依赖。
 - 单独安装 [vJoy 2.2.2.0](https://github.com/BrunnerInnovation/vJoy/releases/tag/v2.2.2.0)，驱动和接口 DLL 要同版。启用**设备 1**，勾选 X、Y、Z 三轴，按钮建议设为 16 个（至少 14 个）。
@@ -29,10 +29,10 @@ powershell -NoProfile -File .\desktop-v1\Service\Build.ps1
 if ($LASTEXITCODE -ne 0) { throw '体感服务编译失败' }
 dotnet build .\desktop-v1\G7Pro.csproj -c Release
 if ($LASTEXITCODE -ne 0) { throw '主程序编译失败' }
-Start-Process .\desktop-v1\bin\Release\net10.0-windows\G7Pro.exe
+Start-Process .\desktop-v1\bin\Release\net10.0-windows\Pad2Wheel.exe
 ```
 
-为兼容原配置和驱动规则，程序仍叫 `G7Pro.exe`。请保留同目录的 `G7Pro.Motion.exe` 和依赖文件。升级前备份原程序与设备配置；登记外设后会使用新版 `devices.json`，旧程序不能直接读取。
+入口已改为 **Pad2Wheel.exe**；原配置目录保持 %LOCALAPPDATA%\\OpenBot\\G7ProWheel\\V1，G7 Pro 专用体感服务仍叫 G7Pro.Motion.exe。请先安全退出旧版，将新包完整解压到新目录，勿手动重命名或只拷单个 EXE。更新旧快捷方式、启动项以及 HidHide Applications 里的新完整程序路径；确认新路径能用后，再按需移除旧路径。先备份配置，旧版可能不认识更新后的外设分配。
 
 ### 3. 选择一种开法
 
@@ -78,7 +78,7 @@ Start-Process .\desktop-v1\bin\Release\net10.0-windows\G7Pro.exe
 
 ```powershell
 $checkDir = Join-Path ([IO.Path]::GetTempPath()) ('Pad2Wheel-check-' + [guid]::NewGuid().ToString('N'))
-$check = Start-Process -FilePath .\desktop-v1\bin\Release\net10.0-windows\G7Pro.exe -ArgumentList ('--verify "' + $checkDir + '"') -PassThru -Wait -WindowStyle Hidden
+$check = Start-Process -FilePath .\desktop-v1\bin\Release\net10.0-windows\Pad2Wheel.exe -ArgumentList ('--verify "' + $checkDir + '"') -PassThru -Wait -WindowStyle Hidden
 Get-Content -LiteralPath (Join-Path $checkDir '本机验收.txt') -Encoding UTF8
 if ($check.ExitCode -ne 0) { throw 'Pad2Wheel 自测失败' }
 ```
