@@ -17,6 +17,12 @@ internal static partial class GameExecutable
     internal static bool ValidFileName(string file) => file.Length is > 4 and <= 255 &&
         file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && file.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
 
+    internal static bool IsManagedLaunch(string name) =>
+        string.Equals(name, "Pad2Wheel.exe", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(name, "G7Pro.exe", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(name, "G7Pro.Motion.exe", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(name, "Pad2Wheel.Matrix.exe", StringComparison.OrdinalIgnoreCase);
+
     internal static string SelectFile(string file)
     {
         if (string.IsNullOrEmpty(file) || !LocalPath(file) || !ValidFileName(Path.GetFileName(file)))
@@ -26,8 +32,7 @@ internal static partial class GameExecutable
         string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
         string name = Path.GetFileName(fullPath);
         if ((!string.IsNullOrEmpty(windows) && fullPath.StartsWith(windows + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) ||
-            name.Equals("G7Pro.exe", StringComparison.OrdinalIgnoreCase) ||
-            name.Equals("G7Pro.Motion.exe", StringComparison.OrdinalIgnoreCase) ||
+            IsManagedLaunch(name) ||
             !File.Exists(fullPath))
             throw new InvalidOperationException("找不到可用的游戏主程序。请打开游戏后从运行列表选，或浏览游戏安装目录。");
         return fullPath;

@@ -238,9 +238,12 @@ internal static partial class Verification
         RequireThrows(() => GameExecutable.SelectFile(localized.Executable), "阻止选择不存在的程序");
         File.WriteAllText(localized.Executable, "程序测试夹具");
         Require(GameExecutable.SelectFile(localized.Executable) == localized.Executable, "可选择中文和空格路径");
-        string otherPad2Wheel = Path.Combine(path, "G7Pro.exe");
-        File.WriteAllText(otherPad2Wheel, "另一个安装目录的 Pad2Wheel");
-        RequireThrows(() => GameExecutable.SelectFile(otherPad2Wheel), "排除其他目录中的 Pad2Wheel");
+        foreach (string app in new[] { "Pad2Wheel.exe", "G7Pro.exe", "G7Pro.Motion.exe", "Pad2Wheel.Matrix.exe" })
+        {
+            string otherPad2Wheel = Path.Combine(path, app);
+            File.WriteAllText(otherPad2Wheel, "另一个安装目录的 Pad2Wheel 组件");
+            RequireThrows(() => GameExecutable.SelectFile(otherPad2Wheel), "排除其他目录中的 Pad2Wheel 及其组件");
+        }
         settings.Save(localized);
         Require(new Profiles(path).Games.Contains(localized), "中文和空格的主程序可保存并重读");
         var updated = rules with { Games = [.. rules.Games, localized] };
@@ -307,16 +310,16 @@ internal static partial class Verification
         string xml = """
             <Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
               <EventData>
-                <Data Name="AppName">G7Pro.exe</Data><Data Name="ModuleName">vJoyInterface.dll</Data>
+                <Data Name="AppName">Pad2Wheel.exe</Data><Data Name="ModuleName">vJoyInterface.dll</Data>
                 <Data Name="ExceptionCode">c0000005</Data><Data Name="FaultingOffset">0123</Data>
-                <Data Name="AppPath">C:\Users\test\G7Pro.exe</Data>
+                <Data Name="AppPath">C:\Users\test\Pad2Wheel.exe</Data>
               </EventData>
             </Event>
             """;
         string report = Diagnostics.BuildReport(scratch);
         string fault = Diagnostics.FormatEvent(xml);
         Require(report.Contains("verification phase") && !report.Contains("读取 Windows 崩溃记录失败") &&
-            fault.Contains("vJoyInterface.dll") && fault.Contains("c0000005") && !fault.Contains(@"C:\Users"), "只导出 G7 Pro 阶段与崩溃基本字段");
+            fault.Contains("vJoyInterface.dll") && fault.Contains("c0000005") && !fault.Contains(@"C:\Users"), "只导出 Pad2Wheel 阶段与崩溃基本字段");
         proof.Add("诊断：实际读取 Windows 应用事件日志，解析模拟崩溃模块和异常码，输出排除事件中的应用路径。");
     }
     private static void Render(FrameworkElement view, string folder, string name)

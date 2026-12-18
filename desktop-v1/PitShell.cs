@@ -50,7 +50,7 @@ internal sealed partial class MainWindow
 {
     private static readonly ResourceDictionary Templates = new()
     {
-        Source = new Uri("pack://application:,,,/G7Pro;component/PitControls.xaml", UriKind.Absolute)
+        Source = new Uri("pack://application:,,,/Pad2Wheel;component/PitControls.xaml", UriKind.Absolute)
     };
     private Action<double> reflow;
     private void StretchPanel(Canvas c, double factor = 1)

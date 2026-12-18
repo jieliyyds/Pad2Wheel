@@ -47,8 +47,8 @@ dotnet examples/Bridge/bin/Debug/net10.0/Bridge.dll levers examples/Bridge/lever
 dotnet build examples/Bridge
 dotnet run --project tests/Phone
 dotnet run --project tests/Phone --no-build -- --bridges examples/Bridge
-# 使用框架依赖的 Release 输出，传入实际 G7Pro.dll 路径
-dotnet run --project tests/Phone --no-build -- --shipping .\artifacts\test\G7Pro.dll examples/Bridge
+# 使用框架依赖的 Release 输出，传入实际 Pad2Wheel.dll 路径
+dotnet run --project tests/Phone --no-build -- --shipping .\artifacts\test\Pad2Wheel.dll examples/Bridge
 ```
 
 最后一项加载编译后的实际程序程序集，确认同一哈希下可读持久化配置、接入两个独立进程、带输出拔掉、换另一种声明再接入。测试用子进程标准输出替代命名管道句柄，经过真实解析与合成代码。HID 验证为描述符和数据夹具；XInput 震动使用模拟写入端和真实回环 UDP。Windows WPF 画面、驱动、USB 拔插、命名管道、握把力度和游戏内表现未因此得到实机验证。
