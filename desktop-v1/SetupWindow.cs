@@ -1,72 +1,486 @@
 using System.Diagnostics;
-using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
-using Microsoft.Win32;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
+using System.Windows.Threading;
 
 namespace G7Pro;
 
 internal sealed partial class MainWindow
 {
     private const string VJoyRelease = "https://github.com/BrunnerInnovation/vJoy/releases/tag/v2.2.2.0";
+    private bool offeredFirstRun;
 
     internal void FirstRun()
     {
-        if (store.Skipped == 0 && !store.InvalidDevices && !File.Exists(Path.Combine(store.Root,"settings.json")) &&
-            !File.Exists(Path.Combine(store.Root,"devices.json")) && store.Games.Count == 2 &&
-            store.Games.SequenceEqual(new[] { Profiles.Forza, Profiles.Truck }))
-            SetupChecklist(true);
+        if (offeredFirstRun) return;
+        offeredFirstRun = true;
+        if (store.NeedsSetupGuide()) SetupChecklist(true);
     }
 
-    private void SetupChecklist(bool first = false)
+    internal void SetupChecklist(bool first = false, Func<string> readAxes = null,
+        Func<GuideDrivers.Card> readHide = null, Action openGameChooser = null)
     {
         if (engine.Busy) { Banner("请先安全停止，再检查驱动。"); return; }
-        var dialog = Dialog(first ? "欢迎使用 Pad2Wheel  /  先检查这台电脑" : "Windows 环境与安装指引", 745, 596);
-        var body = (Canvas)dialog.Content;
-        void Link(string title,string url,int y) => Add(body,Action(title,() =>
-            Process.Start(new ProcessStartInfo(url) {UseShellExecute=true}),tip:url),523,y,195,38);
-        Add(body,Text("只读检查，不接管设备、不安装驱动、不改游戏文件。",15,colors.Muted),24,64,690);
-        Add(body,Text("1    vJoy 设备 1    /    必需",18,strong:true),24,105,480);
-        Link("打开官方 vJoy 发布页",VJoyRelease,99);
-        var vjoy = Text("正在检测…",15,colors.Accent);
-        Add(body,vjoy,24,147,693,50);
-        Add(body,Text("使用官方 2.2.2.0 默认安装路径。打开 Configure vJoy，核对设备 1 的 X、Y、Z 轴和至少 14 键（建议 16）。勿重置已有设备。被占用时先退出占用程序。",14,colors.Muted),24,197,690,56);
-        Add(body,Text("2    HidHide 防抢    /    可跳过",18,strong:true),24,261,491);
-        Link("打开官方 HidHide 发布页",InputIsolation.DownloadPage,254);
-        var hide = Text("",14,colors.Muted);
-        Add(body,hide,24,302,693,57);
-        Add(body,Text("3    连接与驾驶",18,strong:true),24,367,690);
-        Add(body,Text("设备页分配来源 → 底座连接、校准与回中 → 游戏页核对绑定。只有白名单游戏在前台才输出。换设备前先停止；仅改软件映射无需重配驱动。",14,colors.Muted),24,403,689,56);
-        Add(body,Text("安装前核对官方来源和数字签名；仅在需要时授权 UAC。按安装提示重启并重新打开本程序，不要关闭系统安全功能。",14,colors.Warm),24,465,691,52);
-        Button rescan = null;
-        rescan = Action("重新检测",()=>_ = Check());
-        Add(body,rescan,365,533,140,40);
-        Add(body,Action(first ? "完成指引" : "返回",()=>
+        var dialog = new Window
         {
-            if (first && !File.Exists(Path.Combine(store.Root,"settings.json"))) store.Save(store.Settings);
-            dialog.Close();
-        },true),517,533,199,40);
-        Add(body,Text("全局设置 → 环境与安装指引 可再次查看",13,colors.Muted),24,545,329);
+            Owner = IsVisible ? this : null,
+            Title = "Pad2Wheel · 首次使用指南", Width = 756, Height = 580, FontFamily = FontFamily,
+            ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false, WindowStyle = WindowStyle.None,
+            WindowStartupLocation = IsVisible ? WindowStartupLocation.Manual : WindowStartupLocation.CenterScreen,
+            Background = colors.Panel, Foreground = colors.Ink, UseLayoutRounding = true, SnapsToDevicePixels = true
+        };
+        AttachStyles(dialog, colors);
+        var shell = new Grid { Margin = new Thickness(30, 0, 30, 0) };
+        foreach (var h in new[] { new GridLength(61), new GridLength(37), new GridLength(1, GridUnitType.Star), new GridLength(70) })
+            shell.RowDefinitions.Add(new RowDefinition { Height = h });
+        dialog.Content = shell;
+        var header = new DockPanel { LastChildFill = true };
+        var close = Action("×", dialog.Close, chrome:true, tip:"关闭指引");
+        close.Height = 34; close.Width = 38; DockPanel.SetDock(close, Dock.Right);
+        header.Children.Add(close);
+        var wordmark = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        wordmark.Children.Add(GuideIcon("brand",colors.Accent,24));
+        wordmark.Children.Add(new TextBlock { Text = "Pad2Wheel", Margin = new Thickness(10,0,0,0),
+            FontFamily = Digits, FontSize = 21, FontWeight = FontWeights.SemiBold, Foreground = colors.Ink });
+        var divider = Text("首次使用",13,colors.Muted);
+        divider.Margin = new Thickness(14,3,0,0);
+        if (SystemParameters.HighContrast) divider.Foreground = SystemColors.WindowTextBrush;
+        wordmark.Children.Add(divider);
+        header.Children.Add(wordmark); shell.Children.Add(header);
+
+        var progress = new UniformGrid { Rows = 1, Columns = 4 };
+        Grid.SetRow(progress,1); shell.Children.Add(progress);
+        var scroller = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, PanningMode = PanningMode.VerticalOnly,
+            Focusable = false };
+        Grid.SetRow(scroller,2); shell.Children.Add(scroller);
+        var content = new StackPanel { Margin = new Thickness(0,12,11,10) };
+        scroller.Content = content;
+
+        var footer = new DockPanel { LastChildFill = false, VerticalAlignment = VerticalAlignment.Center };
+        var foot = new Border { BorderBrush=colors.Edge, BorderThickness=new Thickness(0,1,0,0), Child=footer };
+        Grid.SetRow(foot,3); shell.Children.Add(foot);
+
+        var rotation = new RotateTransform();
+        string[] names = ["准备", "连接", "校准", "试车"];
+        string[] titles = ["先让游戏认出方向盘", "选好你的设备组合", "把转向校准到正中", "第一次进游戏"];
+        string[] subtitles = ["应用解压即用，下面只读检查。", "设备与通道 → 选角色 → 保存分配。",
+            "只校准负责转向的设备。", "校准完成，不代表游戏已经绑好方向盘。"];
+        int step = 0, variant = 0;
+        bool alive = true, checking = false, narrow = false, visitGameSettings = false;
+        GuideDrivers.Card joy = null, hide = null;
+        StackPanel driverStage = null;
+
+        void BrowseOfficial(string url)
+        {
+            try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+            catch { MessageBox.Show(dialog, "未能打开默认浏览器。可手动访问：\n" + url, "官方发布页"); }
+        }
+
+        Button Button(string label, Action run, bool primary = false, double width = double.NaN)
+        {
+            var element = Action(label,run,primary);
+            element.Padding = new Thickness(13,0,13,0);
+            element.Width = width; element.Height = 37;
+            AutomationProperties.SetName(element,label);
+            return element;
+        }
+
+        Button back = null, next = null;
+        TextBlock hint = null;
+        back = Button("‹  上一步",()=>{if(step>0){step--;ShowStep();}},false,102);
+        next = Button("下一步  ›",()=>{if(step==3)dialog.Close();else{step++;ShowStep();}},true,116);
+        var skip = Button("跳过",dialog.Close,false,67);
+        ToolTipService.SetToolTip(skip,"关闭后不再自动弹出；可从全局设置重新打开。");
+        DockPanel.SetDock(next,Dock.Right); footer.Children.Add(next);
+        back.Margin = new Thickness(0,0,10,0); DockPanel.SetDock(back,Dock.Right); footer.Children.Add(back);
+        DockPanel.SetDock(skip,Dock.Left); footer.Children.Add(skip);
+        hint = Text("全局设置中可重看",12,colors.Muted);
+        hint.Margin = new Thickness(12,0,0,0); hint.VerticalAlignment = VerticalAlignment.Center;
+        footer.Children.Add(hint);
+
+        Brush Tone(GuideDrivers.Card result) => result?.Tone switch {
+            GuideDrivers.State.Ready => colors.Good, GuideDrivers.State.Advice => colors.Warm, _ => colors.Muted };
+
+        Border Card(UIElement inside, Thickness padding) => new()
+        {
+            Background = colors.Recess, BorderBrush = colors.Edge, BorderThickness = new Thickness(1),
+            Padding = padding, CornerRadius = new CornerRadius(12), Child = inside
+        };
+
+        FrameworkElement Driver(string title, string purpose, string icon, GuideDrivers.Card state, string url)
+        {
+            var col = new StackPanel();
+            var row = new DockPanel { LastChildFill = true, Margin = new Thickness(0,0,0,9) };
+            var glyph = GuideIcon(icon,colors.Accent,28);
+            glyph.Margin = new Thickness(0,0,9,0);
+            DockPanel.SetDock(glyph,Dock.Left); row.Children.Add(glyph);
+            var titleGroup = new StackPanel();
+            titleGroup.Children.Add(Text(title,17,strong:true));
+            titleGroup.Children.Add(Text(purpose,12,colors.Muted));
+            row.Children.Add(titleGroup); col.Children.Add(row);
+            var status = Text(state?.Status ?? "正在检测…",15,Tone(state),strong:true);
+            col.Children.Add(status);
+            col.Children.Add(new TextBlock {
+                Text = state?.Detail ?? (state is null && !checking ? "正在读取 Windows 状态。" : "只读检查，不改变设置。"),
+                FontSize = 12.5, Foreground = colors.Muted, TextWrapping = TextWrapping.Wrap,
+                MinHeight = narrow ? 18 : 41, Margin = new Thickness(0,3,0,0)
+            });
+            var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(0,8,0,0) };
+            if (state?.OfferDownload == true)
+            {
+                var go = Button("打开官方下载  ↗",()=>BrowseOfficial(url));
+                go.Margin = new Thickness(0,0,6,4);
+                buttons.Children.Add(go);
+            }
+            var help = Button("设置方法",()=>ShowDriverHelp(title));
+            AutomationProperties.SetName(help,title + " 设置方法");
+            help.Margin = new Thickness(0,0,0,4);
+            buttons.Children.Add(help);
+            col.Children.Add(buttons);
+            return Card(col,new Thickness(14,12,14,12));
+        }
+
+        void ShowDriverHelp(string driver)
+        {
+            bool vjoy = driver == "vJoy";
+            var help = new Window {
+                Owner=dialog, Title=driver + " · 设置方法", ShowInTaskbar=false, ResizeMode=ResizeMode.NoResize,
+                WindowStartupLocation=WindowStartupLocation.CenterOwner,
+                Width=Math.Min(650,dialog.ActualWidth), Height=Math.Min(530,dialog.ActualHeight),
+                FontFamily=FontFamily, Foreground=colors.Ink, Background=colors.Panel
+            };
+            AttachStyles(help,colors);
+            var layout = new DockPanel { Margin=new Thickness(20,14,20,16) };
+            var done = Button("返回引导",help.Close);
+            done.IsCancel = true; done.HorizontalAlignment = HorizontalAlignment.Right;
+            done.Margin = new Thickness(0,10,0,0); DockPanel.SetDock(done,Dock.Bottom);
+            layout.Children.Add(done);
+            var helpContent = new StackPanel();
+            void Line(string title, string detail)
+            {
+                var heading=Text(title,15,strong:true);
+                heading.Margin=new Thickness(0,0,0,4);
+                helpContent.Children.Add(heading);
+                var explanation=Text(detail,13,colors.Muted);
+                explanation.TextWrapping=TextWrapping.Wrap;
+                explanation.Margin=new Thickness(0,0,0,12);
+                helpContent.Children.Add(explanation);
+            }
+            if (vjoy)
+            {
+                Line("1. 打开 Configure vJoy","在 Windows 开始菜单搜索 Configure vJoy。勾选左下角 Enable vJoy，选择顶部设备 1。");
+                Line("2. 配置轴和按钮","在 Axes 勾上 X、Y、Z。Number of Buttons 建议设为 16；已有更多就保留。其余轴、POV 和力反馈保持原样，不点 Reset All。");
+                Line("3. 应用并确认","有改动时点 Apply。返回 Pad2Wheel，点「重新检测」；显示「已就绪」即可。");
+                var caption=Text("实机示例 · Configure vJoy 2.2.2.0（只看下面标出的项目）",12,colors.Muted);
+                caption.TextWrapping=TextWrapping.Wrap; helpContent.Children.Add(caption);
+                var visual = new Canvas { Width=586, Height=825, ClipToBounds=true };
+                var picture = new Image { Width=586, Height=825, Stretch=Stretch.Uniform,
+                    Source=new BitmapImage(new Uri("pack://application:,,,/Assets/Configure-vJoy-2220.png")) };
+                AutomationProperties.SetName(picture,"Configure vJoy 设备 1 配置示例");
+                visual.Children.Add(picture);
+                void Mark(double x,double y,double w,double h)
+                {
+                    var outline=new Border { Width=w,Height=h,BorderBrush=Brushes.Red,BorderThickness=new Thickness(4),
+                        CornerRadius=new CornerRadius(4),IsHitTestVisible=false };
+                    Canvas.SetLeft(outline,x); Canvas.SetTop(outline,y); visual.Children.Add(outline);
+                }
+                Mark(24,93,41,29); Mark(50,210,60,91); Mark(228,209,97,43);
+                Mark(244,605,100,44); Mark(13,779,141,33);
+                helpContent.Children.Add(new Viewbox { MaxWidth=365, StretchDirection=StretchDirection.DownOnly,
+                    Margin=new Thickness(0,8,0,0), HorizontalAlignment=HorizontalAlignment.Left, Child=visual });
+            }
+            else
+            {
+                Line("1. 没有重复输入就不用开","「已安装 · 未开启隐藏」是正常状态。只有游戏同时收到真实手柄和虚拟方向盘输入，才考虑防抢。");
+                Line("2. G7 Pro 2.4G：优先用软件的防抢入口","退出游戏，先安全停止底座，再到对应的「游戏配置」页，找到「防抢 · 仅 G7 Pro 2.4G」。核对游戏程序和接收器，再按页面提示开启。");
+                Line("3. 已经在 HidHide 配过规则？","Pad2Wheel 不接管外部规则。请在 Windows 开始菜单打开 HidHide Configuration Client，核对 Applications 中本目录的 Pad2Wheel.exe 和 G7Pro.Motion.exe 是否获准读取手柄。不要清空原规则，也不要隐藏 vJoy。");
+                Line("4. 确认结果","返回这里点「重新检测」。最后进游戏，确认虚拟方向盘仍可用，并且一次操作不会响应两次。");
+            }
+            layout.Children.Add(new ScrollViewer { Content=helpContent, VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled });
+            help.Content=layout;
+            help.ShowDialog();
+        }
+
+        void ShowDrivers()
+        {
+            if (step != 0 || driverStage is null) return;
+            driverStage.Children.Clear();
+            var cards = new Grid();
+            var joyCard = Driver("vJoy","给游戏提供方向盘 · 必需","wheel",joy,VJoyRelease);
+            var hideCard = Driver("HidHide","避免手柄抢输入 · 按需","shield",hide,InputIsolation.DownloadPage);
+            if (narrow)
+            {
+                var vertical = new StackPanel();
+                joyCard.Margin = new Thickness(0,0,0,8);
+                vertical.Children.Add(joyCard); vertical.Children.Add(hideCard); cards.Children.Add(vertical);
+            }
+            else
+            {
+                cards.ColumnDefinitions.Add(new ColumnDefinition());
+                cards.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+                cards.ColumnDefinitions.Add(new ColumnDefinition());
+                Grid.SetColumn(hideCard,2);
+                cards.Children.Add(joyCard); cards.Children.Add(hideCard);
+            }
+            driverStage.Children.Add(cards);
+            var statusFooter = new DockPanel { LastChildFill = true, Margin = new Thickness(0,11,0,0) };
+            var scan = Button(checking ? "正在检测…" : "↻  重新检测",()=>_ = Check(),false,117);
+            scan.IsEnabled = !checking;
+            scan.Margin = new Thickness(9,0,0,0); DockPanel.SetDock(scan,Dock.Right);
+            statusFooter.Children.Add(scan);
+            var callout = Text("《地平线 4》抢输入？退出游戏、停止驾驶，到游戏页启用「防抢输入」。已有 HidHide 规则请在原工具核对。",12.5,colors.Muted);
+            callout.VerticalAlignment = VerticalAlignment.Center; statusFooter.Children.Add(callout);
+            driverStage.Children.Add(statusFooter);
+        }
+
+        void Row(string number, string title, string detail, string icon)
+        {
+            var line = new DockPanel { LastChildFill = true, Margin = new Thickness(0,0,0,9) };
+            var badge = GuideIcon(icon,colors.Accent,30);
+            badge.Margin = new Thickness(0,0,12,0); DockPanel.SetDock(badge,Dock.Left);
+            line.Children.Add(badge);
+            var messages = new StackPanel();
+            messages.Children.Add(Text(title,16,strong:true));
+            var explanation = Text(detail,13,colors.Muted);
+            explanation.Margin = new Thickness(0,3,0,0); messages.Children.Add(explanation);
+            line.Children.Add(messages);
+            var panel = Card(line,new Thickness(13,10,13,2)); panel.Margin = new Thickness(0,0,0,9);
+            AutomationProperties.SetName(panel,number + " " + title);
+            content.Children.Add(panel);
+        }
+
+        void ShowStep()
+        {
+            rotation.BeginAnimation(RotateTransform.AngleProperty,null);
+            progress.Children.Clear();
+            content.Children.Clear();
+            driverStage = null;
+            for(int i=0;i<names.Length;i++)
+            {
+                bool active = i==step, done=i<step;
+                var segment = new StackPanel { Margin = new Thickness(0,0,i==3 ? 0 : 9,0) };
+                segment.Children.Add(new Border { Height = 3, CornerRadius = new CornerRadius(2),
+                    Background = active ? colors.Accent : done ? colors.Good : colors.Edge });
+                var label=Text($"{i+1:00}  {names[i]}",12,active ? colors.Ink : colors.Muted,strong:active);
+                label.Margin = new Thickness(0,6,0,0); segment.Children.Add(label); progress.Children.Add(segment);
+            }
+            var title=Text(titles[step],narrow ? 24 : 30,strong:true);
+            title.Margin = new Thickness(0,0,0,2); content.Children.Add(title);
+            var sub=Text(subtitles[step],13,colors.Muted);
+            sub.Margin = new Thickness(0,0,0,17); content.Children.Add(sub);
+            switch(step)
+            {
+                case 0:
+                    driverStage = new StackPanel();
+                    content.Children.Add(driverStage); ShowDrivers();
+                    break;
+                case 1:
+                    Row("01","只用 G7 Pro","G7 Pro 2.4G 体感转向，原扳机和按键照常用。","pad");
+                    Row("02","G7 Pro + 手机仪表","保留手柄分配；手机选仪表。同一局域网内扫「连接手机仪表」。","phone");
+                    Row("03","手机转向 + 手柄油刹","手机选转向，也可兼任仪表。手柄继续管油刹和按键。","link");
+                    content.Children.Add(Text("普通 Xbox 手柄可用按键和扳机，不按 G7 体感使用。",12,colors.Muted));
+                    break;
+                case 2:
+                    var tabs = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0,0,0,12) };
+                    var a = Button("G7 Pro 体感",()=>{variant=0;ShowStep();},variant==0,121);
+                    a.Margin = new Thickness(0,0,8,0);
+                    tabs.Children.Add(a);
+                    tabs.Children.Add(Button("手机转向",()=>{variant=1;ShowStep();},variant==1,108));
+                    content.Children.Add(tabs);
+                    if(variant==0)
+                    {
+                        var matrix = new Grid();
+                        if (narrow) matrix.RowDefinitions.Add(new RowDefinition());
+                        if (narrow) matrix.RowDefinitions.Add(new RowDefinition());
+                        else
+                        {
+                            matrix.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(204) });
+                            matrix.ColumnDefinitions.Add(new ColumnDefinition());
+                        }
+                        var motion = GuideMotion(rotation);
+                        motion.Margin=narrow ? new Thickness(0,0,0,9) : new Thickness(0,0,14,0);
+                        matrix.Children.Add(motion);
+                        var actions = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                        actions.Children.Add(Text("①  竖握摆正，稳住 1 秒",15,strong:true));
+                        actions.Children.Add(Text("②  慢慢向右转约 60°，停稳",15,strong:true));
+                        actions.Children.Add(Text("③  回正、松扳机，点「完成并回中」",15,strong:true));
+                        if(narrow) Grid.SetRow(actions,1); else Grid.SetColumn(actions,1);
+                        matrix.Children.Add(actions); content.Children.Add(matrix);
+                        var jump = Text("首页启动后，打开「60° 手持快速校准」。上面的动画只做示范。",12,colors.Muted);
+                        jump.Margin = new Thickness(0,10,0,0); content.Children.Add(jump);
+                    }
+                    else
+                    {
+                        Row("01","手机摆正，点「回中」","扫码并允许运动访问。屏幕朝自己，停半秒，再松开扳机和按键。不用右转 60°。","phone");
+                        Row("02","只用仪表就不用校准","仪表只显示画面。如果 G7 Pro 负责转向，用它的校准步骤。","wheel");
+                    }
+                    break;
+                case 3:
+                    Row("01","游戏里先选 vJoy","创建或选择自定义方向盘。手动绑定 X 转向、Y 油门、Z 刹车；不要选陀螺仪本体。","wheel");
+                    var guide = new StackPanel();
+                    guide.Children.Add(Text("可选 · 导入方向盘轴",16,strong:true));
+                    var prep = Text("仅 Steam《地平线 4》和《欧卡 2》。先退出游戏并安全停止，再点「写入游戏配置」。选择存档和轴，核对预览后确认才会写入；原有按键不动。",13,colors.Muted);
+                    prep.Margin = new Thickness(0,4,0,0); guide.Children.Add(prep);
+                    if (!verifying || openGameChooser is not null)
+                    {
+                        var open = Button("打开游戏配置  ›",()=>{visitGameSettings=true;dialog.Close();});
+                        open.Margin = new Thickness(0,10,0,0);
+                        open.HorizontalAlignment = HorizontalAlignment.Left;
+                        guide.Children.Add(open);
+                    }
+                    else
+                    {
+                        var demo = Text("这是独立体验。正式版从「游戏配置」选择游戏再继续。",12,colors.Muted);
+                        demo.Margin = new Thickness(0,8,0,0); guide.Children.Add(demo);
+                    }
+                    var panel = Card(guide,new Thickness(14,11,14,12));
+                    panel.Margin = new Thickness(0,0,0,10); content.Children.Add(panel);
+                    content.Children.Add(Text("已有键位可跳过导入；进允许的游戏轻转、轻踩，核对输出。",12,colors.Muted));
+                    break;
+            }
+            hint.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
+            back.Visibility = step==0 ? Visibility.Hidden : Visibility.Visible;
+            next.Content = step==3 ? "完成指引" : "下一步  ›";
+            AutomationProperties.SetName(next,(string)next.Content);
+            scroller.ScrollToTop();
+        }
+
         async Task Check()
         {
-            rescan.IsEnabled=false;
+            if (checking || !alive) return;
+            checking = true;
+            ShowDrivers();
             try
             {
-                var result=await Task.Run(EnvironmentCheck.Run);
-                bool ready=result.Axes.StartsWith("●");
-                Set(vjoy, ready ? "可用 · 设备 1 空闲 · 驱动与接口 0x0222 匹配 · X / Y / Z · " + result.Axes : result.Axes,
-                    ready ? colors.Good : colors.Warm);
-                string version = Registry.GetValue(@"HKEY_CLASSES_ROOT\Installer\Dependencies\NSS.Drivers.HidHide.x64","Version",null)?.ToString();
-                Set(hide,(version == null ? "未查到安装记录" : "安装记录 " + version) + "。只有实体和虚拟设备同时响应时才考虑。内置规则仅支持单只 G7 Pro 2.4G 接收器；已有外部规则请用原工具管理。");
+                var probeJoy = Task.Run(() => GuideDrivers.VJoy(readAxes?.Invoke() ?? EnvironmentCheck.Run().Axes));
+                var probeHide = Task.Run(() => readHide?.Invoke() ?? GuideDrivers.HidHideStatus());
+                try { joy = await probeJoy; }
+                catch { joy = new("暂无法确认","可用 Configure vJoy 核对，随后重新检测。",GuideDrivers.State.Advice); }
+                try { hide = await probeHide; }
+                catch { hide = GuideDrivers.HidHideFailure(false,false,null); }
             }
-            catch (Exception ex)
-            {
-                if (vjoy.Text == "正在检测…") Set(vjoy, "vJoy 检查未完成。", colors.Warm);
-                Set(hide,"检查未完成：" + ConfigError(ex),colors.Warm);
-            }
-            finally { rescan.IsEnabled=true; }
+            finally { checking = false; if(alive) ShowDrivers(); }
         }
-        dialog.Loaded += (_,_)=>_ = Check();
-        dialog.ShowDialog();
+
+        void Arrange()
+        {
+            if (!IsVisible || hook is null || !TryMonitor(hook.Handle,out var screen)) return;
+            var dpi = VisualTreeHelper.GetDpi(this);
+            double width = Math.Clamp((screen.Work.Right-screen.Work.Left)/dpi.DpiScaleX-24,360,756);
+            double height = Math.Clamp((screen.Work.Bottom-screen.Work.Top)/dpi.DpiScaleY-24,360,580);
+            dialog.Width=width; dialog.Height=height;
+            dialog.UpdateLayout();
+            var dh = new WindowInteropHelper(dialog).Handle;
+            if(dh != IntPtr.Zero && GetGuideRect(hook.Handle,out var parent) && GetGuideRect(dh,out var actual))
+            {
+                var pos = GuidePosition(parent,screen.Work,actual.Right-actual.Left,actual.Bottom-actual.Top);
+                _ = SetGuidePosition(dh,IntPtr.Zero,pos.X,pos.Y,0,0,0x15); // no size, z-order or activation change
+            }
+        }
+
+        dialog.SizeChanged += (_,_) =>
+        {
+            bool now = dialog.ActualWidth < 581;
+            if (now != narrow) { narrow=now; ShowStep(); }
+        };
+        dialog.SourceInitialized += (_,_)=>ApplyFrame(dialog,colors.Light);
+        dialog.Loaded += (_,_)=>{Arrange(); _ = Check();};
+        dialog.ContentRendered += (_,_)=>Arrange();
+        dialog.DpiChanged += (_,_)=>dialog.Dispatcher.InvokeAsync(Arrange,DispatcherPriority.Loaded);
+        dialog.PreviewKeyDown += (_,args)=>{if(args.Key==Key.Escape){args.Handled=true;dialog.Close();}};
+        dialog.Closed += (_,_)=>{alive=false;rotation.BeginAnimation(RotateTransform.AngleProperty,null);if(first)store.DismissSetupGuide();};
+        ShowStep();
+        // Dim only the main window behind this guide; no DWM effects required.
+        var ownerGrid = dialog.Owner?.Content as Grid;
+        var shade = new Border { Background = new SolidColorBrush(Color.FromArgb(110,0,0,0)),
+            IsHitTestVisible = false, Focusable = false };
+        Grid.SetRowSpan(shade,Math.Max(1,ownerGrid?.RowDefinitions.Count ?? 1));
+        Grid.SetColumnSpan(shade,Math.Max(1,ownerGrid?.ColumnDefinitions.Count ?? 1));
+        System.Windows.Controls.Panel.SetZIndex(shade,int.MaxValue);
+        ownerGrid?.Children.Add(shade);
+        try { dialog.ShowDialog(); }
+        finally { ownerGrid?.Children.Remove(shade); }
+        if (visitGameSettings)
+        {
+            if (openGameChooser is null) ChooseGame();
+            else openGameChooser();
+        }
+    }
+
+    internal static bool VerifyGuidePlacement()
+    {
+        // Simulated work areas in physical pixels: primary 100%, left 125%, and compact 200%.
+        var primary = GuidePosition(new PixelRect { Left=136, Top=109, Right=1456, Bottom=831 },
+            new PixelRect { Right=1600, Bottom=852 }, 756,580);
+        var left = GuidePosition(new PixelRect { Left=-1500, Top=40, Right=-180, Bottom=930 },
+            new PixelRect { Left=-1600, Right=0, Bottom=960 },945,725);
+        var clipped = GuidePosition(new PixelRect { Left=0, Top=0, Right=620, Bottom=440 },
+            new PixelRect { Left=10, Top=20, Right=1024, Bottom=740 },880,690);
+        return primary.X==418 && primary.Y==180 && left.X==-1313 && left.Y==122 &&
+            clipped.X==10 && clipped.Y==20;
+    }
+    private static PixelPoint GuidePosition(PixelRect owner, PixelRect work, int w, int h) =>
+        new(Math.Clamp(owner.Left+(owner.Right-owner.Left-w)/2,work.Left,Math.Max(work.Left,work.Right-w)),
+            Math.Clamp(owner.Top+(owner.Bottom-owner.Top-h)/2,work.Top,Math.Max(work.Top,work.Bottom-h)));
+
+    [DllImport("user32.dll",EntryPoint="GetWindowRect")]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetGuideRect(IntPtr handle,out PixelRect rect);
+    [DllImport("user32.dll",EntryPoint="SetWindowPos")]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetGuidePosition(IntPtr handle,IntPtr after,int x,int y,int cx,int cy,uint flags);
+
+    private static FrameworkElement GuideIcon(string kind, Brush brush, double size)
+    {
+        string path=kind switch {
+            "brand"=>"M4,6 L9,6 L5,18 L1,18 Z M13,6 L18,6 L14,18 L9,18 Z M22,6 L26,6 L22,18 L18,18 Z",
+            "wheel"=>"M13,3 A10,10 0 1 1 12.99,3 M4,11 L10,11 M16,11 L22,11 M13,16 L13,22 M13,10 A3,3 0 1 1 12.99,10",
+            "shield"=>"M13,2 L22,6 L22,13 Q21,20 13,24 Q5,20 4,13 L4,6 Z M9,13 L12,16 L17,10",
+            "phone"=>"M7,3 Q5,3 5,5 L5,21 Q5,23 7,23 L19,23 Q21,23 21,21 L21,5 Q21,3 19,3 Z M11,19 L15,19",
+            "link"=>"M3,7 L12,7 L17,12 L24,12 M3,19 L12,19 L17,14 M3,4 L3,10 M3,16 L3,22 M24,9 L24,15",
+            _=>"M7,7 L19,7 Q22,7 23,11 L25,19 Q25,22 22,21 L17,17 L9,17 L4,21 Q1,22 1,19 L3,11 Q4,7 7,7 Z M6,12 L12,12 M9,9 L9,15 M17,12 L19,12 M20,15 L22,15"
+        };
+        return new System.Windows.Shapes.Path {
+            Data = Geometry.Parse(path), Stroke = brush, Fill = kind=="brand" ? brush : null,
+            StrokeThickness = 1.45, StrokeLineJoin = PenLineJoin.Round,
+            StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
+            Width = size, Height = size, Stretch = Stretch.Uniform, VerticalAlignment = VerticalAlignment.Center
+        };
+    }
+
+    private FrameworkElement GuideMotion(RotateTransform rotation)
+    {
+        var stage = new Grid { Background = colors.Recess, Height = 126, ClipToBounds = true };
+        var arc = new Ellipse { Width=105, Height=105, Stroke=colors.Edge, StrokeThickness=1,
+            StrokeDashArray=new DoubleCollection([4,4]), HorizontalAlignment=HorizontalAlignment.Center };
+        stage.Children.Add(arc);
+        var art = GuideIcon("pad",colors.Accent,65);
+        art.HorizontalAlignment = HorizontalAlignment.Center;
+        art.RenderTransform = rotation; art.RenderTransformOrigin = new Point(.5,.5);
+        stage.Children.Add(art);
+        var label = Text("0°  →  60°  →  0°",12,colors.Muted,digits:true,align:TextAlignment.Center);
+        label.VerticalAlignment = VerticalAlignment.Bottom; label.Margin = new Thickness(0,0,0,5);
+        stage.Children.Add(label);
+        if(SystemParameters.ClientAreaAnimation)
+        {
+            var motion=new DoubleAnimationUsingKeyFrames { Duration=TimeSpan.FromSeconds(5),RepeatBehavior=RepeatBehavior.Forever };
+            foreach(var p in new[]{(0d,0d),(1d,0d),(2.1,60d),(3.1,60d),(4.2,0d),(5d,0d)})
+                motion.KeyFrames.Add(new EasingDoubleKeyFrame(p.Item2,KeyTime.FromTimeSpan(TimeSpan.FromSeconds(p.Item1)),
+                    new SineEase{EasingMode=EasingMode.EaseInOut}));
+            rotation.BeginAnimation(RotateTransform.AngleProperty,motion);
+        }
+        return new Border { Child=stage, BorderBrush=colors.Edge, BorderThickness=new Thickness(1),CornerRadius = new CornerRadius(12) };
     }
 }

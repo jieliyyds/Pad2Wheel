@@ -18,21 +18,8 @@ internal static partial class GameConfig
     private static readonly Regex WheelBlock = new(
         """<RawGameControllerInputMappingProfile\b(?=[^>]*\bUserFacingName="IDS_CustomWheelProfile_1")[^>]*>[\s\S]*?</RawGameControllerInputMappingProfile>""",
         RegexOptions.CultureInvariant);
-    private static readonly Regex SlotId = new("""(?<=\sId=")[^"]+(?=")""", RegexOptions.CultureInvariant);
     private static readonly Regex SiiLine = new(
         """(?m)^(?<prefix>[ \t]*config_lines\[[0-9]+\]:[ \t]*")(?<key>(?:device|constant|input|mix) \w+) (?<value>[^"\r\n]*)"(?<suffix>[ \t]*)(?=\r?$)""");
-    private static readonly Regex JoyTerm = new(@"\bjoy\.[a-zA-Z0-9_]+\b");
-    private static readonly Regex PhysicalTerm = new(@"\b(?!joy\.)[a-zA-Z][a-zA-Z0-9_]*\.[a-zA-Z0-9_]+\b");
-    private static readonly string[] TruckKeys = """
-        input:j_steer input:j_throttle input:j_brake constant:c_steer_func constant:c_steer_dz
-        constant:c_throt_dz constant:c_brake_dz constant:c_jzthrottle constant:c_jzbrake
-        constant:c_jithrottle constant:c_jibrake constant:c_rsteersens constant:c_ff_enabled
-        mix:activate mix:camreset mix:cruiectrl mix:light mix:hblight mix:advzoomout mix:cstm_mod_1
-        mix:photo_mode mix:menu mix:advmouse mix:navmap mix:flasher4way mix:horn mix:camzoom
-        mix:gear0 mix:camcycle mix:cam1 mix:wipers mix:parkingbrake mix:lblinker mix:attach
-        mix:rblinker mix:engine mix:gear1 mix:gear2 mix:gear3 mix:gear4 mix:gear5 mix:gear6 mix:gear7
-        """.Split((char[])null, StringSplitOptions.RemoveEmptyEntries).Select(k => k.Replace(':', ' ')).ToArray();
-
     internal static string FileName(GameProfile game) => game.Id switch
     {
         "fh4" => ForzaFile,
@@ -127,116 +114,36 @@ internal static partial class GameConfig
         file.Flush(true);
     }
 
-    internal static byte[] Rewrite(GameProfile game, byte[] original, int axes = 0)
+    internal static byte[] Rewrite(GameProfile game, byte[] original, int axes)
     {
+        _ = FileName(game);
+        if (axes is <1 or >7) throw new InvalidOperationException("请勾选要修改的方向盘轴。");
         var bom = Encoding.UTF8.Preamble;
         bool hasBom = original.AsSpan().StartsWith(bom);
         string source = Utf8.GetString(original.AsSpan(hasBom ? bom.Length : 0));
-        string result = game.Id == "fh4" ? axes == 0 ? ReplaceForza(source) : PatchForza(source,axes) : ReplaceTruck(source,axes);
+        string result = game.Id == "fh4" ? PatchForza(source,axes) : PatchTruck(source,axes);
         byte[] encoded = Utf8.GetBytes(result);
         return hasBom ? [.. bom, .. encoded] : encoded;
     }
 
-    private static string ReplaceForza(string source)
+    private static string PatchTruck(string source, int axes)
     {
-        const string name = "IDS_CustomWheelProfile_1";
-        var xml = XDocument.Parse(source);
-        var slots = xml.Descendants("RawGameControllerInputMappingProfile")
-            .Where(e => (string)e.Attribute("UserFacingName") == name).ToArray();
-        var match = WheelBlock.Matches(source);
-        if (slots.Length != 1 || match.Count != 1 ||
-            !Guid.TryParse((string)slots[0].Attribute("Id"), out _) ||
-            !XNode.DeepEquals(slots[0], XElement.Parse(match[0].Value)))
-            throw new InvalidOperationException("没找到唯一的「自定义方向盘配置文件 1」。");
-        string template = Asset("ForzaWheel.xml").TrimEnd();
-        string endOfLine = source.Contains("\r\n") ? "\r\n" : "\n";
-        string originalId = (string)slots[0].Attribute("Id");
-        template = SlotId.Replace(template, _ => originalId, 1).ReplaceLineEndings(endOfLine);
-        string result = source[..match[0].Index] + template + source[(match[0].Index + match[0].Length)..];
-        _ = XDocument.Parse(result);
-        return result;
-    }
-
-    private static string ReplaceTruck(string source, int axes)
-    {
-        if (!source.StartsWith("SiiNunit", StringComparison.Ordinal))
-            throw new InvalidOperationException("请选择游戏生成的明文 controls.sii。");
+        ValidateTruck(source);
         var rows = SiiLine.Matches(source).ToLookup(m => m.Groups["key"].Value);
-        string device = rows["device joy"].SingleOrDefault()?.Groups["value"].Value ?? "";
-        if (!Regex.IsMatch(device, @"\|\{BEAD1234-[0-9A-F-]+\}", RegexOptions.IgnoreCase))
-            throw new InvalidOperationException("请先进《欧卡 2》选择「键盘 + vJoy Device」，退出游戏后再导入。");
-
-        var rules = SiiLine.Matches(Asset("TruckBindings.sii")).ToDictionary(m => m.Groups["key"].Value, m => m.Groups["value"].Value);
-        string[] axisKeys = ["input j_steer","input j_throttle","input j_brake"];
-        if (axes != 0) rules = axisKeys.Where((key,i) => (axes & (1 << i)) != 0).ToDictionary(key=>key, key=>rules[key]);
-        if ((axes == 0 ? TruckKeys : rules.Keys.ToArray()).Any(key => rows[key].Count() != 1 || !rules.ContainsKey(key)))
-            throw new InvalidOperationException("这份 controls.sii 缺少所需的控制项，或存在重复项。");
+        var template = SiiLine.Matches(Asset("TruckBindings.sii")).ToDictionary(m => m.Groups["key"].Value, m => m.Groups["value"].Value);
+        string[] keys = ["input j_steer","input j_throttle","input j_brake"];
+        var wanted = keys.Where((key,i) => (axes & (1 << i)) != 0).ToDictionary(key=>key,key=>template[key]);
+        if (wanted.Keys.Any(key => rows[key].Count() != 1))
+            throw new InvalidOperationException("这份 controls.sii 缺少所选轴，或存在重复轴。");
 
         return SiiLine.Replace(source, match =>
         {
             string key = match.Groups["key"].Value;
-            if (!rules.TryGetValue(key, out string template)) return match.Value;
-            string value = match.Groups["value"].Value;
-            if (key.StartsWith("mix ", StringComparison.Ordinal))
-                template = MergeBinding(value, template);
-            else if (key.StartsWith("input ", StringComparison.Ordinal) && value.Length > 2 &&
-                !Regex.IsMatch(value, @"^\x60joy\.[a-zA-Z0-9_]+\x60$"))
-                throw new InvalidOperationException("转向或扳机轴已绑定其他设备，请先切换为 vJoy。");
-            return match.Groups["prefix"].Value + key + " " + template + "\"" + match.Groups["suffix"].Value;
+            if (!wanted.TryGetValue(key, out string value)) return match.Value;
+            string previous = match.Groups["value"].Value;
+            if (previous.Length != 0 && previous != "``" && !Regex.IsMatch(previous, @"^\x60joy\.[a-zA-Z0-9_]+\x60$"))
+                throw new InvalidOperationException("所选轴已绑定其他设备或无法识别，请在游戏里核对。");
+            return match.Groups["prefix"].Value + key + " " + value + "\"" + match.Groups["suffix"].Value;
         });
     }
-
-    private static List<(string Separator, string Term)> Terms(string expression)
-    {
-        var terms = new List<(string, string)>();
-        int start = 0, depth = 0;
-        string separator = "";
-        for (int i = 0; i < expression.Length; i++)
-        {
-            if (expression[i] == '(') depth++;
-            else if (expression[i] == ')') depth--;
-            else if (expression[i] == '|' && depth == 0)
-            {
-                terms.Add((separator, expression[start..i].Trim()));
-                int end = i + 1;
-                if (end < expression.Length && expression[end] == '|') end++;
-                separator = expression[i..end];
-                start = end;
-                i = end - 1;
-            }
-            if (depth < 0) throw new InvalidOperationException("欧卡按键公式的括号不完整。");
-        }
-        if (depth != 0) throw new InvalidOperationException("欧卡按键公式的括号不完整。");
-        terms.Add((separator, expression[start..].Trim()));
-        return terms;
-    }
-
-    private static string MergeBinding(string original, string template)
-    {
-        if (original.Length < 2 || original[0] != (char)96 || original[^1] != (char)96)
-            throw new InvalidOperationException("欧卡按键表达式格式不受支持。");
-        var desired = Terms(template[1..^1]).Where(item => JoyTerm.IsMatch(item.Term)).ToArray();
-        var terms = Terms(original[1..^1]);
-        if (terms.Any(t => JoyTerm.IsMatch(t.Term) && PhysicalTerm.IsMatch(t.Term)))
-            throw new InvalidOperationException("发现游戏手柄和键鼠共用的组合键，请保留此文件并手动调整该组合键。");
-        if (desired.Length == 0 && !terms.Any(item => JoyTerm.IsMatch(item.Term))) return original;
-        int index = terms.FindIndex(item => JoyTerm.IsMatch(item.Term));
-        if (index >= 0)
-        {
-            string separator = terms[index].Separator;
-            terms.RemoveAll(item => JoyTerm.IsMatch(item.Term));
-            if (desired.Length > 0) terms.Insert(index, (separator, desired.Single().Term));
-        }
-        else
-        {
-            index = terms.FindIndex(item => item.Term.StartsWith("semantical.", StringComparison.Ordinal));
-            if (index < 0) index = terms.Count;
-            var item = desired.Single();
-            terms.Insert(index, (item.Separator.Length == 0 ? "|" : item.Separator, item.Term));
-        }
-        if (terms.Count == 0) throw new InvalidOperationException("无法保留原有欧卡按键组合。");
-        return (char)96 + terms[0].Term + string.Concat(terms.Skip(1).Select(t => $" {t.Separator} {t.Term}")) + (char)96;
-    }
-
-
 }

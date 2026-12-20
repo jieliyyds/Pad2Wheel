@@ -7,7 +7,7 @@ internal sealed partial class MainWindow
 {
     private void AddGlobalGrip()
     {
-        var box = Panel(canvas, 42, 476, 1516, 119);
+        var box = Panel(canvas, 42, 444, 1516, 119);
         StretchPanel(box,.19);
         AnchorY((FrameworkElement)box.Parent,.48);
         Add(box, Text("握把反馈", 22, strong:true), 23, 16, 285);

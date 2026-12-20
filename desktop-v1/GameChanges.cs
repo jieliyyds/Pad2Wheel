@@ -1,7 +1,9 @@
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using System.Xml;
 using System.Xml.Linq;
+using System.Text.RegularExpressions;
 
 namespace G7Pro;
 
@@ -63,47 +65,28 @@ internal static partial class GameConfig
         return list.ToArray();
     }
 
-    // Axes mask: 1 = X, 2 = Y, 4 = Z. Zero is the explicitly requested legacy template.
+    // Only 1 = X, 2 = Y, 4 = Z are allowed. Old snapshots remain on disk, but
+    // applying a whole snapshot can overwrite edits unrelated to these axes.
     internal static Preview Prepare(GameProfile game, string path, string root, int axes, Backup restore = null)
     {
         path = Path.GetFullPath(path);
         SafePath(Path.GetDirectoryName(path));
-        if (!Path.GetFileName(path).Equals(FileName(game), StringComparison.OrdinalIgnoreCase) || axes is <0 or >7)
-            throw new InvalidOperationException("配置文件名或轴无效。");
+        if (restore is not null)
+            throw new InvalidOperationException("本版保留历史备份，不覆盖式还原游戏配置。");
+        if (!Path.GetFileName(path).Equals(FileName(game), StringComparison.OrdinalIgnoreCase) || axes is <1 or >7)
+            throw new InvalidOperationException("配置文件名无效，或未勾选方向盘轴。");
         var before = ReadFile(path);
-        byte[] after;
-        if (restore != null)
-        {
-            if (!Backups(path,root).Contains(restore)) throw new InvalidOperationException("备份不属于所选配置。");
-            after = ReadFile(restore.File);
-            if (restore.Digest != null && Hash(after) != restore.Digest)
-                throw new InvalidOperationException("备份内容已变更，停止还原。");
-            if (game.Id == "fh4")
-            {
-                if (Slot(Utf8.GetString(before).TrimStart('\uFEFF')).Attribute("Id")?.Value !=
-                    Slot(Utf8.GetString(after).TrimStart('\uFEFF')).Attribute("Id")?.Value)
-                    throw new InvalidOperationException("存档槽位已改变，停止还原。");
-            }
-            else
-            {
-                ValidateTruck(Utf8.GetString(before).TrimStart('\uFEFF'));
-                ValidateTruck(Utf8.GetString(after).TrimStart('\uFEFF'));
-            }
-        }
-        else
-        {
-            if (game.Id == "fh4" && axes == 0 && (string)Slot(Utf8.GetString(before).TrimStart('\uFEFF')).Attribute("PrimaryDeviceVidPid")
-                != (string)XElement.Parse(Asset("ForzaWheel.xml")).Attribute("PrimaryDeviceVidPid"))
-                throw new InvalidOperationException("不会用整套模板覆盖其他方向盘。请先在游戏内为 vJoy 建立自定义方向盘 1。");
-            after = Rewrite(game,before,axes);
-        }
+        var after = Rewrite(game,before,axes);
         if (after.Length > MaxBytes) throw new InvalidOperationException("结果过大。");
-        return new(game,path,root,before,after,axes,restore);
+        return new(game,path,root,before,after,axes,null);
     }
 
     // Require identical bytes to the preview even if Steam or another editor wrote after review.
     internal static bool Commit(Preview plan, Func<string,bool> running = null)
     {
+        if (plan.Restore is not null || plan.Axes is <1 or >7 ||
+            !Rewrite(plan.Game,plan.Before,plan.Axes).AsSpan().SequenceEqual(plan.After))
+            throw new InvalidOperationException("只能写入已预览的方向盘轴，不能覆盖整份配置。");
         running ??= Running;
         using var mutex = new Mutex(false, @"Local\OpenBot.G7Pro.GameConfiguration");
         try { if (!mutex.WaitOne(0)) throw new InvalidOperationException("另一项游戏配置操作正在进行。"); }
@@ -155,9 +138,34 @@ internal static partial class GameConfig
     {
         var devices = SiiLine.Matches(source).Where(m => m.Groups["key"].Value == "device joy").ToArray();
         if (!source.StartsWith("SiiNunit", StringComparison.Ordinal) || devices.Length != 1 ||
-            !devices[0].Groups["value"].Value.Contains("|{BEAD1234-",StringComparison.OrdinalIgnoreCase))
+            !Regex.IsMatch(devices[0].Groups["value"].Value, @"\|\{BEAD1234-[0-9A-F-]+\}[ \t]*\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
             throw new InvalidOperationException("请先在欧卡 2 选择键盘 + vJoy，并退出游戏。");
     }
+    // Recover exactly the original span of a selected Value without serializing the wheel
+    // profile (which would normalize all of its unrelated bindings and comments).
+    private static (int Start, int Length) AxisSpan(string xml, XElement value)
+    {
+        var line = (IXmlLineInfo)value;
+        int start = 0;
+        for (int current = 1; current < line.LineNumber; ++current)
+        {
+            int lineBreak = xml.IndexOfAny(['\r','\n'],start);
+            if (lineBreak < 0) throw new InvalidOperationException("无法定位要写入的方向盘轴。");
+            start = lineBreak + 1;
+            if (xml[lineBreak] == '\r' && start < xml.Length && xml[start] == '\n') ++start;
+        }
+        start += line.LinePosition - 1;
+        if (start > 0 && xml[start - 1] == '<') --start;
+        var raw = AxisValue.Match(xml,start);
+        if (!raw.Success || raw.Index != start || !XNode.DeepEquals(value,XElement.Parse(raw.Value,LoadOptions.PreserveWhitespace)))
+            throw new InvalidOperationException("无法安全确认要写入的方向盘轴。");
+        return (start,raw.Length);
+    }
+
+    private static readonly Regex AxisValue = new(
+        """\G<Value\b(?:[^<>"']|"[^"]*"|'[^']*')*?(?:/>|>[\s\S]*?</Value\s*>)""",
+        RegexOptions.CultureInvariant,TimeSpan.FromSeconds(2));
+
     private static string PatchForza(string source, int axes)
     {
         var slot = Slot(source);
@@ -165,9 +173,10 @@ internal static partial class GameConfig
         if ((string)slot.Attribute("PrimaryDeviceVidPid") != (string)template.Attribute("PrimaryDeviceVidPid"))
             throw new InvalidOperationException("请先在游戏内为 vJoy 建立自定义方向盘 1；不能覆盖其他实体方向盘。");
         var match = WheelBlock.Match(source);
-        var target = XElement.Parse(match.Value, LoadOptions.PreserveWhitespace);
+        var target = XElement.Parse(match.Value, LoadOptions.PreserveWhitespace | LoadOptions.SetLineInfo);
         XElement Context(XElement item) => item.Elements("Context").Single(e => (string)e.Attribute("Context") == "0");
         var context = Context(target);
+        var edits = new List<(int Start, int Length, string Replacement)>();
         foreach (var (bit,key) in new[] { (1,"2"),(2,"0"),(4,"1") })
         {
             if ((axes & bit) == 0) continue;
@@ -180,13 +189,19 @@ internal static partial class GameConfig
             var chosen = values.FirstOrDefault(v => v.HasElements) ?? values.Last();
             if (!XNode.DeepEquals(chosen.Elements().SingleOrDefault(),replacement.Elements().Single()))
             {
-                if (chosen.HasElements) chosen.Elements().Single().ReplaceWith(new XElement(replacement.Elements().Single()));
-                else chosen.Add(new XElement(replacement.Elements().Single()));
+                var span = AxisSpan(match.Value,chosen);
+                var revised = new XElement(chosen);
+                if (revised.HasElements) revised.Elements().Single().ReplaceWith(new XElement(replacement.Elements().Single()));
+                else revised.Add(new XElement(replacement.Elements().Single()));
+                string value = revised.ToString(SaveOptions.DisableFormatting)
+                    .ReplaceLineEndings(match.Value.Contains("\r\n") ? "\r\n" : "\n");
+                edits.Add((match.Index + span.Start,span.Length,value));
             }
         }
-        if (XNode.DeepEquals(slot,XElement.Parse(target.ToString(SaveOptions.DisableFormatting)))) return source;
-        var block = target.ToString(SaveOptions.DisableFormatting).ReplaceLineEndings(source.Contains("\r\n") ? "\r\n" : "\n");
-        var result = source[..match.Index]+block+source[(match.Index+match.Length)..];
+        if (edits.Count == 0) return source;
+        string result = source;
+        foreach (var (start,length,value) in edits.OrderByDescending(e => e.Start))
+            result = result[..start]+value+result[(start+length)..];
         _ = Slot(result);
         return result;
     }

@@ -1,0 +1,148 @@
+// In-process WPF acceptance: uses temporary profiles, sends no user input to a game.
+using System.IO;
+using System.Windows.Input;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+
+namespace G7Pro;
+internal static class GuideTests
+{
+    static string report;
+    static IEnumerable<DependencyObject> All(DependencyObject root)
+    {
+        yield return root;
+        foreach(var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+            foreach(var item in All(child)) yield return item;
+    }
+    static void Check(bool b,string what){if(!b)throw new Exception(what); File.AppendAllText(report,"PASS: "+what+Environment.NewLine);}
+
+    internal static int Run(string folder)
+    {
+        string root=Path.Combine(folder,"guide-"+Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
+        report=Path.Combine(root,"result.txt");
+        var app=Application.Current;app.ShutdownMode=ShutdownMode.OnExplicitShutdown;
+        try
+        {
+            foreach(string close in new[]{"完成指引","跳过","×","Esc"})
+            {
+                string local=Path.Combine(root,Guid.NewGuid().ToString("N"));
+                var store=new Profiles(local);
+                var main=new MainWindow(store,true);
+                Check(store.NeedsSetupGuide(), "empty profile prompts");
+                Exception failure=null; bool visited=false;
+                app.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(()=>{
+                    var d=Guide();
+                    try{
+                        void Click(string text)=>All(d).OfType<Button>().Single(b=>b.Content as string==text).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        void Has(string label) => Check(All(d).OfType<TextBlock>().Any(b=>b.Text.Contains(label)), label);
+                        void Shot(string key)
+                        {
+                            d.UpdateLayout();
+                            var c=(FrameworkElement)d.Content;
+                            var bmp=new RenderTargetBitmap((int)d.Width,(int)d.Height,96,96,PixelFormats.Pbgra32);
+                            bmp.Render(c);
+                            var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bmp));
+                            using var f=File.Create(Path.Combine(root,key+".png"));encoder.Save(f);
+                        }
+                        Has("先让游戏认出");
+                        if(close=="完成指引"){
+                            Shot("01-environment");Click("下一步  ›");Has("只用 G7");Shot("02-assign");
+                            Click("下一步  ›");Has("慢慢向右转约 60°");Shot("03-g7");Click("手机转向");Has("不用右转 60°");Shot("03-phone");
+                            Click("‹  上一步");Has("只用 G7");Click("下一步  ›");Click("下一步  ›");Has("校准完成，不代表游戏已经绑好方向盘");
+                            Has("仅 Steam《地平线 4》和《欧卡 2》");Has("这是独立体验");
+                            Check(!All(d).OfType<Button>().Any(b=>b.Content as string == "打开游戏配置  ›"),"isolated first-run never opens real game configuration");
+                            Shot("04-game");
+                            d.Width=508; d.Height=378; d.UpdateLayout();
+                            var scroller=All(d).OfType<ScrollViewer>().Single();
+                            Check(scroller.ExtentHeight>scroller.ViewportHeight,"compact viewport scrolls instead of clipping");
+                            var finish=All(d).OfType<Button>().Single(b=>b.Content as string=="完成指引");
+                            Check(finish.IsVisible && finish.ActualHeight>0,"compact viewport retains fixed footer");
+                        }
+                        visited=true; if(close=="Esc"){var key=new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(d),0,Key.Escape){RoutedEvent=Keyboard.PreviewKeyDownEvent};d.RaiseEvent(key);}
+                        else Click(close);
+                    }catch(Exception e){failure=e; d.Close();}
+                }));
+                main.FirstRun();if(failure!=null)throw failure;
+                Check(visited && !new Profiles(local).NeedsSetupGuide(),close+" persists across relaunch");
+                Check(Directory.GetFiles(local).Select(Path.GetFileName).SequenceEqual(new[]{"welcome-guide.seen"}),"no device, game or preference rewrite");
+                bool reopened=false;
+                app.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,new Action(()=>{
+                    var d=Guide();reopened=true;d.Close();
+                }));
+                main.SetupChecklist();Check(reopened,"manual settings entry reopens");
+            }
+            foreach(var f in new[]{"settings.json","devices.json","game-custom.json"}){
+                var p=Path.Combine(root,Path.GetFileNameWithoutExtension(f));Directory.CreateDirectory(p);
+                var path=Path.Combine(p,f);File.WriteAllText(path,"{}");
+                var s=new Profiles(p);Check(!s.NeedsSetupGuide()&&File.ReadAllText(path)=="{}","preserve pre-existing "+f);
+            }
+            foreach(var scenario in new[] {
+                ("● 三轴 · 16 键",new GuideDrivers.Card("已开启 · 两个当前路径获准","实测夹具注入",GuideDrivers.State.Ready),
+                    "设备 1 · 三轴 · 16 键","两个当前路径获准",0),
+                ("未安装 vJoy",GuideDrivers.HidHideFailure(false,true,2),"未检测到","未检测到",2),
+                ("● 三轴 · 12 键",GuideDrivers.HidHideFailure(true,true,2),"需要配置","驱动未响应",0),
+                ("vJoy 设备被其他程序占用",GuideDrivers.HidHideFailure(false,false,5),"设备被其他程序占用","暂无法确认",0)
+            })
+            {
+                var receiver=new MainWindow(new Profiles(Path.Combine(root,"status")),true);
+                var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(50)};
+                int tries=0; bool match=false;
+                timer.Tick+=(_,_)=>{
+                    var d=app.Windows.Cast<Window>().FirstOrDefault(w=>w.IsVisible && w.Title.Contains("首次使用指南"));
+                    if(d==null)return;
+                    var labels=All(d).OfType<TextBlock>().Select(b=>b.Text).ToArray();
+                    match=labels.Any(label=>label.Contains(scenario.Item3)) && labels.Any(label=>label.Contains(scenario.Item4)) &&
+                        All(d).OfType<Button>().Count(b=>b.Content as string=="打开官方下载  ↗")==scenario.Item5;
+                    if(match|| ++tries>100){timer.Stop();d.Close();}
+                };
+                timer.Start();receiver.SetupChecklist(false,()=>scenario.Item1,()=>scenario.Item2);timer.Stop();
+                Check(match,"vJoy / HidHide independent evidence and exact download affordance: "+scenario.Item3+" / "+scenario.Item4);
+            }
+            var routeRoot=Path.Combine(root,"open-game-config");
+            var routeWindow=new MainWindow(new Profiles(routeRoot),true);
+            bool routeCalled=false;
+            Exception routeFailure=null;
+            app.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,new Action(()=>{
+                var d=Guide();
+                try {
+                    for(int i=0;i<3;i++)
+                        All(d).OfType<Button>().Single(b=>b.Content as string=="下一步  ›").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    All(d).OfType<Button>().Single(b=>b.Content as string=="打开游戏配置  ›").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                }catch(Exception ex){routeFailure=ex;d.Close();}
+            }));
+            routeWindow.SetupChecklist(true,openGameChooser:()=>{
+                Check(!app.Windows.Cast<Window>().Any(w=>w.IsVisible && w.Title.Contains("首次使用指南")),
+                    "normal guide closes before requesting real game chooser");
+                routeCalled=true;
+            });
+            if(routeFailure is not null)throw routeFailure;
+            Check(routeCalled && Directory.GetFiles(routeRoot).Select(Path.GetFileName).SequenceEqual(new[]{"welcome-guide.seen"}),
+                "open game chooser does not write profiles or game files");
+            VerifyRules();
+            Check(MainWindow.VerifyGuidePlacement(),"centering, negative monitor origin, scaling and clamps");
+            return 0;
+        }
+        catch(Exception err){File.AppendAllText(report,err.ToString());return 1;}
+    }
+
+    private static Window Guide() => Application.Current.Windows.Cast<Window>().Single(w=>w.IsVisible && w.Title.Contains("首次使用指南"));
+
+    private static void VerifyRules()
+    {
+        string main = @"\Device\HarddiskVolume3\Pad2Wheel.exe", motion = @"\Device\HarddiskVolume3\G7Pro.Motion.exe";
+        var normal = new HideRules(true,false,[main,motion],["fixture"]);
+        var inverted = new HideRules(true,true,[@"\Device\HarddiskVolume3\forzahorizon4.exe"],["fixture"]);
+        Check(GuideDrivers.HidHideRules(normal,main,motion).Tone == GuideDrivers.State.Ready,"normal HidHide allowlist with both current executable paths");
+        Check(GuideDrivers.HidHideRules(inverted,main,motion).Tone == GuideDrivers.State.Ready,"inverse HidHide list permits unlisted current apps");
+        Check(GuideDrivers.HidHideRules(normal with { Apps = [main] },main,motion).Detail.Contains("体感组件：未获准"),"different extracted motion path not assumed allowed");
+        Check(GuideDrivers.HidHideRules(inverted with { Apps = [main] },main,motion).Detail.Contains("Pad2Wheel：未获准"),"inverse list excludes explicitly listed current app");
+        Check(GuideDrivers.HidHideRules(normal,main,null).Detail.Contains("体感组件：无法确认"),"unknown actual path never reported missing");
+        Check(GuideDrivers.HidHideRules(normal with { Active = false },main,motion).Status.Contains("未开启"),"driver present but hiding off");
+        Check(GuideDrivers.HidHideRules(normal with { Devices = [] },main,motion).Status.Contains("未选"),"hiding on without targeted device not reported effective");
+        Check(GuideDrivers.HidHideFailure(false,true,32).Status.Contains("正被占用"),"driver sharing violation not reported absent");
+        Check(GuideDrivers.HidHideFailure(false,false,2).Status.Contains("无法确认"),"missing registry access does not imply not installed");
+    }
+}

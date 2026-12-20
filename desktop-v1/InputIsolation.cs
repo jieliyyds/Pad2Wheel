@@ -44,7 +44,7 @@ internal sealed class HidHide : IHideRules
             2 or 3 => "未检测到已运行的 HidHide。若已安装，请按安装提示重启。",
             32 or 33 => "HidHide 正被占用，请先关闭它的设置窗口。",
             _ => "暂时无法读取 HidHide，请关闭它的设置窗口后重试（Windows " + error + "）。"
-        });
+        }, new Win32Exception(error));
     }
 
     internal static string NativePath(string path)

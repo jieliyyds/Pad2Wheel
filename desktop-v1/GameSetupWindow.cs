@@ -23,9 +23,9 @@ internal sealed partial class MainWindow
         if (game.Id is "fh4" or "ets2")
         {
             Add(binding, Text("游戏配置", 22, strong: true), 24, 16, 460);
-            Add(binding, Action("预览游戏配置变更", () => OpenGameConfig(game, false), true), 24, 51, 231, 38);
-            Add(binding, Action("浏览备份与还原", () => OpenGameConfig(game, true)), 270, 51, 233, 38);
-            Add(binding, Text("可选 · 只改游戏文件。已有自定义键位可跳过。", 13, colors.Muted), 24, 99, 480, 26);
+            Add(binding, Action("写入游戏配置…", () => OpenGameConfig(game), true), 24, 51, 231, 38);
+            Add(binding, Text("保留本地快照 · 本版不覆盖式还原", 12, colors.Muted), 272, 62, 229, 25);
+            Add(binding, Text("先预览，确认后才写入；只修改勾选的方向盘轴。", 13, colors.Muted), 24, 99, 480, 26);
         }
         else
         {
@@ -254,17 +254,17 @@ internal sealed partial class MainWindow
         Banner(message);
     }
 
-    private async void OpenGameConfig(GameProfile game, bool restore)
+    private async void OpenGameConfig(GameProfile game)
     {
         try
         {
             if (engine.Busy) { Banner("请先安全停止，再核对游戏文件。"); return; }
-            if (GameConfig.Running(game.Process)) { Banner("请完全退出游戏，再导入或还原配置。"); return; }
+            if (GameConfig.Running(game.Process)) { Banner("请完全退出游戏，再导入配置。"); return; }
             var matches = await Task.Run(() => GameConfig.Discover(game));
             if (closing) return;
-            var dialog = Dialog(restore ? "还原游戏配置" : "导入游戏配置", 660, 365);
+            var dialog = Dialog("导入方向盘轴", 660, 365);
             var body = (Canvas)dialog.Content;
-            Add(body, Text(restore ? "选择要还原的游戏存档，下一步选择快照。" : "请核对账号与存档路径，下一步预览差异。", 15),
+            Add(body, Text("请核对账号与存档路径。下一步先预览，确认前不会写入。", 15),
                 24, 66, 604, 35);
             var options = new ListBox { DisplayMemberPath = nameof(ConfigChoice.Label), FontSize = 14, ItemsSource = matches.Select(ConfigChoice.From).ToList() };
             ScrollViewer.SetHorizontalScrollBarVisibility(options, ScrollBarVisibility.Auto);
@@ -277,10 +277,9 @@ internal sealed partial class MainWindow
                 if (options.SelectedItem is not ConfigChoice entry) return;
                 try
                 {
-                    if (!ReviewChange(dialog,game,entry.Path,restore)) return;
+                    if (!ReviewChange(dialog,game,entry.Path)) return;
                     dialog.Close();
-                    Banner(restore ? "已还原。操作前版本也已保存，可再次选择恢复。" :
-                        "已保存并复核。请进游戏确认方向与油刹；如不合适，可从备份还原。");
+                    Banner("已保存并复核勾选的轴。请进游戏确认方向与油刹。本地快照已保留。");
                 }
                 catch (Exception error) { note.Text = ConfigError(error); }
             }, true);

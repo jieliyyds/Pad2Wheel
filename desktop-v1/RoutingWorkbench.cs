@@ -54,7 +54,9 @@ internal sealed partial class MainWindow
         RefreshDevices(Snapshot);
     }
     private double sourceOffset, slotsOffset;
-    private Button saveDraft;
+    private Button saveDraft, saveHelp;
+    private Border draftNotice;
+    private System.Windows.Threading.DispatcherTimer draftNoticeTimer;
     private bool inDiagram;
     private string pendingFocus;
     private TextBlock draftNote;
@@ -80,11 +82,87 @@ internal sealed partial class MainWindow
         return true;
     }
 
+    private void ResolveDraftLock()
+    {
+        if (changingHost || clearing || draft?.Dirty != true) return;
+        if (engine.Busy) { StopDialog(exit: false); return; }
+        if (phoneHost != null) OpenPhonePanelForDraft();
+    }
+
+    private string DraftSaveReason(out string action)
+    {
+        action = null;
+        if (!ReferenceEquals(draft.Original, Map)) return "底座配置已变更，请放弃旧草稿后重新分配。";
+        if (draft.Error != null) return draft.Error;
+        if (changingHost || clearing) return "正在切换连接或停止，请稍候再保存。";
+        if (engine.Busy)
+        {
+            action = "打开安全停止";
+            return "底座仍在运行。请先安全停止，完成后在这里重新点保存。";
+        }
+        var pairing = phoneHost;
+        if (pairing == null) return null;
+        action = "去关闭配对";
+        return pairing.Connected ? "手机已连接。先手动关闭配对，再返回保存。" :
+            pairing.HasPaired ? "手机已断开，但配对仍在运行。关闭配对后再保存。" :
+            "手机配对还在等待扫码。先关闭配对，再返回保存。";
+    }
+
+    private void DismissDraftSaveNotice()
+    {
+        draftNoticeTimer?.Stop();
+        draftNoticeTimer = null;
+        if (draftNotice?.Parent is System.Windows.Controls.Panel parent) parent.Children.Remove(draftNotice);
+        draftNotice = null;
+    }
+
+    private void ShowDraftSaveNotice(string reason, string action)
+    {
+        DismissDraftSaveNotice();
+        var body = new Canvas { Width = 446, Height = 132 };
+        draftNotice = new Border
+        {
+            Background = colors.Panel, BorderBrush = colors.Warm, BorderThickness = new Thickness(3, 1, 1, 1),
+            CornerRadius = new CornerRadius(10), Child = body
+        };
+        var warning = Text("暂时不能保存", 18, colors.Warm, strong: true);
+        Add(body, warning, 16, 12, 352, 29);
+        Add(body, Text(reason, 15, colors.Ink), 16, 45, 406, 49);
+        var close = PitAction(body, "×", DismissDraftSaveNotice, 397, 8, 40, 35);
+        close.ToolTip = "关闭保存提示";
+        AutomationProperties.SetName(close, "关闭保存提示");
+        Identify(close, "save-notice-close");
+        if (action != null)
+            Identify(PitAction(body, action, () =>
+            {
+                DismissDraftSaveNotice();
+                if (DraftSaveReason(out var current) is { } next)
+                {
+                    if (current == action) ResolveDraftLock();
+                    else ShowDraftSaveNotice(next, current);
+                }
+            }, 266, 90, 168, 32), "save-notice-action");
+        System.Windows.Controls.Panel.SetZIndex(draftNotice, 99);
+        Add(canvas, draftNotice, 1105, 95, 451, 134);
+        AutomationProperties.SetLiveSetting(warning, AutomationLiveSetting.Polite);
+        AutomationProperties.SetName(warning, "暂时不能保存：" + reason);
+        System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(warning)
+            ?.RaiseAutomationEvent(System.Windows.Automation.Peers.AutomationEvents.LiveRegionChanged);
+        draftNoticeTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(7) };
+        draftNoticeTimer.Tick += (_, _) => DismissDraftSaveNotice();
+        draftNoticeTimer.Start();
+    }
+
     private void ReviewDraft()
     {
         var pending = draft;
-        if (Locked) { Banner("保存前请在底座停止并关闭配对。"); return; }
-        if (pending.Error != null) { Banner(pending.Error); return; }
+        if (pending?.Dirty != true) return;
+        if (DraftSaveReason(out var action) is { } reason)
+        {
+            ShowDraftSaveNotice(reason, action);
+            return;
+        }
+        DismissDraftSaveNotice();
         var popup = Dialog("保存分配  /  核对变化", 760, 536);
         var body = (Canvas)popup.Content;
         Add(body, Text("仅更新本软件的设备分配。不会修改驱动、游戏文件或自动连接设备。", 16), 24, 73, 710, 45);
@@ -119,6 +197,7 @@ internal sealed partial class MainWindow
 
     private void Devices()
     {
+        DismissDraftSaveNotice();
         if (draft != null && !draft.Dirty && !ReferenceEquals(draft.Original, Map)) draft = null;
         draft ??= new RoutingDraft(Map) { Diagram = inDiagram };
         roleStatus.Clear();
@@ -151,13 +230,15 @@ internal sealed partial class MainWindow
         reset.Background = reset.BorderBrush = Brushes.Transparent;
         var undo = PitAction(bar, "撤销", () => History(-1), 1104, 15, 94, 42);
         var redo = PitAction(bar, "重做", () => History(1), 1207, 15, 94, 42);
+        saveHelp = PitAction(bar, "", ResolveDraftLock, 735, 15, 209, 42);
         saveDraft = PitAction(bar, "保存分配", ReviewDraft, 1324, 13, 170, 46, true);
         Identify(undo, "undo"); Identify(redo, "redo"); Identify(reset, "reset"); Identify(saveDraft, "save");
+        Identify(saveHelp, "save-unlock");
         undo.ToolTip = "撤销上一步  Ctrl+Z"; redo.ToolTip = "重做  Ctrl+Y";
         reset.IsEnabled = draft.CanUndo || draft.CanRedo;
         undo.IsEnabled = draft.CanUndo;
         redo.IsEnabled = draft.CanRedo;
-        saveDraft.IsEnabled = draft.Dirty && draft.Error == null && !Locked;
+        saveDraft.IsEnabled = draft.Dirty;
         var id = pendingFocus;
         pendingFocus = null;
         if (id != null && !verifying)
@@ -310,7 +391,13 @@ internal sealed partial class MainWindow
     {
         if (page != "devices" || draft == null) return;
         bool stale = !ReferenceEquals(draft.Original, Map);
-        saveDraft.IsEnabled = draft.Dirty && !stale && draft.Error == null && !Locked;
+        var pairing = phoneHost;
+        string blockReason = DraftSaveReason(out var action);
+        saveDraft.IsEnabled = draft.Dirty;
+        bool showHelp = draft.Dirty && action != null;
+        saveHelp.Visibility = showHelp ? Visibility.Visible : Visibility.Collapsed;
+        saveHelp.Content = action;
+        draftNote.Width = showHelp ? 691 : 932;
         foreach (var (role, label, changed, incomplete) in roleStatus)
         {
             var state = RoutingDraft.State(Work, role, view, phoneHost?.Connected == true, phoneHost?.HasPaired == true, phoneHost != null);
@@ -318,12 +405,11 @@ internal sealed partial class MainWindow
             if (incomplete) state = (draft.Diagram ? "待连线" : "分配不完整", "bad");
             Set(label, state.Label, StateBrush(state.Tone));
         }
-        string note = stale ? "底座配置已变更，请放弃旧草稿后重新分配。" :
-            Locked ? "可编辑草稿。保存前请在底座停止并关闭配对，返回这里继续。" :
-            wire != null ? "已选  " + PinName(wire) + "   →   选择高亮的兼容通道。再点来源或取消可退出。" :
-            draft.Error ?? (store.InvalidDevices ? "原设备配置无效，未启用。请重新分配并确认保存。" :
+        string note = blockReason ??
+            (wire != null ? "已选  " + PinName(wire) + "   →   选择高亮的兼容通道。再点来源或取消可退出。" :
+            store.InvalidDevices ? "原设备配置无效，未启用。请重新分配并确认保存。" :
             (Work.UsesPad ? "驾驶使用 XInput 扳机 / 按键" : "驾驶不依赖 XInput") + (Work.CanStart ? "" : "   ·   尚未指定转向"));
         Set(draftNote, (historyCue == null ? "" : historyCue + "   ·   ") + (draft.Dirty ? "●  草稿未保存" : "当前生效") + "   /   " + note,
-            draft.Error != null || store.InvalidDevices ? colors.Bad : Locked || draft.Dirty ? colors.Warm : colors.Muted);
+            stale || draft.Error != null || store.InvalidDevices ? colors.Bad : blockReason != null || draft.Dirty ? colors.Warm : colors.Muted);
     }
 }

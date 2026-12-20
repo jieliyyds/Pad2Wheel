@@ -1,0 +1,118 @@
+using System.IO;
+using System.Text;
+using System.Xml.Linq;
+
+namespace G7Pro;
+
+// Fixtures are synthetic. No game paths, installed drivers, or real profiles.
+internal static class GameWriteChecks
+{
+    internal static void Run(string root, Action<bool,string> require)
+    {
+        Directory.CreateDirectory(root);
+        string history = Path.Combine(root,"application");
+        string fh4 = Path.Combine(root,GameConfig.FileName(Profiles.Forza));
+        string ets2 = Path.Combine(root,GameConfig.FileName(Profiles.Truck));
+        string template = GameConfig.Asset("ForzaWheel.xml");
+        var stock = XElement.Parse(template).Elements("Context")
+            .Single(c=>(string)c.Attribute("Context")=="0").Elements("Value")
+            .Single(v=>(string)v.Attribute("Key")=="2" && v.HasElements);
+        string unbound = """<Value Key="2" />""";
+        string steering = stock.ToString(SaveOptions.DisableFormatting).Replace("Index=\"0\"","Index=\"6\"");
+        const string keyboard = """<RawGameControllerInputMappingProfile UserFacingName="Custom Keyboard"><Context Context='0'><Value Key="73" kept="k"/></Context></RawGameControllerInputMappingProfile>""";
+        const string pad = """<RawGameControllerInputMappingProfile UserFacingName="Gamepad"><Context Context="0"><Value Key='2' kept='raw-pad'/></Context></RawGameControllerInputMappingProfile>""";
+        string source = $"""
+            <?xml version="1.0" encoding="utf-8"?>
+            <Root>
+            {pad}
+            <RawGameControllerInputMappingProfile Id="00000000-0000-0000-0000-000000000001" UserFacingName="IDS_CustomWheelProfile_1" PrimaryDeviceVidPid="305446573">
+            <Context Context="0">
+                {steering}
+                <Value Key="0"><InputCmdLow VidPid="305446573" InputType="Axis" Index="8" /></Value>
+                <!-- сохранить настройки -->
+                <Value Key='4'><InputCmdLow VidPid='305446573' InputType='Button' Index='13'/></Value>
+                <Value Key="1"><InputCmdLow VidPid="305446573" InputType="Axis" Index="7" /></Value>
+            </Context>
+            <Context Context='3'><Value Key="2" keep="menus" /></Context>
+            </RawGameControllerInputMappingProfile>
+            {keyboard}
+            </Root>
+            """.ReplaceLineEndings("\r\n");
+        var utf8 = new UTF8Encoding(true);
+        void Write(string path,string value) => File.WriteAllText(path,value,utf8);
+        void Reject(GameProfile game,string path,string invalid,int mask,string label)
+        {
+            Write(path,invalid); byte[] old=File.ReadAllBytes(path);
+            int historyCount=GameConfig.Backups(path,history).Length;
+            bool rejected=false;
+            try { GameConfig.Prepare(game,path,history,mask); }
+            catch(InvalidOperationException) { rejected=true; }
+            require(rejected && File.ReadAllBytes(path).SequenceEqual(old) && GameConfig.Backups(path,history).Length==historyCount,
+                label+" preserves original and creates no backup");
+        }
+        Write(fh4,source);
+        byte[] before=File.ReadAllBytes(fh4);
+        var edit=GameConfig.Prepare(Profiles.Forza,fh4,history,1);
+        require(File.ReadAllBytes(fh4).SequenceEqual(before) && GameConfig.Backups(fh4,history).Length==0,
+            "FH4 prepare is read-only");
+        var changed=Utf8WithBom(edit.After,out bool hasBom);
+        var selected = XDocument.Parse(changed).Descendants("RawGameControllerInputMappingProfile")
+            .Single(e=>(string)e.Attribute("UserFacingName")=="IDS_CustomWheelProfile_1")
+            .Elements("Context").Single(c=>(string)c.Attribute("Context")=="0")
+            .Elements("Value").Single(v=>(string)v.Attribute("Key")=="2");
+        require(hasBom && XNode.DeepEquals(selected,stock) && changed == source.Replace(steering,selected.ToString(SaveOptions.DisableFormatting)),
+            "FH4 one selected Value only: bytes outside it, including all gamepad, keyboard and wheel bindings, remain unchanged");
+        require(GameConfig.Commit(edit,_=>false) && File.ReadAllBytes(fh4).SequenceEqual(edit.After) &&
+            File.ReadAllBytes(GameConfig.Backups(fh4,history).Single().File).SequenceEqual(before),
+            "explicit FH4 commit writes reviewed bytes and preserves the exact original in backup");
+        require(!GameConfig.Commit(GameConfig.Prepare(Profiles.Forza,fh4,history,1),_=>false),"axis import is idempotent");
+        var oldBackup=GameConfig.Backups(fh4,history).Single();
+        bool rejectedRestore=false, rejectedForged=false, rejectedUnexpectedBytes=false;
+        try { GameConfig.Prepare(Profiles.Forza,fh4,history,0,oldBackup); }
+        catch(InvalidOperationException){rejectedRestore=true;}
+        try { GameConfig.Commit(edit with { After=before, Restore=oldBackup },_=>false); }
+        catch(InvalidOperationException){rejectedForged=true;}
+        try { GameConfig.Commit(edit with { After = Encoding.UTF8.GetBytes("<overwrite/>") },_=>false); }
+        catch(InvalidOperationException){rejectedUnexpectedBytes=true;}
+        require(rejectedRestore && rejectedForged && rejectedUnexpectedBytes && File.ReadAllBytes(fh4).SequenceEqual(edit.After) &&
+            File.ReadAllBytes(oldBackup.File).SequenceEqual(before),"legacy restore refused; current file and existing backup preserved");
+        Write(fh4,source.Replace(steering,unbound));
+        var filled=GameConfig.Prepare(Profiles.Forza,fh4,history,1);
+        require(filled.Changed && Utf8WithBom(filled.After,out _).Contains(selected.ToString(SaveOptions.DisableFormatting)),
+            "FH4 only the selected, self-closing Value is populated");
+        Reject(Profiles.Forza,fh4,source,0,"zero-axis legacy import");
+        Reject(Profiles.Forza,fh4,source.Replace("IDS_CustomWheelProfile_1","UnknownWheel"),1,"FH4 without the supported slot");
+        Reject(Profiles.Forza,fh4,source.Replace("305446573","123"),1,"FH4 wheel is not vJoy");
+        Reject(Profiles.Forza,fh4,source.Replace(steering,steering.Replace("305446573","123")),1,"FH4 selected binding belongs to another device");
+        Reject(Profiles.Forza,fh4,source.Replace(steering,string.Empty),1,"FH4 selected Value missing");
+
+        string q = ((char)96).ToString();
+        string truck = $$"""
+            SiiNunit
+            {
+              config_lines[0]: "device joy joy{001}|{BEAD1234-1234-1234-1234-1234567890AB}"
+              config_lines[1]: "input j_steer {{q}}joy.rz{{q}}"
+              config_lines[2]: "input j_throttle {{q}}joy.ry{{q}}"
+              config_lines[3]: "input j_brake {{q}}joy.rx{{q}}"
+              config_lines[4]: "constant c_throt_dz 0.031111"
+              config_lines[5]: "mix horn {{q}}keyboard.h?0 | joy.b16?0{{q}}"
+              config_lines[6]: "mix cam1 {{q}}mouse.button2?0 | joy2.b7?0{{q}}"
+            }
+            """.ReplaceLineEndings("\r\n");
+        Write(ets2,truck);
+        var pedals=GameConfig.Prepare(Profiles.Truck,ets2,history,2);
+        var truckResult = Utf8WithBom(pedals.After,out bool truckBom);
+        require(truckBom && truckResult==truck.Replace("joy.ry","joy.y"),
+            "ETS2 changes only throttle; steering, brake, dead zone, keyboard, mouse and extra gamepad unchanged");
+        require(GameConfig.Commit(pedals,_=>false) && File.ReadAllBytes(ets2).SequenceEqual(pedals.After),
+            "ETS2 commits reviewed bytes with backup");
+        Reject(Profiles.Truck,ets2,truck.Replace("BEAD1234","ABCD1234"),2,"ETS2 without vJoy");
+        Reject(Profiles.Truck,ets2,truck.Replace("joy.ry","joy2.ry"),2,"ETS2 selected axis bound to another device");
+    }
+
+    private static string Utf8WithBom(byte[] bytes,out bool present)
+    {
+        present = bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble);
+        return Encoding.UTF8.GetString(bytes.AsSpan(present?3:0));
+    }
+}

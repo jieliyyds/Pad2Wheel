@@ -9,6 +9,25 @@ internal static class Program
     private static int Main(string[] args)
     {
         var app = new Application();
+        // Separate, read-only walkthrough; no real user profile, hotkey, pairing or driving.
+        if (args is ["--verify-guide",var guideResults]) return GuideTests.Run(guideResults);
+        if (args is ["--try-first-run"])
+        {
+            app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var scratch = Path.Combine(Path.GetTempPath(), "Pad2Wheel-guide-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var preview = new MainWindow(new Profiles(scratch), forVerification:true);
+                ShowGuideOnFirstRender(preview, () => { preview.Close(); app.Shutdown(); });
+                return app.Run(preview);
+            }
+            finally
+            {
+                // Delete only our known marker and only an empty directory; never recurse.
+                try { File.Delete(Path.Combine(scratch,"welcome-guide.seen")); Directory.Delete(scratch); }
+                catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
+        }
         if (args is ["--pit-preview",var dest]) return Verification.PitPreview(dest);
         if (args is ["--verify", var fullFolder, var forza, var truck]) return Verification.Run(fullFolder, forza, truck);
         if (args is ["--verify", var folder]) return Verification.Run(folder);
@@ -35,7 +54,18 @@ internal static class Program
 
         var window = new MainWindow(new Profiles(Diagnostics.Root));
         if (args is ["--start"]) window.Loaded += (_, _) => window.BeginHardware(offerDashboard: true);
-        if (args.Length == 0) window.ContentRendered += (_,_)=>window.FirstRun();
+        if (args.Length == 0) ShowGuideOnFirstRender(window);
         return app.Run(window);
+    }
+
+    private static void ShowGuideOnFirstRender(MainWindow window, Action finished = null)
+    {
+        void Rendered(object sender, EventArgs e)
+        {
+            window.ContentRendered -= Rendered;
+            try { window.FirstRun(); }
+            finally { finished?.Invoke(); }
+        }
+        window.ContentRendered += Rendered;
     }
 }

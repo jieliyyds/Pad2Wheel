@@ -364,7 +364,7 @@ internal sealed partial class MainWindow : Window
         Identify(fallback, "game-guide");
         Add(setup, fallback, 0, 252, 649, 317);
         Grow(fallback);
-        Add(binding, Text("手动绑定参考", 18, strong: true), 24, 9, 285);
+        Add(binding, Text("手动绑定参考 · 勾选仅作核对", 18, strong: true), 24, 9, 320);
         Add(binding, Text(forza ? "游戏内打开「设置 → 控制 → 方向盘」" : truck
             ? "进入控制设置，选择方向盘并分别绑定三条轴" : "在游戏内选择虚拟方向盘并按顺序绑定", 13, colors.Muted),
             24, 63, 477);
@@ -442,7 +442,7 @@ internal sealed partial class MainWindow : Window
     {
         PitTitle("04","全局设置与安全","软件默认值   /   单个游戏可以单独指定反馈与输出设置");
         PitAction(canvas,"环境与安装指引  ›",()=>SetupChecklist(),1340,31,218,47);
-        Canvas app = Panel(canvas, 42, 112, 750, 348);
+        Canvas app = Panel(canvas, 42, 112, 750, 316);
         Add(app, Text("运行方式", 22, strong: true), 23, 22, 340);
         Setting(app, "白名单自动切换", "关闭自动切换后，只有选中的白名单游戏位于前台才输出", 69,
             store.Settings.AutoSwitch, value => UpdateSettings(store.Settings with { AutoSwitch = value }, true));
@@ -464,18 +464,18 @@ internal sealed partial class MainWindow : Window
             }
             catch (Exception error) { Register(); Banner(error.Message); }
         }), 242, 248, 92, 39);
-        Add(app, Text("体感断流达到 250 毫秒时，方向回中、扳机松开。恢复数据后按提示回中。", 13, colors.Muted), 25, 303, 692, 39);
+        Add(app, Text("体感断流达到 250 毫秒时，方向回中、扳机松开。恢复数据后按提示回中。", 13, colors.Muted), 25, 288, 692, 27);
 
-        Canvas appearance = Panel(canvas, 808, 112, 750, 166);
+        Canvas appearance = Panel(canvas, 808, 112, 750, 150);
         Add(appearance, Text("外观", 22, strong: true), 23, 16, 210);
         Identify(PitAction(appearance, "底座动效 · " + EffectLook.Name(store.Settings.Effect) + "  ›", ChooseEffects,
             462, 14, 265, 36), "effect-settings");
         AppearanceOptions(appearance, 59, ApplyAppearance);
 
-        Canvas rates = Panel(canvas, 808, 294, 750, 166);
+        Canvas rates = Panel(canvas, 808, 278, 750, 150);
         Add(rates, Text("全局输出频率", 22, strong: true), 23, 22, 290);
         Add(rates, Text("自动  ·  随新输入更新", 17, colors.Ready, strong: true), 23, 67, 635, 32);
-        Add(rates, Text("在底座的「波形与链路诊断」查看实际输出。手机采样率和画面帧率不是输出频率。", 14, colors.Muted), 23, 109, 702, 44);
+        Add(rates, Text("在底座的「波形与链路诊断」查看实际输出。手机采样率和画面帧率不是输出频率。", 14, colors.Muted), 23, 102, 702, 41);
 
         StretchPanel(app,.48);
         Lower(app,210,.38);
@@ -487,25 +487,26 @@ internal sealed partial class MainWindow : Window
         Lower(appearance,59,.12);
         Lower(rates,59,.12);
         AddGlobalGrip();
-        Canvas protection = Panel(canvas, 42, 611, 1516, 191);
-        Add(protection, Text("安全与恢复", 22, strong: true), 23, 21, 390);
+        Canvas protection = Panel(canvas, 42, 579, 1516, 137);
+        Add(protection, Text("安全与恢复", 22, strong: true), 23, 14, 390);
         Add(protection, Text("读取使用微软原厂 Xbox 驱动。切到桌面或其他游戏时，方向盘自动回中并释放输出。", 15),
-            23, 58, 1074);
+            23, 45, 1074);
         Add(protection, Text("彻底卸载只移除本版本的手动采样服务及其运行文件。原厂驱动与 Windows 安全设置无须改动。", 14, colors.Muted),
-            23, 87, 1074);
+            23, 69, 1074);
         var master = new Canvas();
-        Add(protection,master,1159,46,323,95);
-        Add(protection,new Border { Background=colors.Edge },1138,24,1,143);
+        Add(protection,master,1159,19,323,95);
+        Add(protection,new Border { Background=colors.Edge },1138,15,1,107);
         AddIsolationMaster(master);
-        Add(protection, Action("恢复全局默认设置", ResetPreferences), 23, 125, 177, 41);
-        Add(protection, Action("彻底卸载体感服务", RemoveService), 216, 125, 177, 41);
-        Add(protection, Action("安全停止并退出", Close), 409, 125, 177, 41);
+        Add(protection, Action("恢复全局默认设置", ResetPreferences), 23, 97, 177, 34);
+        Add(protection, Action("彻底卸载体感服务", RemoveService), 216, 97, 177, 34);
+        Add(protection, Action("安全停止并退出", Close), 409, 97, 177, 34);
         StretchPanel(protection,.33);
         AnchorY((FrameworkElement)protection.Parent,.67);
-        Lower(protection,125,.25);
+        Lower(protection,97,.25);
         AnchorY(master,.16);
         if (store.Skipped > 0)
-            Add(protection, Text($"已保留并跳过 {store.Skipped} 个无法识别的配置文件。", 14, colors.Warm), 631, 129, 461, 52);
+            Add(protection, Text($"已保留并跳过 {store.Skipped} 个无法识别的配置文件。", 14, colors.Warm), 631, 99, 461, 31);
+        AddUpdates();
     }
 
     private void UpdateSettings(Preferences preferences, bool redraw, bool keepEntry = true)

@@ -10,7 +10,7 @@ namespace G7Pro;
 internal sealed partial class MainWindow
 {
     private bool raceEnabled;
-    private bool changingHost, pairingOpen, expanded, closeOnPair;
+    private bool changingHost, pairingOpen, expanded, closeOnPair, pairingFromDraft;
     private PhoneHost phoneHost;
     private LanAdapter selectedLan;
     private TextBlock rawValues, phoneStatus, dashValue, qrPending, pairCode;
@@ -36,13 +36,16 @@ internal sealed partial class MainWindow
         return image;
     }
 
-    private void OpenPhonePanel()
+    private void OpenPhonePanel() => OpenPhonePanel(false);
+    private void OpenPhonePanelForDraft() => OpenPhonePanel(true);
+
+    private void OpenPhonePanel(bool forDraft)
     {
         if (!Map.UsesPhone || changingHost || clearing) return;
-        closeOnPair = phoneHost?.Connected != true;
-        page = "home";
+        closeOnPair = !forDraft && phoneHost?.Connected != true;
+        pairingFromDraft = forDraft;
         pairingOpen = true;
-        Rebuild();
+        Navigate("home");
     }
 
     private void PairingPanel()
@@ -65,6 +68,7 @@ internal sealed partial class MainWindow
         Add(pairing, copy, 252, 137, 181, 50);
         phoneClose = Action("关闭配对", async () => await StopPhoneAndRefresh());
         Add(pairing, phoneClose, 446, 137, 150, 50);
+        Identify(phoneClose, "phone-pair-stop");
         details = Action(expanded ? "收起网络设置" : "网络与证书", () =>
         {
             expanded = !expanded;
@@ -92,8 +96,9 @@ internal sealed partial class MainWindow
         Add(pairingDetails, lanPicker, 0, 0, 620, 40);
         refreshLan = Action("刷新网卡", () => { pairingError = null; Rebuild(); });
         Add(pairingDetails, refreshLan, 632, 0, 145, 40);
-        Add(pairingDetails, Text(phoneHost == null ? "选择真实 Wi-Fi 或有线网卡，再扫码。切换前请安全停止并关闭配对。" :
-            "证书 SHA-256   " + phoneHost.Fingerprint[..32] + "   " + phoneHost.Fingerprint[32..], 15, colors.Muted), 0, 49, 817, 50);
+        Add(pairingDetails, Text(phoneHost?.Fingerprint is { Length: 64 } fingerprint ?
+            "证书 SHA-256   " + fingerprint[..32] + "   " + fingerprint[32..] :
+            "选择真实 Wi-Fi 或有线网卡，再扫码。切换前请安全停止并关闭配对。", 15, colors.Muted), 0, 49, 817, 50);
         Add(pairingDetails, Text("首次连接可能显示自签告警，请核对地址与指纹再继续，无需安装根证书。只允许专用网络防火墙；连不上请检查路由器客户端隔离、网卡与端口 38671。", 14, colors.Warm), 0, 103, 815, 59);
         rawValues = Text("", 13, colors.Ready, digits: true);
         Add(pairingDetails, rawValues, 0, 79, 807, 24);
@@ -122,7 +127,14 @@ internal sealed partial class MainWindow
             };
             Add(pairing, fh4, 25, 374, 875, 38);
         }
-        Add(pairing, Action("返回底座", () => { pairingOpen = false; Rebuild(); }), 1097, 373, 192, 40);
+        var back = Action(pairingFromDraft ? "返回设备分配" : "返回底座", () =>
+        {
+            pairingOpen = false;
+            if (pairingFromDraft) { pairingFromDraft = false; Navigate("devices"); }
+            else Rebuild();
+        });
+        Identify(back, "phone-pair-return");
+        Add(pairing, back, 1097, 373, 192, 40);
     }
 
     private async Task StartPhone()

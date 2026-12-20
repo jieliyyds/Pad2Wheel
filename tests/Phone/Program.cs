@@ -63,6 +63,8 @@ namespace G7Pro
                 Console.WriteLine("PASS: old and new application and companion names not eligible for vJoy output; ordinary approved game unchanged.");
                 return;
             }
+            if (args is ["--update-check"]) {await TestUpdateCheck(); return;}
+            if (args is ["--game-axes"]) {TestChanges(); return;}
             if (args is ["--lifecycle"]) { await TestLifecycle(); return; }
             TestPorts();
             List<string> proof = [];
@@ -72,6 +74,7 @@ namespace G7Pro
             TestEffects();
             TestDrivingReport();
             TestChanges();
+            await TestUpdateCheck();
             TestProviderContract();
             TestRace();
             TestMotion(proof);
@@ -251,7 +254,14 @@ namespace G7Pro
                     long probeEcho = probe.GetProperty("echo").GetInt64();
                     await Write(delayed, $"[{probeEcho},1,1]");
                     await Write(delayed, $"[{probeEcho},0]");
-                    do { probe = await Status(delayed); } while (probe.TryGetProperty("sync", out _));
+                    // A slow test runner can have an old sync echo queued. Like the real phone
+                    // page, acknowledge each recovery heartbeat until a fresh round trip resumes.
+                    while (true)
+                    {
+                        probe = await Status(delayed);
+                        if (!probe.TryGetProperty("sync", out _)) break;
+                        await Write(delayed, $"[{probe.GetProperty("echo").GetInt64()},0]");
+                    }
                     Require(host.Input.Diagnostic == null && Volatile.Read(ref centered) == 1 &&
                         !probe.GetProperty("ready").GetBoolean(), "no center or old pose from recovery heartbeat");
                     long resume = probe.GetProperty("echo").GetInt64();

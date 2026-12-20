@@ -25,7 +25,7 @@
     <Compile Include="../m1-wheel/修正版-1.0.3/src/VJoy.cs" Link="Baseline/VJoy.cs"/>
     <Compile Include="../m1-wheel/修正版-1.0.3/src/WheelMath.cs" Link="Baseline/WheelMath.cs"/>
     <Compile Include="../m1-wheel/修正版-1.0.3/src/MotionStream.cs" Link="Baseline/MotionStream.cs"/>
-    <Resource Include="Assets/Wheel.png"/><EmbeddedResource Include="Assets/TruckBindings.sii" LogicalName="G7Pro.TruckBindings.sii"/><EmbeddedResource Include="Assets/ForzaWheel.xml" LogicalName="G7Pro.ForzaWheel.xml"/>
+    <Resource Include="Assets/Configure-vJoy-2220.png"/><Resource Include="Assets/Wheel.png"/><EmbeddedResource Include="Assets/TruckBindings.sii" LogicalName="G7Pro.TruckBindings.sii"/><EmbeddedResource Include="Assets/ForzaWheel.xml" LogicalName="G7Pro.ForzaWheel.xml"/>
     <Resource Include="Assets/G7Pro.ico" Condition="Exists('Assets/G7Pro.ico')"/>
     <Content Include="Service/bin/G7Pro.Motion.exe" Link="G7Pro.Motion.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Always"/>
   </ItemGroup>

@@ -51,6 +51,27 @@ internal sealed class Profiles
     }
     internal int Skipped { get; private set; }
 
+    private const string GuideMarker = "welcome-guide.seen";
+    internal bool NeedsSetupGuide()
+    {
+        if (!Directory.Exists(root)) return true;
+        try
+        {
+            RequireSafeDirectory();
+            return Skipped == 0 && !InvalidDevices && !File.Exists(Path.Combine(root, GuideMarker)) &&
+                !File.Exists(Path.Combine(root, "settings.json")) && !File.Exists(Path.Combine(root, "devices.json")) &&
+                !Directory.EnumerateFiles(root,"game-*.json").Any();
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+    internal void DismissSetupGuide()
+    {
+        try { Write(Path.Combine(root, GuideMarker), "1"); }
+        catch (IOException) { /* A read-only profile must not block the application. */ }
+        catch (UnauthorizedAccessException) { }
+    }
+
     private sealed record StoredProfile(int Schema, GameProfile Profile);
     private sealed record StoredSettings(int Schema, Preferences Preferences);
 

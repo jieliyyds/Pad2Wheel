@@ -8,7 +8,7 @@ using Pin = G7Pro.RoutingDraft.Pin;
 
 namespace G7Pro;
 
-// Synthetic desktop only. No session, service, host, ports, hotkeys, game files or driver probes.
+// Synthetic desktop only. No session, service, listener, ports, hotkeys, game files or driver probes.
 internal static partial class Verification
 {
     internal static int PitPreview(string parent)
@@ -30,7 +30,7 @@ internal static partial class Verification
                 using var file = File.Open(Path.Combine(folder, name + ".png"), FileMode.CreateNew);
                 encoder.Save(file);
             });
-            File.WriteAllText(Path.Combine(folder, "PASS.txt"), "Synthetic WPF / no real devices. Click-to-connect, cancel and layout only; not a physical input or drag test.");
+            File.WriteAllText(Path.Combine(folder, "PASS.txt"), "Synthetic WPF / no real devices. Click-to-connect, cancel, pairing save guidance and layout; not a physical input or drag test.");
             return 0;
         }
         catch (Exception ex)
@@ -105,6 +105,54 @@ internal sealed partial class MainWindow
         Press("reset");
         Check(!draft.Dirty && Work == Map, "cancel missing");
         store.SaveDevices(configured);
+        VerifyPage("devices", new Telemetry("未启动"));
+        Stage(configured.Assign(Role.Dashboard, Source.None));
+        var pending = draft;
+        // Emulate a running worker without opening drivers, games, phones or output.
+        var workerField = typeof(Engine).GetField("worker", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        var worker = new TaskCompletionSource<StopReport>();
+        workerField.SetValue(engine, worker.Task);
+        try
+        {
+            RefreshDevices(Snapshot);
+            Check(saveDraft.IsEnabled && draftNotice == null, "running input never toasts on refresh");
+            Press("save");
+            Check(((Canvas)draftNotice.Child).Children.OfType<TextBlock>().Any(t => t.Text.Contains("底座仍在运行")) &&
+                (FindById(canvas, "save-notice-action") as Button)?.Content.Equals("打开安全停止") == true &&
+                engine.Busy && ReferenceEquals(store.Devices, configured),
+                "blocked save explains running input without stopping or editing it");
+            Shot("04a-running-save-notice");
+            Press("save-notice-close");
+            Check(draftNotice == null && engine.Busy && ReferenceEquals(draft, pending), "dismiss leaves the drive and draft intact");
+        }
+        finally
+        {
+            workerField.SetValue(engine, null);
+            worker.SetResult(new StopReport(true, true, true, ""));
+        }
+        // Never start a listener. This dummy only models the waiting-to-scan UI state.
+        var waitingPhone = new PhoneHost(new("synthetic", System.Net.IPAddress.Loopback, 8), true,
+            () => Snapshot, engine.RequestCenter);
+        phoneHost = waitingPhone;
+        RefreshDevices(Snapshot);
+        Check(saveDraft.IsEnabled && saveHelp.Visibility == Visibility.Visible && draftNote.Text.Contains("等待扫码") && draftNotice == null,
+            "empty pairing has persistent help but never auto-shows a notice");
+        Press("save");
+        Check(draftNotice != null && ReferenceEquals(phoneHost, waitingPhone) && ReferenceEquals(store.Devices, configured),
+            "blocked save shows a notice without ending pairing or persisting the draft");
+        Press("save-notice-action");
+        Check(page == "home" && pairingOpen && !closeOnPair && ReferenceEquals(phoneHost, waitingPhone),
+            "show pairing controls without disconnecting");
+        Press("phone-pair-return");
+        Check(page == "devices" && ReferenceEquals(draft, pending) && Locked && saveDraft.IsEnabled,
+            "return preserves the draft and cannot bypass pairing");
+        Press("save-unlock");
+        Press("phone-pair-stop");
+        Press("phone-pair-return");
+        Check(phoneHost == null && ReferenceEquals(draft, pending) && draft.Dirty && saveDraft.IsEnabled &&
+            ReferenceEquals(store.Devices, configured) && new Profiles(store.Root).Devices.Dashboard == Source.Phone,
+            "explicit stop restores save review without committing the draft");
+        Shot("04b-unlocked-save");
         var preview = new Telemetry("预览", 3, true, false, true, Recenter: true, MotionReady: true, Preview: 18.4);
         VerifyPage("home", preview);
         Check(gauge.Angle == 18.4 && homeCenter.IsEnabled && !preview.Live, "wrong preview");
@@ -139,6 +187,45 @@ internal sealed partial class MainWindow
         Shot("08-game");
         VerifyPage("settings", new Telemetry("未启动"));
         Shot("09-settings");
+        int releaseRequests=0;
+        Uri opened=null;
+        verifyProjectLink=url=>opened=url;
+        foreach (var outcome in new[] {
+            new UpdateResult(UpdateState.Latest),
+            new UpdateResult(UpdateState.NoStableRelease),
+            new UpdateResult(UpdateState.Unavailable),
+            new UpdateResult(UpdateState.Upgrade,"v2.1.0",new Uri(UpdateCheck.Project+"/releases/tag/v2.1.0"))
+        })
+        {
+            int count=releaseRequests;
+            verifyUpdateCheck=()=>{
+                releaseRequests++;
+                Check(updateControls.Result.Text.Contains("正在检查") && !updateControls.Check.IsEnabled,
+                    "manual update displays checking state and prevents repeat clicks");
+                return Task.FromResult(outcome);
+            };
+            VerifyPage("home",new Telemetry("未启动"));
+            VerifyPage("settings",new Telemetry("未启动"));
+            Check(releaseRequests==count,"navigation never checks updates");
+            int windows=Application.Current.Windows.Count;
+            Press("check-updates");
+            Check(releaseRequests==count+1 && updateControls.Result.Text==outcome.Text &&
+                (updateControls.Open.Visibility==Visibility.Visible)==(outcome.State==UpdateState.Upgrade) &&
+                windows==Application.Current.Windows.Count,"inline result without another window");
+            if (outcome.State==UpdateState.Upgrade)
+            {
+                Press("open-update-release");
+                Check(opened==outcome.ReleasePage,"manual release button targets the exact version");
+                Shot("09a-settings-update");
+            }
+        }
+        updateLinks.Home.RaiseEvent(new RoutedEventArgs(System.Windows.Documents.Hyperlink.ClickEvent));
+        Check(opened==new Uri(UpdateCheck.Project),"project homepage");
+        updateLinks.Issues.RaiseEvent(new RoutedEventArgs(System.Windows.Documents.Hyperlink.ClickEvent));
+        Check(opened==new Uri(UpdateCheck.Feedback),"project issues");
+        verifyUpdateCheck=null; verifyProjectLink=null;
+        update=new(UpdateState.Idle);
+        PaintUpdate();
         Check(colors.Palette.Key == "apex-dark", "default livery");
         hotkeyField.Text = "V";
         foreach (var livery in PitPalette.Choices)

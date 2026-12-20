@@ -1,4 +1,4 @@
-﻿param([switch]$WithMatrix)
+param([switch]$WithMatrix)
 $ErrorActionPreference = 'Stop'
 # Windows x64; no elevation, driver installers, config files or user-data directories.
 if ([Environment]::OSVersion.Platform -ne 'Win32NT' -or -not [Environment]::Is64BitOperatingSystem) { throw 'Requires Windows x64.' }
@@ -6,7 +6,7 @@ $repo = Split-Path -Parent $PSScriptRoot
 $id = 'Pad2Wheel-win-x64-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0,8)
 $out = Join-Path (Join-Path $repo 'artifacts') $id
 if ((Test-Path -LiteralPath $out) -or (Test-Path -LiteralPath ($out + '.zip'))) { throw 'Output already exists.' }
-& powershell.exe -NoProfile -File (Join-Path $PSScriptRoot 'Service\Build.ps1')
+& (Join-Path $PSScriptRoot 'Service\Build.ps1')
 if ($LASTEXITCODE -ne 0) { throw 'Motion service build failed.' }
 & dotnet publish (Join-Path $PSScriptRoot 'G7Pro.csproj') -c Release -r win-x64 --self-contained true -p:DebugType=None -p:DebugSymbols=false -o $out
 if ($LASTEXITCODE -ne 0) { throw 'Desktop publish failed.' }
@@ -37,6 +37,7 @@ foreach ($pack in $packs) {
     if (-not $found) { throw "Missing package notice: $pack" }
 }
 Copy-Item -LiteralPath (Join-Path $repo 'docs\WINDOWS-SETUP.md') -Destination $out
+Set-Content -LiteralPath (Join-Path $out 'Try-First-Run.cmd') -Encoding ASCII -Value '@echo off','start "" "%~dp0Pad2Wheel.exe" --try-first-run'
 if ($WithMatrix) {
     $matrix = Join-Path $out 'Matrix'
     & dotnet publish (Join-Path $repo 'tools\MatrixBridge\MatrixBridge.csproj') -c Release -r win-x64 --self-contained true -p:DebugType=None -p:DebugSymbols=false -o $matrix

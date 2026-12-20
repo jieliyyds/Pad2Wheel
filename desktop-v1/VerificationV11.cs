@@ -13,6 +13,8 @@ internal static partial class Verification
 {
     private static void TestGameFiles(string scratch, string[] fixtures, List<string> checks)
     {
+        GameWriteChecks.Run(Path.Combine(scratch,"synthetic-game-axes"),Require);
+        checks.Add("游戏文件：合成 FH4 / ETS2 验证只写勾选轴、键鼠和其他自定义值逐字节保留，错误槽位和无 vJoy 拒写。");
         if (fixtures.Length == 0)
         {
             checks.Add("游戏文件：未提供实机样本，跳过实机文件副本验收。");
@@ -26,20 +28,20 @@ internal static partial class Verification
         File.WriteAllBytes(forza, originalForza);
         File.WriteAllBytes(truck, originalTruck);
         bool Closed(string _) => false;
-        bool Change(GameProfile game, string path, bool restore, Func<string,bool> check) =>
-            GameConfig.Commit(GameConfig.Prepare(game,path,scratch,0,restore ? GameConfig.Backups(path,scratch).Single() : null),check);
-        RequireThrows(() => Change(Profiles.Forza, forza, false, _ => true), "运行游戏时不写配置");
+        bool Change(GameProfile game, string path, Func<string,bool> check) =>
+            GameConfig.Commit(GameConfig.Prepare(game,path,scratch,7),check);
+        RequireThrows(() => Change(Profiles.Forza, forza, _ => true), "运行游戏时不写配置");
         Require(!GameConfig.HasBackup(forza) && originalForza.SequenceEqual(File.ReadAllBytes(forza)), "阻断时原文件和备份无写入");
-        Require(Change(Profiles.Forza, forza, false, Closed), "FH4 实机样本可导入");
-        Require(Change(Profiles.Truck, truck, false, Closed), "欧卡实机样本可导入");
+        Require(Change(Profiles.Forza, forza, Closed), "FH4 实机样本可导入");
+        Require(Change(Profiles.Truck, truck, Closed), "欧卡实机样本可导入");
         string importedForza = File.ReadAllText(forza);
         string importedTruck = File.ReadAllText(truck);
         const string wheel = """<RawGameControllerInputMappingProfile\b(?=[^>]*\bUserFacingName="IDS_CustomWheelProfile_1")[^>]*>[\s\S]*?</RawGameControllerInputMappingProfile>""";
         Require(Regex.Replace(importedForza, wheel, "") == Regex.Replace(Encoding.UTF8.GetString(originalForza), wheel, ""),
             "FH4 槽位以外逐字符不变");
-        Require(importedForza.Contains("InnerDeadzone=\"0.000000\"") && importedForza.Contains("Context=\"15\""), "FH4 已导入正确转向和场景");
+        Require(importedForza.Contains("InnerDeadzone=\"0.000000\""), "FH4 已导入目标转向轴");
         Require(importedTruck.Contains("input j_throttle " + (char)96 + "joy.y") &&
-            importedTruck.Contains("input j_brake " + (char)96 + "joy.z") && importedTruck.Contains("short_press(joy.b7?0)"), "欧卡三轴和菜单键");
+            importedTruck.Contains("input j_brake " + (char)96 + "joy.z"), "欧卡三轴");
         var baseline = Encoding.UTF8.GetString(originalTruck).Split('\n');
         var updated = importedTruck.Split('\n');
         Require(baseline.Length == updated.Length, "欧卡行数保留");
@@ -48,16 +50,16 @@ internal static partial class Verification
             Require(keyboard.Matches(baseline[i]).Select(m => m.Value).SequenceEqual(keyboard.Matches(updated[i]).Select(m => m.Value)),
                 "欧卡键鼠映射保留，第 " + (i + 1) + " 行");
         Require(baseline.Single(l => l.Contains("device joy ")) == updated.Single(l => l.Contains("device joy ")), "欧卡本机设备串保留");
-        Require(!Change(Profiles.Forza, forza, false, Closed) && !Change(Profiles.Truck, truck, false, Closed), "重复导入幂等");
+        Require(!Change(Profiles.Forza, forza, Closed) && !Change(Profiles.Truck, truck, Closed), "重复导入幂等");
         Require(originalForza.SequenceEqual(File.ReadAllBytes(GameConfig.Backups(forza,scratch).Single().File)) &&
             originalTruck.SequenceEqual(File.ReadAllBytes(GameConfig.Backups(truck,scratch).Single().File)), "备份为原始字节");
         File.WriteAllBytes(Path.Combine(scratch, "imported-fh4.Profiles"), File.ReadAllBytes(forza));
         File.WriteAllBytes(Path.Combine(scratch, "imported-ets2.sii"), File.ReadAllBytes(truck));
-        Require(Change(Profiles.Forza, forza, true, Closed) && Change(Profiles.Truck, truck, true, Closed) &&
-            originalForza.SequenceEqual(File.ReadAllBytes(forza)) && originalTruck.SequenceEqual(File.ReadAllBytes(truck)), "两款游戏原始文件原样恢复");
+        RequireThrows(() => GameConfig.Prepare(Profiles.Forza,forza,scratch,0,GameConfig.Backups(forza,scratch).Single()), "禁用历史整文件还原");
+        Require(File.ReadAllText(forza)==importedForza && File.ReadAllText(truck)==importedTruck,"拒绝还原也保留当前配置");
         RequireThrows(() => GameConfig.Rewrite(Profiles.Truck,
-            Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(originalTruck).Replace("BEAD1234", "ABCD1234"))), "阻断错误欧卡设备");
-        checks.Add("游戏文件：双实机样本的独立副本通过导入、游戏运行保护、首份备份、重复导入、字节级还原。欧卡设备号和键鼠表达式保留。");
+            Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(originalTruck).Replace("BEAD1234", "ABCD1234")),7), "阻断错误欧卡设备");
+        checks.Add("游戏文件：双实机样本的独立副本通过导入、游戏运行保护、首份备份及重复导入；历史整文件还原被阻断。欧卡设备号和键鼠表达式保留。");
     }
 
     private static void RequireThrows(Action action, string label)

@@ -78,18 +78,17 @@ internal static partial class Verification
                 var before = GameConfig.Backups(path,dir).Single();
                 Require(GameConfig.Commit(GameConfig.Prepare(g,path,dir,2),_=>false),"second axis");
                 var second = File.ReadAllBytes(path);
-                Require(GameConfig.Commit(GameConfig.Prepare(g,path,dir,0,before),_=>false) &&
-                    bytes.SequenceEqual(File.ReadAllBytes(path)), "byte restore");
-                var history = GameConfig.Backups(path,dir);
-                Require(history.Length == 3 && File.ReadAllBytes(history[0].File).SequenceEqual(second),"restore itself reversible");
-                File.AppendAllText(before.File,"x");
                 Reject(()=>GameConfig.Prepare(g,path,dir,0,before));
+                Reject(()=>GameConfig.Prepare(g,path,dir,0));
+                var history = GameConfig.Backups(path,dir);
+                Require(history.Length == 2 && File.ReadAllBytes(history[0].File).SequenceEqual(first) &&
+                    File.ReadAllBytes(path).SequenceEqual(second),"blocked full imports/restores neither change current settings nor create a snapshot");
                 File.WriteAllBytes(path+".g7pro.bak",first);
-                Require(GameConfig.Prepare(g,path,dir,0,GameConfig.Backups(path,dir).Last()).After.SequenceEqual(first),"legacy backup");
-                var full = GameConfig.Prepare(g,path,dir,0);
-                Require(GameConfig.Commit(full,_=>false) && !GameConfig.Prepare(g,path,dir,0).Changed,"legacy full idempotent");
+                Require(File.ReadAllBytes(GameConfig.Backups(path,dir).Last().File).SequenceEqual(first),"legacy backup still readable");
+                Reject(()=>GameConfig.Prepare(g,path,dir,0,GameConfig.Backups(path,dir).Last()));
             }
-            Console.WriteLine("PASS: FH4/ETS2 selective patch, preview race, per-operation backups, tamper rejection, exact restore, legacy full");
+            GameWriteChecks.Run(Path.Combine(dir,"selective-fixtures"),Require);
+            Console.WriteLine("PASS: FH4/ETS2 selected-axis edits only, byte preservation, retained backups and no whole-file writes.");
         }
         finally { Directory.Delete(dir,true); }
     }
