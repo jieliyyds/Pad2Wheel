@@ -2,7 +2,7 @@ name: G7 Pro V2 internal Windows acceptance
 on:
   push:
     branches: [fix/p2w-g7-v2]
-    paths-ignore: ['.github/workflows/p2w-g7-v2-internal.yml', '.github/workflows/p2w-g7-runtime-evidence.yml']
+    paths-ignore: ['.github/workflows/p2w-g7-v2-internal.yml', '.github/workflows/p2w-g7-runtime-evidence.yml', '.github/workflows/p2w-g7-installed-runtime-evidence.yml']
 permissions:
   contents: read
 jobs:
