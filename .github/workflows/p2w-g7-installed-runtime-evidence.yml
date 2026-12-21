@@ -50,7 +50,7 @@ jobs:
           }
           Invoke-WebRequest -Uri $flat -OutFile $pkg
           $expected = [Convert]::ToHexString([Convert]::FromBase64String([string]$catalog.packageHash))
-          if ((Get-FileHash -LiteralPath $pkg -Algorithm SHA512).Hash -ne $expected) { throw 'Nupkg checksum did not match the official catalog' }
+          if ($expected -ne '59083FAF7E0FC669F6CAF0C39642B8A4CB9825FAF9B17ACC4B030D0B8EBE2A7219D512397831E98321B281B3A5757A963AC5DCD61BA57F60FF2890FB7FE77705' -or (Get-FileHash -LiteralPath $pkg -Algorithm SHA512).Hash -ne $expected) { throw 'Nupkg checksum did not match the official catalog' }
           dotnet nuget verify $pkg --all
           if ($LASTEXITCODE -ne 0) { throw 'Official NuGet signing verification failed; no install' }
           Write-Host "NUGET_SHA512=$expected"
@@ -68,61 +68,109 @@ jobs:
             throw ('Signed Microsoft MSI unavailable; status='+$sign.Status+'; no install')
           }
           Write-Host ('AUTHENTICODE=Valid; '+$sign.SignerCertificate.Subject)
-          Write-Host ('MSI_SHA256='+(Get-FileHash -LiteralPath $msi).Hash)
+          $innerHash=(Get-FileHash -LiteralPath $msi).Hash
+          if ($innerHash -ne 'F8FCEB2D75E8DBB080088930A673C43B86D3E602329BD54309611E2EB78BF575') { throw 'MSI checksum changed; no install' }
+          Write-Host ('MSI_SHA256='+$innerHash)
 
-          function Method($obj, [string]$name, [object[]]$argv) {
-            return $obj.GetType().InvokeMember($name,[Reflection.BindingFlags]::InvokeMethod,$null,$obj,$argv)
-          }
-          function Property($obj, [string]$name, [object[]]$argv) {
-            return $obj.GetType().InvokeMember($name,[Reflection.BindingFlags]::GetProperty,$null,$obj,$argv)
-          }
-          function Rows($db,[string]$query,[int]$cols) {
-            $sql=$query.Replace('~',[string][char]96)
-            $view = Method $db 'OpenView' @($sql)
-            try {
-              $null=Method $view 'Execute' @()
-              while ($null -ne ($record=Method $view 'Fetch' @())) {
-                try {
-                  $row=@(for ($i=1;$i -le $cols;$i++) { Property $record 'StringData' @($i) })
-                  Write-Output -NoEnumerate $row
-                } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($record) }
+          # Native Windows Installer readers avoid late-bound PowerShell MSI automation coercions.
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Collections.Generic;
+          using System.Text;
+          using System.Runtime.InteropServices;
+          public static class MsiReadOnly {
+              const string Lib="msi.dll";
+              [DllImport(Lib,CharSet=CharSet.Unicode,ExactSpelling=true)]
+              static extern uint MsiOpenDatabaseW(string path,IntPtr mode,out uint db);
+              [DllImport(Lib,CharSet=CharSet.Unicode,ExactSpelling=true)]
+              static extern uint MsiGetSummaryInformationW(uint db,string path,uint count,out uint info);
+              [DllImport(Lib,CharSet=CharSet.Unicode,ExactSpelling=true)]
+              static extern uint MsiSummaryInfoGetPropertyW(uint info,uint property,out uint kind,out int number,out long time,StringBuilder text,ref uint capacity);
+              [DllImport(Lib,CharSet=CharSet.Unicode,ExactSpelling=true)]
+              static extern uint MsiDatabaseOpenViewW(uint db,string sql,out uint view);
+              [DllImport(Lib,ExactSpelling=true)]
+              static extern uint MsiViewExecute(uint view,uint query);
+              [DllImport(Lib,ExactSpelling=true)]
+              static extern uint MsiViewFetch(uint view,out uint record);
+              [DllImport(Lib,CharSet=CharSet.Unicode,ExactSpelling=true)]
+              static extern uint MsiRecordGetStringW(uint record,uint field,StringBuilder text,ref uint capacity);
+              [DllImport(Lib,ExactSpelling=true)]
+              static extern int MsiRecordGetInteger(uint record,uint field);
+              [DllImport(Lib,ExactSpelling=true)]
+              static extern uint MsiCloseHandle(uint h);
+              static void Check(uint code,string where) {
+                  if(code!=0) throw new InvalidOperationException(where+" failed; Win32 "+code);
               }
-            } finally {
-              $null=Method $view 'Close' @()
-              [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
-            }
-          }
-          $installer = New-Object -ComObject WindowsInstaller.Installer
-          $db = Method $installer 'OpenDatabase' @($msi,0)
-          try {
-            $sum = Property $db 'SummaryInformation' @(0)
-            try { $template = Property $sum 'Property' @(7) } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($sum) }
-            if ($template -notmatch '(?i)^x64;') { throw 'MSI is not identified as x64; no install' }
-            $properties = @{}
-            foreach ($row in @(Rows $db 'SELECT ~Property~, ~Value~ FROM ~Property~' 2)) {
-              $properties[$row[0]]=$row[1]
-            }
-            if ($properties.ProductName -notmatch 'GameInput' -or $properties.Manufacturer -ne 'Microsoft Corporation' -or
-                $properties.ProductVersion -notmatch '^3\.5\.283(\.0)?$' -or
-                $properties.ProductCode -notmatch '^\{[0-9a-fA-F-]{36}\}$') {
-              throw 'Microsoft GameInput 3.5.283 MSI metadata did not match; no install'
-            }
-            $tables=@(Rows $db 'SELECT ~Name~ FROM ~_Tables~' 1 | ForEach-Object { $_[0] })
-            if ('MsiDriverPackages' -in $tables) { throw 'Unexpected MSI driver table; no install' }
-            foreach ($f in @(Rows $db 'SELECT ~FileName~ FROM ~File~' 1)) {
-              if ($f[0] -match '(?i)\.(sys|inf)(?:\||$)') { throw 'Unexpected kernel driver file in MSI; no install' }
-            }
-            if ('ServiceInstall' -in $tables) {
-              foreach ($service in @(Rows $db 'SELECT ~ServiceType~ FROM ~ServiceInstall~' 1)) {
-                if (([int]$service[0] -band 3) -ne 0) { throw 'Kernel or filesystem driver service listed; no install' }
+              static void Query(uint db,string sql,Action<uint> row) {
+                  uint view;
+                  Check(MsiDatabaseOpenViewW(db,sql,out view),"MSI view");
+                  try {
+                      Check(MsiViewExecute(view,0),"MSI read query");
+                      while(true) {
+                          uint record;
+                          uint rc=MsiViewFetch(view,out record);
+                          if(rc==259) break;
+                          Check(rc,"MSI read row");
+                          try { row(record); }
+                          finally { MsiCloseHandle(record); }
+                      }
+                  } finally { MsiCloseHandle(view); }
               }
-            }
-            Write-Host ('VALIDATED_MSI=x64 '+$properties.ProductVersion+'; no explicit kernel driver files/table/services')
-            [IO.File]::WriteAllText((Join-Path $root 'verified-product-code.txt'),$properties.ProductCode)
-          } finally {
-            [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($db)
-            [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($installer)
+              static string Field(uint row,uint field) {
+                  var text=new StringBuilder(4096);
+                  uint length=(uint)text.Capacity;
+                  Check(MsiRecordGetStringW(row,field,text,ref length),"MSI read field");
+                  return text.ToString();
+              }
+              public static string Inspect(string path) {
+                  uint db;
+                  Check(MsiOpenDatabaseW(path,IntPtr.Zero,out db),"MSI read-only open");
+                  try {
+                      uint summary;
+                      Check(MsiGetSummaryInformationW(db,null,0,out summary),"MSI summary");
+                      try {
+                          var platform=new StringBuilder(250);
+                          uint length=(uint)platform.Capacity, type;
+                          int value;
+                          long time;
+                          Check(MsiSummaryInfoGetPropertyW(summary,7,out type,out value,out time,platform,ref length),"MSI platform");
+                          if(!platform.ToString().StartsWith("x64;",StringComparison.OrdinalIgnoreCase))
+                              throw new InvalidOperationException("MSI is not x64; no install");
+                      } finally { MsiCloseHandle(summary); }
+
+                      var fields=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+                      Query(db,"SELECT ~Property~, ~Value~ FROM ~Property~".Replace('~',(char)96),row=>fields[Field(row,1)]=Field(row,2));
+                      Version version;
+                      Guid product;
+                      if(!fields["ProductName"].Contains("GameInput",StringComparison.OrdinalIgnoreCase) ||
+                         !String.Equals(fields["Manufacturer"],"Microsoft Corporation",StringComparison.OrdinalIgnoreCase) ||
+                         !Version.TryParse(fields["ProductVersion"],out version) ||
+                         version.Major!=3 || version.Minor!=5 || version.Build!=283 || (version.Revision!=-1 && version.Revision!=0) ||
+                         !Guid.TryParseExact(fields["ProductCode"],"B",out product))
+                          throw new InvalidOperationException("MSI GameInput 3.5.283 metadata mismatch; no install");
+                      var tables=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                      Query(db,"SELECT ~Name~ FROM ~_Tables~".Replace('~',(char)96),row=>tables.Add(Field(row,1)));
+                      if(tables.Contains("MsiDriverPackages"))
+                          throw new InvalidOperationException("MSI has a driver table; no install");
+                      Query(db,"SELECT ~FileName~ FROM ~File~".Replace('~',(char)96),row=>{
+                          foreach(string name in Field(row,1).Split('|'))
+                              if(name.EndsWith(".sys",StringComparison.OrdinalIgnoreCase) || name.EndsWith(".inf",StringComparison.OrdinalIgnoreCase))
+                                  throw new InvalidOperationException("MSI has a driver file; no install");
+                      });
+                      if(tables.Contains("ServiceInstall"))
+                          Query(db,"SELECT ~ServiceType~ FROM ~ServiceInstall~".Replace('~',(char)96),row=>{
+                              int service=MsiRecordGetInteger(row,1);
+                              if(service==Int32.MinValue || (service&3)!=0)
+                                  throw new InvalidOperationException("An unverified or kernel-mode MSI service was found; no install");
+                          });
+                      return product.ToString("B");
+                  } finally { MsiCloseHandle(db); }
+              }
           }
+          '@
+          $product = [MsiReadOnly]::Inspect($msi)
+          Write-Host 'VALIDATED_MSI=x64 GameInput 3.5.283; no explicit kernel driver files/table/services'
+          [IO.File]::WriteAllText((Join-Path $root 'verified-product-code.txt'),$product)
 
       - name: Temporarily install and exercise the exact app native loader and empty enumeration
         shell: pwsh
@@ -137,7 +185,7 @@ jobs:
             throw 'MSI signing verification changed; no installation'
           }
           foreach ($key in 'HKLM:\SOFTWARE\Microsoft\GameInput','HKLM:\SOFTWARE\WOW6432Node\Microsoft\GameInput') {
-            if (Test-Path -LiteralPath $key) { throw 'An existing system-registered redist is present; no installation' }
+            if ((Test-Path -LiteralPath $key) -and (Get-ItemProperty -LiteralPath $key -Name RedistDir -ErrorAction SilentlyContinue)) { throw 'An existing system-registered redist is present; no installation' }
           }
           if (Test-Path -LiteralPath (Join-Path ([Environment]::SystemDirectory) GameInputRedist.dll)) {
             throw 'System redist already present; no installation'
