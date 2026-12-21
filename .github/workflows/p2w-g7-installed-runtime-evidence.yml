@@ -195,15 +195,15 @@ jobs:
               ForEach-Object { $_.Name + '|' + $_.PathName + '|' + $_.StartMode })
           }
           $driversBefore = Drivers
+          [IO.File]::WriteAllText((Join-Path $root 'driver-baseline.json'),(ConvertTo-Json -InputObject $driversBefore -Compress))
           function Installer([string]$argumentLine) {
             $p = Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) 'msiexec.exe') -ArgumentList $argumentLine -PassThru
             if (!$p.WaitForExit(150000)) { throw 'Windows Installer timed out' }
             return $p.ExitCode
           }
-          $begin = $false
           $native = [IntPtr]::Zero
           try {
-            $begin = $true
+            [IO.File]::WriteAllText((Join-Path $root 'temporary-install-attempted.txt'),$id)
             $code = Installer ('/i "'+$msi+'" /qn /norestart')
             Write-Host ('MICROSOFT_REDIST_INSTALL_EXIT='+$code)
             if ($code -ne 0) { throw 'No clean official MSI installation; no runtime assertion' }
@@ -229,7 +229,7 @@ jobs:
                   return GetModuleFileNameW(h,s,(uint)s.Capacity)==0 ? null : s.ToString();
               }
             }
-            '@
+          '@
             $loaded = [G7LoadedModule]::Path($mod)
             if ([IO.Path]::GetFileName($loaded) -ne 'GameInputRedist.dll') { throw 'The candidate did not use the official installed redist' }
             $dllSign = Get-AuthenticodeSignature -LiteralPath $loaded
@@ -263,11 +263,29 @@ jobs:
             Write-Host 'No target attached; no vJoy, grip playback, firmware, G7 motion service, or game output started.'
           } finally {
             if ($native -ne [IntPtr]::Zero) { [void][Runtime.InteropServices.Marshal]::Release($native) }
-            if ($begin) {
-              $uninstall=Installer ('/x '+$id+' /qn /norestart')
-              Write-Host ('MICROSOFT_REDIST_UNINSTALL_EXIT='+$uninstall)
-              if ($uninstall -notin 0,1605) { Write-Warning 'Cleanup not confirmed; GitHub destroys this one-use runner.' }
-              if (@(Compare-Object $driversBefore (Drivers)).Count -eq 0) { Write-Host 'DEVICE_DRIVER_CONFIGURATION_AFTER_CLEANUP=unchanged' }
-              else { throw 'Driver inventory after cleanup is not identical' }
-            }
           }
+
+      - name: Uninstall the verified temporary runtime after the probe process exits
+        if: always()
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'A hosted disposable runner is required' }
+          $root=Join-Path $env:RUNNER_TEMP 'g7-installed-runtime-lab'
+          $marker=Join-Path $root 'temporary-install-attempted.txt'
+          if (!(Test-Path -LiteralPath $marker -PathType Leaf)) {
+            Write-Host 'No install attempted; nothing to uninstall'
+            return
+          }
+          $id=[IO.File]::ReadAllText($marker)
+          if ($id -ne [IO.File]::ReadAllText((Join-Path $root 'verified-product-code.txt')) -or $id -notmatch '^\{[0-9a-fA-F-]{36}\}$') {
+            throw 'Temporary product identity could not be verified; disposable runner will be destroyed'
+          }
+          $p = Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) 'msiexec.exe') -ArgumentList ('/x '+$id+' /qn /norestart') -PassThru
+          if (!$p.WaitForExit(150000)) { throw 'Windows Installer cleanup timed out; disposable runner will be destroyed' }
+          Write-Host ('MICROSOFT_REDIST_UNINSTALL_EXIT='+$p.ExitCode)
+          if ($p.ExitCode -notin 0,1605) { throw 'Uninstall not confirmed; disposable runner will be destroyed' }
+          $before=@(Get-Content -LiteralPath (Join-Path $root 'driver-baseline.json') -Raw | ConvertFrom-Json)
+          $after=@(Get-CimInstance Win32_SystemDriver | Sort-Object Name |
+            ForEach-Object { $_.Name + '|' + $_.PathName + '|' + $_.StartMode })
+          if (@(Compare-Object $before $after).Count -eq 0) { Write-Host 'DEVICE_DRIVER_CONFIGURATION_AFTER_CLEANUP=unchanged' }
+          else { throw 'Driver inventory after cleanup is not identical' }
