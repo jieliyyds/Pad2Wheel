@@ -1,0 +1,55 @@
+name: Read-only input diagnostic smoke
+on:
+  push:
+    branches: [exp/p2w-diagnostic-smoke]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Verify CMD launcher, sanitize synthetic traces and reject absent or foreign dependencies
+        shell: pwsh
+        run: |
+          $temp = Join-Path $env:RUNNER_TEMP ('diag-'+[Guid]::NewGuid())
+          New-Item -ItemType Directory $temp | Out-Null
+          $bat = Join-Path $temp 'Pad2Wheel-Input-Diagnostic.bat'
+          Copy-Item tools/Pad2Wheel-Input-Diagnostic.bat $bat
+          function Run-Diag($mode,$expected) {
+            $result = (& $bat $mode 2>&1 | Out-String)
+            Write-Host $result
+            if ($LASTEXITCODE -ne 0 -or !$result.Contains($expected)) { throw "Missing result: $expected" }
+            if ($result -match 'Alice|SERIAL_X|PRIVATE@EMAIL|PID=456') { throw 'Unexpected sensitive output' }
+            return $result
+          }
+          $null = Run-Diag '--self-test' 'SANITIZER_OK'
+          $null = Run-Diag '--smoke' 'SDL_SKIPPED_NO_APP'
+          Copy-Item (Get-Process -Id $PID).Path (Join-Path $temp Pad2Wheel.exe)
+          $without = Run-Diag '--smoke' 'SDL_NOT_PRESENT'
+          if ($without -notmatch 'VJOY_LOGIC_OK' -or $without -notmatch 'VJOY_STATUS_UNAVAILABLE_NO_DEFAULT_DLL') { throw 'Expected no-driver read-only vJoy result' }
+          foreach ($slot in 0..3) {
+            if (!$without.Contains("XINPUT_SLOT_${slot}=1167")) { throw "Expected disconnected XInput slot $slot" }
+          }
+          Set-Content -LiteralPath (Join-Path $temp SDL3.dll) -Value 'not a DLL'
+          $null = Run-Diag '--smoke' 'SDL_SKIPPED_UNKNOWN_HASH'
+          $zip = Join-Path $temp SDL3.zip
+          Invoke-WebRequest 'https://github.com/libsdl-org/SDL/releases/download/preview-3.5.2/SDL3-3.5.2-win32-x64.zip' -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip).Hash -ne '588b600ed82e64e32848b415d45f7f521f799a28a1c1964587e19c62db67b4bb') { throw 'Unexpected official SDL archive' }
+          Expand-Archive $zip (Join-Path $temp SDL-dist)
+          $dll = @(Get-ChildItem (Join-Path $temp SDL-dist) -Recurse -Filter SDL3.dll)
+          if ($dll.Length -ne 1) { throw 'Expected one SDL3 DLL' }
+          Copy-Item $dll[0].FullName (Join-Path $temp SDL3.dll) -Force
+          $native = Run-Diag '--smoke' 'SDL version=3005002'
+          if ($native -notmatch 'SDL joysticks=0' -or $native -notmatch 'SDL gamepads=0') { throw 'No hardware should be attached' }
+          if ($native -match 'SDL probe failed') { throw 'Probe failed on runner' }
+          $null = Run-Diag '--save-smoke' 'Saved next to this BAT:'
+          $out=@(Get-ChildItem -LiteralPath $temp -Filter 'Pad2Wheel-input-report-*.txt')
+          if ($out.Length -ne 1) { throw 'Expected one saved report' }
+          $content=Get-Content -LiteralPath $out[0].FullName -Raw
+          if ($content -notmatch 'PAD2WHEEL_FILE_VERSION' -or $content -match 'Alice|SERIAL_X|PRIVATE@EMAIL|D:\\a\\') {
+            throw 'Saved report invalid'
+          }
