@@ -23,11 +23,11 @@ jobs:
           $root = Join-Path $env:RUNNER_TEMP 'g7-installed-runtime-lab'
           if (Test-Path -LiteralPath $root) { throw 'Expected a new isolated runner directory' }
           New-Item -ItemType Directory -Path $root | Out-Null
-          gh run download 50813507643 --repo jieliyyds/Pad2Wheel --name Pad2Wheel-G7-V2-internal-evidence-win-x64 --dir $root
+          gh run download 50816488770 --repo jieliyyds/Pad2Wheel --name Pad2Wheel-G7-V2-internal-evidence-win-x64 --dir $root
           if ($LASTEXITCODE -ne 0) { throw 'Could not get exact internal evidence archive' }
           Remove-Item Env:GH_TOKEN
-          $zip = Join-Path $root 'Pad2Wheel-G7-V2-internal-win-x64-20261221-134133-75d1d24f.zip'
-          if ((Get-FileHash -LiteralPath $zip).Hash -ne '47B030DAABD31A861D8D2B6C0A5396D104F1E4C721C87C98FB26748DE7824402') {
+          $zip = Join-Path $root 'Pad2Wheel-G7-V2-internal-win-x64-20261221-135808-a5d2a372.zip'
+          if ((Get-FileHash -LiteralPath $zip).Hash -ne 'CE9989994C8F4B7CF84A972FCEE846324FA8406FD2CA80BF1160DDB181D031C1') {
             throw 'Exact previously reviewed package checksum did not match'
           }
           Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $root app)
@@ -257,24 +257,15 @@ jobs:
                 $cause=$_.Exception
                 while ($null -ne $cause.InnerException) { $cause=$cause.InnerException }
                 if ($cause.GetType().FullName -ne "G7Probe.UserIssue" -or $cause.Message -notmatch "^Xbox 接口没有找到手柄，GameInput 也没有找到可与体感配对的 G7 Pro 2\.4G 接收器。$") { throw }
+                $reason = $cause.Data["Pad2Wheel.InputFault"]
+                if ($null -eq $reason -or $reason.ToString() -ne "GameInputNoConnectedCallback") { throw "Expected typed successful-empty native observation" }
+                Write-Host "EXACT_PACKAGE_TYPED_INPUT_FAULT=GameInputNoConnectedCallback"
               }
               $ms=$watch.ElapsedMilliseconds
               if ($ms -lt 750 -or $ms -gt 8000) { throw ("Unexpected uncancelled discovery time: " + $ms) }
               Write-Host ("PRODUCTION_EMPTY_ASYNC_" + $stage + "=" + $ms + "ms; registered, stopped and unregistered; no match")
             }
-            try { TestEmptyDiscovery "BEFORE" }
-            catch {
-              $folder=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'OpenBot/Pad2Wheel-Labs/G7ReceiverV2'
-              $log=Join-Path $folder 'g7pro-trace.txt'
-              if (Test-Path -LiteralPath $log) {
-                Get-Content -LiteralPath $log -Tail 6 | ForEach-Object {
-                  if ($_ -match 'G7 GameInput (?:discovery: callbacks=\d+ metadata_rejected=\d+ type_rejected=\d+ topology_rejected=\d+ distinct_proven=\d+|registration failed: HRESULT=0x[0-9A-F]+ valid_token=(?:True|False)|callback unregister did not find a registration)') {
-                    Write-Host ("EXACT_PACKAGE_SAFE_DISCOVERY_TRACE=" + $Matches[0])
-                  }
-                }
-              }
-              throw
-            }
+            TestEmptyDiscovery "BEFORE"
             # The official v3 limit is 64 registrations on one GameInput instance.
             # Exercise early stop 66 times on the same live instance, then retry the full window.
             for ($i=0; $i -lt 66; $i++) {
