@@ -1,4 +1,4 @@
-name: G7 GameInput prerequisite check against exact prior candidate
+name: Exact forwarded G7 V2 window and startup-failure evidence
 on:
   push:
     branches: [fix/p2w-g7-v2]
@@ -7,92 +7,186 @@ permissions:
   actions: read
   contents: read
 jobs:
-  runtime-measurement:
+  old-private-zip-ui:
     if: github.ref == 'refs/heads/fix/p2w-g7-v2'
     runs-on: windows-2025
-    timeout-minutes: 6
+    timeout-minutes: 12
     steps:
-      - name: Read package from prior acceptance run and query system APIs without device enumeration
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.405'
+      - name: Pin and verify original user-forwarded Windows package
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if ([Environment]::Version.Major -lt 10 -or ![Environment]::Is64BitProcess) { throw 'x64 .NET 10 host required for candidate reflection' }
-          $evidence = Join-Path $env:RUNNER_TEMP ('native-proof-' + [Guid]::NewGuid())
-          New-Item -ItemType Directory $evidence | Out-Null
-          gh run download 50803004482 --repo jieliyyds/Pad2Wheel --name Pad2Wheel-G7-V2-internal-evidence-win-x64 --dir $evidence
-          if ($LASTEXITCODE -ne 0) { throw 'Could not retrieve the pinned evidence archive' }
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted Windows runner required' }
+          $root = Join-Path $env:RUNNER_TEMP 'g7-old-private-ui-evidence'
+          if (Test-Path -LiteralPath $root) { throw 'Expected fresh lab directory' }
+          New-Item -ItemType Directory -Path $root | Out-Null
+          gh run download 50803004482 --repo jieliyyds/Pad2Wheel --name Pad2Wheel-G7-V2-internal-evidence-win-x64 --dir $root
+          if ($LASTEXITCODE -ne 0) { throw 'Could not get original forwarded ZIP' }
           Remove-Item Env:GH_TOKEN
-          $zip = Join-Path $evidence 'Pad2Wheel-G7-V2-internal-win-x64-20261221-124222-0a8ea091.zip'
-          $sha = '922E6C66C8C8BE86C6477BD65E3DCF1C80D9BD8D920E475BB8B0FCB89003D6EE'
-          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $sha) { throw 'Exact candidate archive SHA mismatch' }
-          $root = Join-Path $evidence 'exact'
-          Expand-Archive -LiteralPath $zip -DestinationPath $root
-          $asm = [Reflection.Assembly]::LoadFrom((Join-Path $root 'Pad2Wheel.dll'))
-          $provider = $asm.GetType('G7Pro.G7GameInput',$true)
-          $flags = [Reflection.BindingFlags]::Static -bor [Reflection.BindingFlags]::NonPublic
-          Add-Type -TypeDefinition @'
-          using System;
-          using System.IO;
-          using System.Runtime.InteropServices;
-          using System.Text;
+          $zip = Join-Path $root 'Pad2Wheel-G7-V2-internal-win-x64-20261221-124222-0a8ea091.zip'
+          if ((Get-FileHash -LiteralPath $zip).Hash -ne '922E6C66C8C8BE86C6477BD65E3DCF1C80D9BD8D920E475BB8B0FCB89003D6EE') { throw 'Old ZIP checksum mismatch' }
+          $app = Join-Path $root 'app'
+          Expand-Archive -LiteralPath $zip -DestinationPath $app
+          $res = Join-Path $root 'exact-cli'
+          New-Item -ItemType Directory -Path $res | Out-Null
+          $p = Start-Process -FilePath (Join-Path $app 'Pad2Wheel.exe') -ArgumentList '--verify-input-report',('"' + $res + '"') -WorkingDirectory $app -PassThru
+          if (!$p.WaitForExit(75000)) { throw 'Exact old Pad2Wheel input report verification did not finish' }
+          Get-Content -LiteralPath (Join-Path $res 'input-report-smoke.txt')
+          if ($p.ExitCode -ne 0) { throw 'Packaged input report verification failed' }
+          Write-Host 'EXACT_OLD_EXE_INPUT_REPORT=pass'
+      - name: Click the original WPF start button with an isolated binding failure
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'g7-old-private-ui-evidence'
+          $probe = Join-Path $root 'harness'
+          New-Item -ItemType Directory -Path $probe | Out-Null
+          @'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <OutputType>Exe</OutputType>
+              <TargetFramework>net10.0-windows</TargetFramework>
+              <UseWPF>true</UseWPF>
+              <ImplicitUsings>enable</ImplicitUsings>
+            </PropertyGroup>
+          </Project>
+          '@ | Set-Content -LiteralPath (Join-Path $probe 'Harness.csproj') -Encoding UTF8
+          @'
           using System.Diagnostics;
-          public static class ProbeG7GameInput {
-              [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
-              static extern IntPtr LoadLibraryExW(string name, IntPtr file, uint flags);
-              [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
-              static extern uint GetModuleFileNameW(IntPtr module, StringBuilder name, uint size);
-              [DllImport("kernel32.dll", ExactSpelling=true)] static extern int FreeLibrary(IntPtr mod);
-              [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-              delegate int Initialize(ref Guid iid, out IntPtr obj);
-              public static string Label(IntPtr module) {
-                  if(module==IntPtr.Zero) return "none";
-                  var s=new StringBuilder(32768);
-                  if(GetModuleFileNameW(module,s,(uint)s.Capacity)==0) return "unknown";
-                  string path=s.ToString();
-                  string category=String.Equals(Path.GetDirectoryName(path),Environment.SystemDirectory,StringComparison.OrdinalIgnoreCase)
-                      ? "System32" : "system-registered redistributable";
-                  return category+" / "+Path.GetFileName(path)+" / "+FileVersionInfo.GetVersionInfo(path).FileVersion;
+          using System.IO;
+          using System.Linq.Expressions;
+          using System.Reflection;
+          using System.Runtime.Loader;
+          using System.Windows;
+          using System.Windows.Controls;
+          using System.Windows.Interop;
+          using System.Windows.Threading;
+
+          static class WindowProof
+          {
+              const BindingFlags I = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+              const BindingFlags S = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
+              const string NoMatch = "Xbox 接口没有找到手柄，GameInput 也没有找到可与体感配对的 G7 Pro 2.4G 接收器。";
+              static Exception Unwrap(Exception e) => e is TargetInvocationException && e.InnerException != null ? Unwrap(e.InnerException) : e;
+              static void Require(bool predicate, string step) { if (!predicate) throw new InvalidOperationException(step); }
+              static object Make(Type t, params object[] a) => Activator.CreateInstance(t,I,null,a,null);
+              static object Read(object obj, string name) =>
+                  obj.GetType().GetProperty(name,I) is PropertyInfo p ? p.GetValue(obj) : obj.GetType().GetField(name,I).GetValue(obj);
+              static void Pump()
+              {
+                  var frame = new DispatcherFrame();
+                  Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => frame.Continue = false));
+                  Dispatcher.PushFrame(frame);
               }
-              public static string CheckSystem(string filename) {
-                  string path=Path.Combine(Environment.SystemDirectory,filename);
-                  if(!File.Exists(path)) return filename+": absent";
-                  string label=filename+" "+FileVersionInfo.GetVersionInfo(path).FileVersion;
-                  var mod=LoadLibraryExW(path,IntPtr.Zero,0x900);
-                  if(mod==IntPtr.Zero) return label+": load failed";
+              static void Until(Func<bool> ok, string err)
+              {
+                  var timer = Stopwatch.StartNew();
+                  do {
+                      Pump();
+                      if (ok()) return;
+                      Thread.Sleep(15);
+                  } while (timer.ElapsedMilliseconds < 10000);
+                  throw new InvalidOperationException(err);
+              }
+              [STAThread]
+              static int Main(string[] args)
+              {
                   try {
-                      IntPtr ptr;
-                      if(!NativeLibrary.TryGetExport(mod,"GameInputInitialize",out ptr)) return label+": GameInputInitialize absent (v3 unsupported)";
-                      var init=Marshal.GetDelegateForFunctionPointer<Initialize>(ptr);
-                      Guid iid=new Guid("20EFC1C7-5D9A-43BA-B26F-B807FA48609C");
-                      IntPtr native;
-                      int hr=init(ref iid,out native);
-                      if(native!=IntPtr.Zero) Marshal.Release(native);
-                      return label+": "+(hr>=0 && native!=IntPtr.Zero?"v3 initialized":"v3 not available")+"; HRESULT 0x"+hr.ToString("X8");
-                  } finally {
-                      // Let native GameInput callbacks/threads exit with this isolated process.
-                      // No driver state, runtime install or service write is performed here.
-                  }
+                      string source = Path.GetFullPath(args[0]);
+                      string profile = Path.GetFullPath(args[1]);
+                      Require(!Directory.Exists(profile), "Lab profile must be new");
+                      AssemblyLoadContext.Default.Resolving += (context, name) =>
+                          name.Name == "QRCoder" ? context.LoadFromAssemblyPath(Path.Combine(source, "QRCoder.dll")) : null;
+                      var a = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.Combine(source, "Pad2Wheel.dll"));
+                      string info = a.GetCustomAttribute<AssemblyInformationalVersionAttribute>().InformationalVersion;
+                      Require(info == "1.3.1-g7.v2.1+24ca5322bbb95f685ace5ca68b56dacd204fe668", "Wrong application source");
+                      Console.WriteLine("EXACT_WINDOW_ASSEMBLY_VERSION=" + info);
+                      Type T(string n) => a.GetType(n,true);
+                      var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                      Application.ResourceAssembly = a;
+                      var win = (Window)Make(T("G7Pro.MainWindow"), Make(T("G7Pro.Profiles"), profile), true);
+                      var ui = win.GetType();
+                      bool closed=false;
+                      win.Closed += (_,_) => closed=true;
+                      var report = Read(win,"inputReport");
+                      var oldEngine = Read(win,"engine");
+                      using var bindingReached = new ManualResetEventSlim();
+                      using var unblock = new ManualResetEventSlim();
+                      int vJoyChecks=0, realClicks=0;
+                      var admin = (bool)T("G7Pro.ServiceAccess").GetProperty("Admin",S).GetValue(null);
+                      Require(admin, "CI must use existing administrator context; no UAC relaunch permitted");
+                      Action preflight = () => Interlocked.Increment(ref vJoyChecks);
+                      Action bind = () => {
+                          Interlocked.Increment(ref realClicks);
+                          bindingReached.Set();
+                          if (!unblock.Wait(7000)) throw new InvalidOperationException("fixture binding delay exceeded");
+                          throw (Exception)Make(T("G7Probe.UserIssue"), NoMatch);
+                      };
+                      var pad = Make(T("G7Pro.XInputPad"), bind, null, null);
+                      var create = T("G7Pro.Channels").GetMethod("Create",S);
+                      var def = T("G7Pro.ChannelSetup").GetField("Default",S).GetValue(null);
+                      object route = create.Invoke(null, new object[] {def,true,pad,null});
+                      var motion = Read(route,"Item1");
+                      var constructor = oldEngine.GetType().GetConstructors(I).Single();
+                      Type factoryType = constructor.GetParameters()[2].ParameterType;
+                      var generic = factoryType.GetGenericArguments();
+                      var factory = Expression.Lambda(factoryType, Expression.Constant(route,generic[2]),
+                          Expression.Parameter(generic[0],"setup"),Expression.Parameter(generic[1],"wireless")).Compile();
+                      object engine = constructor.Invoke(new object[] {report,preflight,factory,profile});
+                      ui.GetField("engine",I).SetValue(win,engine);
+                      ui.GetMethod("Route",I).Invoke(win,null);
+                      win.Show();
+                      var refresh = ui.GetMethod("Refresh",I);
+                      void Update() => refresh.Invoke(win,null);
+                      try {
+                          Until(()=>win.IsLoaded && win.IsVisible,"WPF window did not materialize");
+                          var handle = new WindowInteropHelper(win).Handle;
+                          Require(handle != IntPtr.Zero,"App main window HWND missing");
+                          var start = (Button)Read(win,"homeStart");
+                          Update();
+                          Require((string)start.Content == "连接并启动手柄","Real home Start control unavailable");
+                          start.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                          Until(()=>bindingReached.IsSet,"Start click did not enter binding");
+                          Update();
+                          Require((string)start.Content == "安全停止","Did not see running state while binding");
+                          unblock.Set();
+                          Until(()=> !(bool)Read(engine,"Busy"),"Binding did not stop cleanly");
+                          Update();
+                          Require(win.IsVisible && !closed && new WindowInteropHelper(win).Handle == handle && !win.Dispatcher.HasShutdownStarted,
+                              "The old primary window closed or was replaced");
+                          var recorded=Read(report,"Current");
+                          Require(Read(recorded,"Fault").ToString()=="GameInputNoMatch" && Read(recorded,"Phase").ToString()=="ChannelBinding" &&
+                              (bool)Read(recorded,"VJoyChecked") && !(bool)Read(recorded,"MotionOpened"),"Did not reproduce matching phase/result");
+                          var status=Read(engine,"State");
+                          Require(!(bool)Read(status,"Running") && !(bool)Read(status,"Live") &&
+                              ((TextBlock)Read(win,"serviceNote")).Text.Contains("服务已停止") &&
+                              ((TextBlock)Read(win,"liveNote")).Text.Contains("GameInput 也没有确认") &&
+                              (string)start.Content=="连接并启动手柄","Expected visible stopped/no-output state not restored");
+                          Require(vJoyChecks==1 && realClicks==1 && !(bool)Read(motion,"serviceTouched") &&
+                              Read(motion,"stream")==null && Read(motion,"alternatePad")==null,"An unintended motion or input route was opened");
+                          var worker=(Task)Read(engine,"worker");
+                          var stop=Read(worker,"Result");
+                          Require((bool)Read(stop,"Neutral") && (bool)Read(stop,"Service") && (bool)Read(stop,"Released"), "Cleanup not confirmed");
+                          using (var mutex = new Mutex(false,@"Global\OpenBot.G7ProWheelM1.Control")) {
+                              Require(mutex.WaitOne(0),"Controller mutex was not released");
+                              mutex.ReleaseMutex();
+                          }
+                          var reportWindow=(Window)ui.GetMethod("VerifyInputReportWindow",I).Invoke(win,new object[]{null});
+                          var text=LogicalTreeHelper.GetChildren(reportWindow.Content).OfType<TextBox>().Single();
+                          Require(text.Text.Contains("GameInputNoMatch"),"Main window could not render matching current diagnostic");
+                          reportWindow.Close();
+                          Require(win.IsVisible && !closed,"Closing diagnostics incorrectly closed the main window");
+                          Console.WriteLine("EXACT_OLD_WPF_BUTTON=clicked; binding failure simulated using exact production exception and real worker");
+                          Console.WriteLine("EXACT_OLD_WPF_RESULT=same live main HWND; stop state and retry button; no output; no motion helper; report visible; cleanup completed");
+                      } finally { unblock.Set(); win.Close(); app.Shutdown(); }
+                      return 0;
+                  } catch(Exception e) { Console.Error.WriteLine(Unwrap(e)); return 1; }
               }
           }
-          '@
-          Write-Host ('PACKAGE_SHA256='+$sha)
-          $obj = $provider.GetMethod('CreateRuntime',$flags).Invoke($null,@())
-          $module = $provider.GetField('runtime',$flags).GetValue($null)
-          if ($obj -eq [IntPtr]::Zero) {
-            Write-Host 'CANDIDATE_NATIVE_LOADER=v3 unavailable on this runner'
-          } else {
-            try { Write-Host ('CANDIDATE_NATIVE_LOADER=v3 initialized; '+[ProbeG7GameInput]::Label($module)) }
-            finally { [void][Runtime.InteropServices.Marshal]::Release($obj) }
-          }
-          Write-Host ('INBOX='+[ProbeG7GameInput]::CheckSystem('GameInput.dll'))
-          Write-Host ('SYSTEM_REDIST='+[ProbeG7GameInput]::CheckSystem('GameInputRedist.dll'))
-          $reg = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryView]::Registry32)
-          try {
-            $sub=$reg.OpenSubKey('SOFTWARE\Microsoft\GameInput')
-            try {
-              if ($null -eq $sub -or !($sub.GetValue('RedistDir'))) { Write-Host 'REGISTERED_REDIST=absent' }
-              else { Write-Host 'REGISTERED_REDIST=present (path not shown)' }
-            } finally { if ($null -ne $sub) { $sub.Dispose() } }
-          } finally { $reg.Dispose() }
-          Write-Host 'No hardware was queried and no vJoy output was started. This is a hosted-runner result only.'
+          '@ | Set-Content -LiteralPath (Join-Path $probe 'Program.cs') -Encoding UTF8
+          if ((dotnet --version) -ne '10.0.405') { throw 'Unexpected test SDK' }
+          dotnet run --project (Join-Path $probe 'Harness.csproj') -- (Join-Path $root 'app') (Join-Path $root 'isolated-profile')
+          if ($LASTEXITCODE -ne 0) { throw 'Original WPF binding-failure test did not pass' }
