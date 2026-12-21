@@ -76,6 +76,7 @@ if ($win.CurrentBuildNumber -match '^\d{4,6}$' -and [string]$win.UBR -match '^\d
 
 $app = Join-Path $root 'Pad2Wheel.exe'
 $hasApp = Test-Path -LiteralPath $app -PathType Leaf
+$flavor = 'UNCONFIRMED'
 if (!$hasApp) {
     $report.Add('PAD2WHEEL_EXE=not next to BAT; move BAT into the extracted Pad2Wheel folder and run it there.')
 } else {
@@ -139,10 +140,19 @@ namespace P2WLabReadOnly {
                 v=BitConverter.ToString(hash.ComputeHash(data)).Replace("-","");
             return String.Equals(v,"8696294431be61b2e91ccfc3dda9378f50415f10a961c21dfa25b1a580566dbf",StringComparison.OrdinalIgnoreCase);
         }
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate bool VEnabled();
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate bool VMatch(out ushort dll, out ushort driver);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return:MarshalAs(UnmanagedType.Bool)] delegate bool VEnabled();
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return:MarshalAs(UnmanagedType.Bool)] delegate bool VMatch(out ushort dll, out ushort driver);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int VNumber(uint dev);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate bool VAxis(uint dev, uint usage);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return:MarshalAs(UnmanagedType.Bool)] delegate bool VAxis(uint dev, uint usage);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        [return:MarshalAs(UnmanagedType.Bool)] delegate bool VRange(uint dev, uint usage, out int value);
+        static bool GoodRange(VRange low,VRange high,uint axis) {
+            int min,max;
+            return low(1,axis,out min) && high(1,axis,out max) && min>=0 && max>min;
+        }
 
         public static string[] VJoy(out bool ready) {
             ready=false;
@@ -175,16 +185,21 @@ namespace P2WLabReadOnly {
                 r.Add("VJOY_DEVICE_1="+(status==0?"owned-in-this-process":status==1?"available":status==2?"busy":status==3?"missing":"unknown"));
                 if(status>2 || status<0) { r.Add("VJOY_AXES_BUTTONS=unavailable");return r.ToArray(); }
                 var axis=Get<VAxis>(mod,"GetVJDAxisExist");
+                var low=Get<VRange>(mod,"GetVJDAxisMin");
+                var high=Get<VRange>(mod,"GetVJDAxisMax");
                 bool x=axis(1,0x30),y=axis(1,0x31),z=axis(1,0x32);
+                bool xr=x && GoodRange(low,high,0x30),yr=y && GoodRange(low,high,0x31),zr=z && GoodRange(low,high,0x32);
                 int buttons=Get<VNumber>(mod,"GetVJDButtonNumber")(1);
-                r.Add("VJOY_X="+Bool(x)+"; Y="+Bool(y)+"; Z="+Bool(z)+"; BUTTONS="+(buttons<0?"unavailable":buttons.ToString())+"; RECOMMENDED=16+");
-                ready=VReady(enabled, match && dll==0x0222 && driver==0x0222,status,x,y,z,buttons);
+                r.Add("VJOY_X="+Bool(x)+"; Y="+Bool(y)+"; Z="+Bool(z)+"; BUTTONS="+(buttons<0?"unavailable":buttons.ToString())+"; REQUIRED=14+; RECOMMENDED=16+");
+                r.Add("VJOY_VALID_RANGE_X="+Bool(xr)+"; Y="+Bool(yr)+"; Z="+Bool(zr));
+                if(buttons>=14 && buttons<16) r.Add("VJOY_BUTTONS_OK_BELOW_16_RECOMMENDED");
+                ready=VReady(enabled, match && dll==0x0222 && driver==0x0222,status,xr,yr,zr,buttons);
             } catch (EntryPointNotFoundException) { r.Add("VJOY_STATUS_UNAVAILABLE_API"); }
             // Like the application, hold the notification module until process exit.
             return r.ToArray();
         }
         static bool VReady(bool enabled,bool match,int status,bool x,bool y,bool z,int buttons) {
-            return enabled && match && status==1 && x && y && z && buttons>=16;
+            return enabled && match && status==1 && x && y && z && buttons>=14;
         }
         public static bool VerifyChecks() {
             return VReady(true,true,1,true,true,true,16)
@@ -193,7 +208,9 @@ namespace P2WLabReadOnly {
                 && !VReady(true,true,2,true,true,true,16)
                 && !VReady(true,true,3,true,true,true,16)
                 && !VReady(true,true,1,true,false,true,16)
-                && !VReady(true,true,1,true,true,true,15);
+                && VReady(true,true,1,true,true,true,14)
+                && VReady(true,true,1,true,true,true,15)
+                && !VReady(true,true,1,true,true,true,13);
         }
         static string Bool(bool v) { return v ? "yes" : "no"; }
         static bool Has(string s, string f) { return s.IndexOf(f,StringComparison.OrdinalIgnoreCase) >= 0; }
@@ -319,10 +336,11 @@ namespace P2WLabReadOnly {
     catch { $report.Add('XINPUT_CHECK_FAILED') }
     $dll = Join-Path $root 'SDL3.dll'
     if (!$hasApp) { $report.Add('SDL_SKIPPED_NO_APP') }
-    elseif (!(Test-Path -LiteralPath $dll -PathType Leaf)) { $report.Add('SDL_NOT_PRESENT (normal for G7-only stable build)') }
+    elseif (!(Test-Path -LiteralPath $dll -PathType Leaf)) { $flavor='G7_OR_STABLE'; $report.Add('SDL_NOT_PRESENT (normal for G7-only stable build)') }
     elseif (![P2WLabReadOnly.IceWolf4]::DllPinned($dll)) {
         $report.Add('SDL_SKIPPED_UNKNOWN_HASH')
     } else {
+        $flavor='ICEWOLF4_LAB'
         foreach ($line in [P2WLabReadOnly.IceWolf4]::Run($dll)) { $report.Add($line) }
     }
 } else { $report.Add('NATIVE_CHECK_NEEDS_X64') }
@@ -348,7 +366,8 @@ if ($mode -ne 'smoke') {
     $profiles = @(
         @{ label='G7_OR_STABLE'; local='OpenBot\G7ProWheel\V1\g7pro-trace.txt' },
         @{ label='ICEWOLF4_LAB'; local='OpenBot\Pad2Wheel-Labs\Direwolf4Receiver\g7pro-trace.txt' })
-    foreach ($lane in $profiles) {
+    $report.Add('TRACE_SOURCE_HINT='+$flavor)
+    foreach ($lane in $profiles | Where-Object {$_.label -eq $flavor}) {
         $trace=Join-Path $env:LOCALAPPDATA $lane.local
         try {
             if (Test-Path -LiteralPath $trace -PathType Leaf) {
