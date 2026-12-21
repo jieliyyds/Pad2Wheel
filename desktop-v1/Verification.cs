@@ -173,20 +173,42 @@ internal static partial class Verification
         checks.Add("游戏管理：模拟选择窗口并添加、修改名称和程序、确认与取消删除，回读配置和防抢路径。真实 .lnk 及无效快捷方式检查通过。");
     }
 
+    // Use the native wide-character shell link writer for the *fixture*. WScript.Shell's
+    // automation writer is code-page dependent on English installations. The app's
+    // own loader below the test remains independent of this creation path.
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IFixtureShellLinkW
+    {
+        void GetPath(IntPtr path, int capacity, IntPtr data, uint flags);
+        void GetIDList(out IntPtr id);
+        void SetIDList(IntPtr id);
+        void GetDescription(IntPtr text, int capacity);
+        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string text);
+        void GetWorkingDirectory(IntPtr text, int capacity);
+        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string text);
+        void GetArguments(IntPtr text, int capacity);
+        void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string text);
+        void GetHotkey(out ushort value);
+        void SetHotkey(ushort value);
+        void GetShowCmd(out int value);
+        void SetShowCmd(int value);
+        void GetIconLocation(IntPtr path, int capacity, out int index);
+        void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string path, int index);
+        void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string path, uint reserved);
+        void Resolve(IntPtr window, uint flags);
+        void SetPath([MarshalAs(UnmanagedType.LPWStr)] string path);
+    }
+
     private static void CreateShortcut(string location, string target)
     {
-        object shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", throwOnError: true));
+        var clsid = new Guid("00021401-0000-0000-C000-000000000046");
+        object link = Activator.CreateInstance(Type.GetTypeFromCLSID(clsid, throwOnError: true));
         try
         {
-            object shortcut = ((dynamic)shell).CreateShortcut(location);
-            try
-            {
-                ((dynamic)shortcut).TargetPath = target;
-                ((dynamic)shortcut).Save();
-            }
-            finally { Marshal.FinalReleaseComObject(shortcut); }
+            ((IFixtureShellLinkW)link).SetPath(Path.GetFullPath(target));
+            ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Save(Path.GetFullPath(location), true);
         }
-        finally { Marshal.FinalReleaseComObject(shell); }
+        finally { Marshal.FinalReleaseComObject(link); }
     }
 
     private static void RenderGameDialog(Window dialog, string folder, string name)
