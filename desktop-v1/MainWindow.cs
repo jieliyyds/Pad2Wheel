@@ -60,7 +60,7 @@ internal sealed partial class MainWindow : Window
         Height = Math.Min(900, SystemParameters.WorkArea.Height);
         MinWidth = Math.Min(900, SystemParameters.WorkArea.Width);
         MinHeight = Math.Min(570, SystemParameters.WorkArea.Height);
-        Title = "Pad2Wheel · 多源虚拟方向盘";
+        Title = "Pad2Wheel · 冰原狼 4 接收器实验版";
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.CanResize;
@@ -589,7 +589,7 @@ internal sealed partial class MainWindow : Window
             if (offerDashboard && Map.Dashboard == Source.Phone && phoneHost?.Connected != true)
                 OpenPhonePanel();
         }
-        if (Map.Steering == Source.External) { StartAndOfferDashboard(); return; }
+        if (Map.Steering is Source.External or Source.Direwolf4) { StartAndOfferDashboard(); return; }
         if (!ServiceAccess.Admin)
         {
             if(draft?.Dirty==true) { Banner("提权会重启软件，请先保存或放弃设备草稿。"); return; }
@@ -716,7 +716,7 @@ internal sealed partial class MainWindow : Window
         if (page == "home")
         {
             homeStart.Content = s.Running ? "安全停止" : !Map.CanStart ? "分配转向" :
-                phoneSteering ? phoneHost?.Connected == true ? "启动手机转向" : "扫码连接手机" : Map.Dashboard == Source.Phone ? "连接并启动设备" : Map.Steering == Source.External ? "启动外设转向" : "连接并启动手柄";
+                phoneSteering ? phoneHost?.Connected == true ? "启动手机转向" : "扫码连接手机" : Map.Dashboard == Source.Phone ? "连接并启动设备" : Map.Steering == Source.Direwolf4 ? "启动冰原狼 4 体感" : Map.Steering == Source.External ? "启动外设转向" : "连接并启动手柄";
             homeStart.IsEnabled = !changingHost && !clearing;
             homeCenter.IsEnabled = s.Fresh && s.Stage >= 3;
         }
@@ -752,7 +752,8 @@ internal sealed partial class MainWindow : Window
         PedalValue(brakeBar, showPedals ? s.Brake : (byte)0);
         PedalValue(throttleBar, showPedals ? s.Throttle : (byte)0);
         string note = s.Message;
-        if (s.Running && s.Ambiguous) note = "多个手柄或插槽已变更，已暂停。请只保留一只 XInput 手柄并重新启动。";
+        if (s.Running && s.Ambiguous && Map.Steering == Source.Direwolf4) note = "接收器身份不明确，已暂停。只保留一只冰原狼 4 接收器后重新启动。";
+        else if (s.Running && s.Ambiguous) note = "多个手柄或插槽已变更，已暂停。请只保留一只 XInput 手柄并重新启动。";
         else if (s.Running && s.ExternalIssue != null) note = s.ExternalIssue + "。请点外设连接与校准重连，恢复后手动回中。";
         else if (Map.UsesPad && s.Running && s.MotionReady && !s.PadReady && !s.Fresh)
             note = "缺少已分配的 XInput 手柄，已暂停。请检查手柄或在设备页关闭不需要的通道。";

@@ -15,6 +15,9 @@ internal sealed record ChannelSetup(
     bool Dashboard = false, PhoneInput Phone = null, Rack Rig = null)
 {
     internal const string Off = "off";
+    internal const string DirewolfMotion = "flydigi-direwolf4-receiver";
+    internal const string DirewolfTriggers = "direwolf4-triggers";
+    internal const string DirewolfButtons = "direwolf4-buttons";
     internal const string PhoneMotion = "phone-imu";
     internal const string G7ProMotion = "g7pro-imu";
     internal const string XInputTriggers = "xinput-triggers";
@@ -108,14 +111,23 @@ internal static class Channels
         XInputPad pad = testPad;
         XInputPad SharedPad() => pad ??= new XInputPad();
 
+        // The optional button/trigger channels share the *same* SDL handle as the proven IMU;
+        // never guess an XInput slot or open a second device. Construction does not load SDL.
+        bool dw = setup.Steering == ChannelSetup.DirewolfMotion;
+        if ((!dw || setup.Rig?.Routes.Any(r => r.Role == Role.Steering) == true) &&
+            (setup.Pedals == ChannelSetup.DirewolfTriggers || setup.Buttons == ChannelSetup.DirewolfButtons))
+            throw new UserIssue("冰原狼 4 扳机和按键须使用同一接收器的体感转向。");
+        var fly = dw ? new FlydigiDirewolf4MotionSource() : null;
         IPedalSource pedals = setup.Pedals switch
         {
+            ChannelSetup.DirewolfTriggers when fly != null => fly.Triggers,
             ChannelSetup.Off => new NoPedals(),
             ChannelSetup.XInputTriggers => SharedPad().Triggers,
             _ => throw new UserIssue($"不认识的踏板来源：{setup.Pedals}。")
         };
         IButtonSource buttons = setup.Buttons switch
         {
+            ChannelSetup.DirewolfButtons when fly != null => fly.Keys,
             ChannelSetup.Off => new NoButtons(),
             ChannelSetup.XInputButtons => SharedPad().Keys,
             _ => throw new UserIssue($"不认识的按键来源：{setup.Buttons}。")
@@ -123,6 +135,7 @@ internal static class Channels
         var bus = setup.Rig == null ? null : new ExtensionBus(setup.Rig, setup.Rig.Triggers ? SharedPad() : null, factory);
         IMotionSource motion = (IMotionSource)bus?.Steering ?? setup.Steering switch
         {
+            ChannelSetup.DirewolfMotion when fly != null => fly,
             ChannelSetup.PhoneMotion when setup.Phone != null => setup.Phone,
             ChannelSetup.G7ProMotion => new G7ProMotionSource(wireless),
             _ => throw new UserIssue($"不认识的转向来源：{setup.Steering}。")

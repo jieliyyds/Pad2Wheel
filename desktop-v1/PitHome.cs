@@ -132,7 +132,7 @@ internal sealed partial class MainWindow
         {
             int x = braking ? 240 : 26;
             string title = braking ? "刹车" : "油门";
-            Add(inputs, Text(title + (Map.Pedals == Source.Pad ? (braking ? "  LT" : "  RT") : (braking ? "  Z" : "  Y")), 16, strong: true), x, 459, 87, 25);
+            Add(inputs, Text(title + (Map.Pedals is Source.Pad or Source.Direwolf4 ? (braking ? "  LT" : "  RT") : (braking ? "  Z" : "  Y")), 16, strong: true), x, 459, 87, 25);
             var amount = Text("—", 17, colors.Ink, true, align: TextAlignment.Right);
             Add(inputs, amount, x + 77, 459, 109, 26);
             var leds = new Segments(colors, braking);
@@ -147,7 +147,7 @@ internal sealed partial class MainWindow
         else if (Map.UsesPhone) phoneLink = PitAction(inputs, "手机连接", OpenPhonePanel, 26, 548, 191);
         else PitAction(inputs, "＋ 添加设备", () => Navigate("devices"), 26, 548, 191);
         if (Map.Hardware.Ports.Length > 0) PitAction(inputs, "外设连接与校准", ProbePorts, 229, 548, 198);
-        if (Map.Steering == Source.G7)
+        if (Map.Steering is Source.G7 or Source.Direwolf4)
             PitAction(inputs, "60° 手持快速校准", Calibrate, 229, Map.Hardware.Ports.Length > 0 ? 606 : 548, 198);
         if (Map.UsesPad)
             Add(inputs, Text("驾驶油门 / 按键可用同一只手柄", 14, colors.Muted), 26, 620, 386, 32);

@@ -93,7 +93,8 @@ internal sealed class RoutingDraft(DeviceMap baseline)
 
         internal bool Supports(DeviceMap map, Role role)
         {
-            if (Kind != Source.External) return map.Has(Kind) && DeviceMap.Can(Kind, role);
+            if (Kind != Source.External) return map.Has(Kind) && DeviceMap.Can(Kind, role) &&
+                (Kind != Source.Direwolf4 || role == Role.Steering || map.Steering == Source.Direwolf4);
             if (role == Role.Dashboard) return false;
             if (Device == Binding.XInput)
                 return role == Role.Auxiliary && Axis && Input is "LT" or "RT" && map.Has(Source.Pad) && map.Pedals == Source.External;
@@ -153,8 +154,9 @@ internal sealed class RoutingDraft(DeviceMap baseline)
 
     internal static DeviceMap Preset(DeviceMap map, Source steering, bool controller)
     {
-        if (steering is not (Source.Phone or Source.G7)) throw new InvalidOperationException("未知转向预设。");
+        if (steering is not (Source.Phone or Source.G7 or Source.Direwolf4)) throw new InvalidOperationException("未知转向预设。");
         var next = (map.Has(steering) ? map : map.Add(steering)).Assign(Role.Steering, steering);
+        if (controller && steering == Source.Direwolf4) return next.Assign(Role.Pedals, steering).Assign(Role.Buttons, steering);
         if (controller)
         {
             if (!next.Has(Source.Pad)) next = next.Add(Source.Pad);

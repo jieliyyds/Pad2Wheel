@@ -68,13 +68,16 @@ internal sealed partial class MainWindow
         Add(area, host, 0, 76, w, 482);
         Grow(host);
         int x = 24;
+        int buttonWidth = compact && role == Role.Steering ? 138 : 170;
         foreach (var src in DeviceMap.Supported.Where(d => DeviceMap.Can(d, role)))
         {
             var btn = PitAction(host, (Work.Has(src) ? "" : "＋  ") + DeviceName(src), () =>
             {
                 if (!Work.Has(src)) EditDevice(src);
                 else LinkInput(new Pin(src), role, role == Role.Pedals ? 1 : 0);
-            }, x, 7, 170, 42);
+            }, x, 7, buttonWidth, 42);
+            if (src == Source.Direwolf4 && role != Role.Steering && Work.Steering != Source.Direwolf4 && Work.Has(src))
+            { btn.IsEnabled = false; btn.ToolTip = "先选择冰原狼 4 体感转向。"; }
             if (Work[role] == src)
             {
                 btn.Content = "✓   " + DeviceName(src);
@@ -86,7 +89,7 @@ internal sealed partial class MainWindow
                 btn.Foreground = colors.Muted;
                 btn.ToolTip = "添加 " + DeviceName(src) + " 到设备库，并选择用途。";
             }
-            x += 182;
+            x += buttonWidth + 12;
         }
         if (role == Role.Dashboard)
         {
@@ -113,6 +116,9 @@ internal sealed partial class MainWindow
         {
             string assigned = Work[role] switch
             {
+                Source.Direwolf4 when role == Role.Steering => "冰原狼 4 原始体感 → X 轴",
+                Source.Direwolf4 when pedals => "冰原狼 4 RT → Y 轴  /  LT → Z 轴",
+                Source.Direwolf4 => "冰原狼 4 按键 → vJoy 键 1–14",
                 Source.Phone => "手机体感 → X 轴",
                 Source.G7 => "G7 Pro 体感 → X 轴",
                 Source.Pad when pedals => "手柄 RT → Y 轴     /     手柄 LT → Z 轴",

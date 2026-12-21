@@ -10,6 +10,7 @@ internal static class Program
     {
         var app = new Application();
         // Separate, read-only walkthrough; no real user profile, hotkey, pairing or driving.
+        if (args is ["--verify-direwolf", var dwResults]) return Verification.VerifyDirewolf(dwResults);
         if (args is ["--verify-guide",var guideResults]) return GuideTests.Run(guideResults);
         if (args is ["--try-first-run"])
         {
@@ -52,7 +53,7 @@ internal static class Program
             finally { lockout.ReleaseMutex(); }
         }
 
-        var window = new MainWindow(new Profiles(Diagnostics.Root));
+        var window = new MainWindow(new Profiles(Diagnostics.Root, DeviceMap.DirewolfPreset));
         if (args is ["--start"]) window.Loaded += (_, _) => window.BeginHardware(offerDashboard: true);
         if (args.Length == 0) ShowGuideOnFirstRender(window);
         return app.Run(window);

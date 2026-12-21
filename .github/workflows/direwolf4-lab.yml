@@ -1,0 +1,57 @@
+name: Direwolf 4 isolated Windows lab
+on:
+  push:
+    branches: [exp/flydigi-direwolf4]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  portable:
+    if: github.ref == 'refs/heads/exp/flydigi-direwolf4'
+    runs-on: windows-2025
+    timeout-minutes: 24
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Build complete portable package
+        shell: pwsh
+        run: |
+          if ((dotnet --version) -ne '10.0.405') { throw 'Unexpected SDK' }
+          ./desktop-v1/Publish-Windows.ps1
+      - name: Verify from freshly extracted ZIP, no driver install or games
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem -LiteralPath artifacts -Filter '*.zip')
+          if ($files.Length -ne 1) { throw 'Expected one portable ZIP' }
+          $wanted = ([IO.File]::ReadAllText($files[0].FullName+'.sha256').Trim() -split '\s+')[0]
+          if ((Get-FileHash -LiteralPath $files[0].FullName).Hash -ne $wanted) { throw 'ZIP hash mismatch' }
+          $unpack = Join-Path $env:RUNNER_TEMP ('dw-' + [guid]::NewGuid())
+          Expand-Archive -LiteralPath $files[0].FullName -DestinationPath $unpack
+          $exe = Join-Path $unpack 'Pad2Wheel.exe'
+          $result = Join-Path $PWD 'lab-proof'
+          New-Item -ItemType Directory $result | Out-Null
+          foreach ($suite in '--verify-direwolf','--verify-guide','--verify') {
+            $p = Start-Process -FilePath $exe -ArgumentList @($suite,('"' + $result + '"')) -WorkingDirectory $unpack -PassThru
+            if (!$p.WaitForExit(180000)) { $p.Kill(); throw "Timed out: $suite" }
+            if ($p.ExitCode -ne 0) {
+              Get-ChildItem $result -Recurse -Filter '*.txt' | ForEach-Object { Get-Content $_.FullName -Tail 8 }
+              throw "Failed: $suite, exit $($p.ExitCode)"
+            }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: success()
+        with:
+          name: Pad2Wheel-Direwolf4-verified-win-x64
+          path: |
+            artifacts/*.zip
+            artifacts/*.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

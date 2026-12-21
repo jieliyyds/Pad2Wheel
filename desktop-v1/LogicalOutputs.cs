@@ -24,14 +24,14 @@ internal sealed record LogicalOutput(string Id, string Label, string Origin, boo
             (b.Device == Binding.XInput ? "手柄" : b.Device) + " / " + b.Input + (b.Reverse ? " · 反向" : "") : null;
         result.Add(new("X", "X", map.Steering switch
         {
-            Source.G7 => "手柄体感", Source.Phone => "手机体感", _ => External(Role.Steering, 0)
+            Source.Direwolf4 => "冰原狼 4 体感", Source.G7 => "手柄体感", Source.Phone => "手机体感", _ => External(Role.Steering, 0)
         }));
-        result.Add(new("Y", "Y", map.Pedals == Source.Pad ? "手柄 RT" : External(Role.Pedals, 1)));
-        result.Add(new("Z", "Z", map.Pedals == Source.Pad ? "手柄 LT" : External(Role.Pedals, 2)));
+        result.Add(new("Y", "Y", map.Pedals == Source.Direwolf4 ? "冰原狼 4 RT" : map.Pedals == Source.Pad ? "手柄 RT" : External(Role.Pedals, 1)));
+        result.Add(new("Z", "Z", map.Pedals == Source.Direwolf4 ? "冰原狼 4 LT" : map.Pedals == Source.Pad ? "手柄 LT" : External(Role.Pedals, 2)));
         for (int i = 1; i <= Keys.Length; ++i)
         {
             var aux = External(Role.Auxiliary, i);
-            result.Add(new("B" + i, "键 " + i, aux ?? (map.Buttons == Source.Pad ? "手柄 " + Keys[i-1] : External(Role.Buttons,i)), aux != null));
+            result.Add(new("B" + i, "键 " + i, aux ?? (map.Buttons == Source.Direwolf4 ? "冰原狼 4 " + Keys[i-1] : map.Buttons == Source.Pad ? "手柄 " + Keys[i-1] : External(Role.Buttons,i)), aux != null));
         }
         return result.ToArray();
     }

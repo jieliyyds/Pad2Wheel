@@ -1,9 +1,9 @@
-param([switch]$WithMatrix)
+﻿param([switch]$WithMatrix,[string]$SdlArchive)
 $ErrorActionPreference = 'Stop'
 # Windows x64; no elevation, driver installers, config files or user-data directories.
 if ([Environment]::OSVersion.Platform -ne 'Win32NT' -or -not [Environment]::Is64BitOperatingSystem) { throw 'Requires Windows x64.' }
 $repo = Split-Path -Parent $PSScriptRoot
-$id = 'Pad2Wheel-win-x64-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0,8)
+$id = 'Pad2Wheel-Direwolf4-Lab-win-x64-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0,8)
 $out = Join-Path (Join-Path $repo 'artifacts') $id
 if ((Test-Path -LiteralPath $out) -or (Test-Path -LiteralPath ($out + '.zip'))) { throw 'Output already exists.' }
 & (Join-Path $PSScriptRoot 'Service\Build.ps1')
@@ -37,6 +37,32 @@ foreach ($pack in $packs) {
     if (-not $found) { throw "Missing package notice: $pack" }
 }
 Copy-Item -LiteralPath (Join-Path $repo 'docs\WINDOWS-SETUP.md') -Destination $out
+# SDL 3.4.x does not contain the Direwolf 4 provider; only this pinned official preview is accepted.
+$zipUrl = 'https://github.com/libsdl-org/SDL/releases/download/preview-3.5.2/SDL3-3.5.2-win32-x64.zip'
+$sdlSha = '588b600ed82e64e32848b415d45f7f521f799a28a1c1964587e19c62db67b4bb'
+$tmp = Join-Path ([IO.Path]::GetTempPath()) ('p2w-sdl-' + [Guid]::NewGuid().ToString('N'))
+[void](New-Item -ItemType Directory -Path $tmp)
+try {
+    if (-not $SdlArchive) {
+        $SdlArchive = Join-Path $tmp 'SDL3.zip'
+        Invoke-WebRequest -UseBasicParsing -Uri $zipUrl -OutFile $SdlArchive
+    }
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $SdlArchive).Hash -ne $sdlSha) { throw 'Pinned SDL archive SHA-256 mismatch.' }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $SdlArchive).Path)
+    try {
+        $dll = @($archive.Entries | Where-Object { $_.Name -ceq 'SDL3.dll' })
+        if ($dll.Count -ne 1) { throw 'Expected exactly one SDL3.dll in official x64 binary archive.' }
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($dll[0],(Join-Path $out 'SDL3.dll'))
+    } finally { $archive.Dispose() }
+    Copy-Item -LiteralPath (Join-Path $repo 'docs\SDL3-LICENSE.txt') -Destination $notices
+    Copy-Item -LiteralPath (Join-Path $repo 'docs\FLYDIGI-DIREWOLF4-LAB.md') -Destination $out
+} finally {
+    # Remove only the generated temporary download, never the caller's archive.
+    $owned = Join-Path $tmp 'SDL3.zip'
+    if (Test-Path -LiteralPath $owned) { [IO.File]::Delete($owned) }
+    [IO.Directory]::Delete($tmp,$false)
+}
 Set-Content -LiteralPath (Join-Path $out 'Try-First-Run.cmd') -Encoding ASCII -Value '@echo off','start "" "%~dp0Pad2Wheel.exe" --try-first-run'
 if ($WithMatrix) {
     $matrix = Join-Path $out 'Matrix'

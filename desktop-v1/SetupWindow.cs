@@ -287,6 +287,7 @@ internal sealed partial class MainWindow
                     content.Children.Add(driverStage); ShowDrivers();
                     break;
                 case 1:
+                    Row("实验","冰原狼 4 · 原装接收器","本实验包默认已分配飞智体感、扳机与按键，不走 G7 服务；首页启动后用 60° 手持校准。","pad");
                     Row("01","只用 G7 Pro","G7 Pro 2.4G 体感转向，原扳机和按键照常用。","pad");
                     Row("02","G7 Pro + 手机仪表","保留手柄分配；手机选仪表。同一局域网内扫「连接手机仪表」。","phone");
                     Row("03","手机转向 + 手柄油刹","手机选转向，也可兼任仪表。手柄继续管油刹和按键。","link");
@@ -294,7 +295,7 @@ internal sealed partial class MainWindow
                     break;
                 case 2:
                     var tabs = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0,0,0,12) };
-                    var a = Button("G7 Pro 体感",()=>{variant=0;ShowStep();},variant==0,121);
+                    var a = Button("手柄体感（含冰原狼 4）",()=>{variant=0;ShowStep();},variant==0,178);
                     a.Margin = new Thickness(0,0,8,0);
                     tabs.Children.Add(a);
                     tabs.Children.Add(Button("手机转向",()=>{variant=1;ShowStep();},variant==1,108));

@@ -10,7 +10,7 @@ namespace G7Pro;
 internal static class Diagnostics
 {
     internal static readonly string Root = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OpenBot", "G7ProWheel", "V1");
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OpenBot", "Pad2Wheel-Labs", "Direwolf4Receiver");
     private static readonly object Sync = new();
     private const string TraceName = "g7pro-trace.txt";
 

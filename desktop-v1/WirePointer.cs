@@ -159,7 +159,7 @@ internal sealed partial class MainWindow
             if (bindings.Length != 1) { PickRole(role); return; }
             slot = bindings[0].Output;
         }
-        bool pair = role == Role.Pedals && Work.Pedals == Source.Pad;
+        bool pair = role == Role.Pedals && Work.Pedals is (Source.Pad or Source.Direwolf4);
         var next = Work[role] == Source.External ? draft.Unwire(role, slot) : Work.Assign(role, Source.None);
         // Do not silently discard LT/RT auxiliary handles when both pedal axes are removed.
         bool dropsAux = Work.Hardware.Triggers && !next.Hardware.Triggers;

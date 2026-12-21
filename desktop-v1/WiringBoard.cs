@@ -155,7 +155,7 @@ internal sealed partial class MainWindow
             var icon = key switch
             {
                 "@Phone" => "M7 2H17Q19 2 19 4V20Q19 22 17 22H7Q5 22 5 20V4Q5 2 7 2 M11 18H13",
-                "@G7" or "@Pad" => "M9 6H15Q20 4 21 12L22 17Q22 21 18 19L15 16H9L6 19Q2 21 2 17L3 12Q4 4 9 6 M6 11H10 M8 9V13 M15 12H15.5 M17 10H18",
+                "@G7" or "@Pad" or "@Direwolf4" => "M9 6H15Q20 4 21 12L22 17Q22 21 18 19L15 16H9L6 19Q2 21 2 17L3 12Q4 4 9 6 M6 11H10 M8 9V13 M15 12H15.5 M17 10H18",
                 _ => "M12 21V3L9 6M12 3L15 6M12 17L6 12V9M12 14L18 10V7M5 9H7M17 7H19"
             };
             Add(face, LineIcon(icon, selectedPin ? colors.Accent : colors.Ink), 7, (face.Height - 23) / 2, 23, 23);
@@ -166,6 +166,7 @@ internal sealed partial class MainWindow
                 {
                     Source.Pad => "扳机 · 按键",
                     Source.G7 => "2.4G 体感",
+                    Source.Direwolf4 => "体感 · 扳机 · 按键",
                     Source.Phone => "转向 · 仪表",
                     _ => pin.Input + (pin.Axis ? " · 轴" : " · 键")
                 };
@@ -252,7 +253,7 @@ internal sealed partial class MainWindow
             if (origins.Length > 0 && wire == null)
             {
                 var multi = bindings.Length > 1;
-                string labelText = multi ? "逐键编辑" : role == Role.Pedals && Work.Pedals == Source.Pad ? "断开双扳机" : "断开";
+                string labelText = multi ? "逐键编辑" : role == Role.Pedals && Work.Pedals is (Source.Pad or Source.Direwolf4) ? "断开双扳机" : "断开";
                 var unlink = PitAction(board, labelText, () => RemoveCable(role, slot), targetX + 300, y + 12, 94, 36);
                 unlink.Background = colors.Panel;
                 unlink.ToolTip = multi ? "在详情选择要断开的键" : labelText + "  /  Delete";

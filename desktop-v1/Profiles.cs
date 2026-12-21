@@ -75,9 +75,10 @@ internal sealed class Profiles
     private sealed record StoredProfile(int Schema, GameProfile Profile);
     private sealed record StoredSettings(int Schema, Preferences Preferences);
 
-    internal Profiles(string root)
+    internal Profiles(string root, DeviceMap initial = null)
     {
         this.root = root;
+        Devices = initial ?? DeviceMap.Default;
         games.AddRange([Forza, Truck]);
         if (Directory.Exists(root))
         {

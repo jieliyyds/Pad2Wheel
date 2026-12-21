@@ -78,7 +78,7 @@ internal sealed partial class MainWindow
     }
     private void Presets()
     {
-        var dialog = Dialog("常用预设  /  只生成草稿", 615, 363);
+        var dialog = Dialog("常用预设  /  只生成草稿", 615, 430);
         var body = (Canvas)dialog.Content;
         Add(body, Text("只修改所列用途。可继续手动连线；保存前请核对被替换的来源和 LT / RT 辅助线。", 15, colors.Muted), 24, 72, 562, 61);
         void Choice(string name, Source steering, bool controller, int y)
@@ -92,8 +92,9 @@ internal sealed partial class MainWindow
         }
         Choice("手柄体感转向  +  XInput 扳机和按键", Source.G7, true, 142);
         Choice("手机转向  +  XInput 扳机和按键", Source.Phone, true, 203);
+        Choice("冰原狼 4 接收器 · 体感、扳机和按键（实验）", Source.Direwolf4, true, 264);
         if (Work.Pedals == Source.External)
-            Choice("手机转向  +  保留独立踏板，去除手柄依赖", Source.Phone, false, 264);
+            Choice("手机转向  +  保留独立踏板，去除手柄依赖", Source.Phone, false, 325);
         dialog.ShowDialog();
     }
 }

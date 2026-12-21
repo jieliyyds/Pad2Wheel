@@ -13,6 +13,7 @@ internal sealed partial class MainWindow
     private static string DeviceName(Source source) => source switch
     {
         Source.G7 => "G7 Pro · 体感",
+        Source.Direwolf4 => "冰原狼 4 · 接收器",
         Source.Pad => "XInput 手柄",
         Source.Phone => "手机", Source.External => "外设",
         _ => "未分配"
@@ -36,7 +37,7 @@ internal sealed partial class MainWindow
 
     private void AddDevice()
     {
-        var dialog = Dialog("添加设备", 530, 393);
+        var dialog = Dialog("添加设备", 530, 472);
         var body = (Canvas)dialog.Content;
         int y = 65;
         foreach (var device in DeviceMap.Supported.Where(d => !Work.Has(d)))
@@ -49,13 +50,13 @@ internal sealed partial class MainWindow
             y += 68;
         }
         Add(body,Action("＋ 登记外设   /   USB 串口、HID、本机桥接",()=>{dialog.Close(); PortsPanel();}),22,y,485,48);
-        Add(body, Text("先添加来源，再选它负责的通道。这里不连接硬件。", 15, colors.Muted), 25, 337, 485, 47);
+        Add(body, Text("先添加来源，再选它负责的通道。这里不连接硬件。", 15, colors.Muted), 25, 411, 485, 47);
         dialog.ShowDialog();
     }
 
     private void EditDevice(Source device)
     {
-        var dialog = Dialog("添加 " + DeviceName(device), 530, 326);
+        var dialog = Dialog("添加 " + DeviceName(device), 530, 367);
         var body = (Canvas)dialog.Content;
         Add(body, Text("选择用途，可多选或暂不分配。勾选将替换原来源。", 15), 23, 75, 481, 44);
         Dictionary<Role, CheckBox> choices = [];
@@ -66,15 +67,18 @@ internal sealed partial class MainWindow
             Add(body, box, 27, 127 + choices.Count * 49, 470, 40);
             choices.Add(role, box);
         }
-        Add(body, Action("取消", dialog.Close), 243, 257, 105, 43);
+        Add(body, Action("取消", dialog.Close), 243, 291, 105, 43);
         Add(body, Action("加入草稿", () =>
         {
+            if (device == Source.Direwolf4 && choices[Role.Steering].IsChecked != true &&
+                (choices[Role.Buttons].IsChecked == true || choices[Role.Pedals].IsChecked == true))
+            { MessageBox.Show(dialog, "本实验版的飞智按键和扳机需同时勾选飞智转向。", "选择用途"); return; }
             var next = Work.Add(device);
             foreach (var (role, box) in choices)
                 if (box.IsChecked == true) next = next.Assign(role, device);
             Stage(next);
             dialog.Close();
-        }, true), 361, 257, 142, 43);
+        }, true), 361, 291, 142, 43);
         dialog.ShowDialog();
     }
 
