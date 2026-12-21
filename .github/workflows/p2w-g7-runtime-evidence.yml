@@ -106,7 +106,12 @@ jobs:
                       Console.WriteLine("EXACT_WINDOW_ASSEMBLY_VERSION=" + info);
                       Type T(string n) => a.GetType(n,true);
                       var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-                      Application.ResourceAssembly = a;
+                      // The hosted harness is the CLR entry assembly; WPF's public setter
+                      // intentionally disallows redirecting it. Route only this process's pack
+                      // resource resolution to the exact app, without rewriting its resources.
+                      typeof(Application).GetField("_resourceAssembly",S).SetValue(null,a);
+                      typeof(System.Windows.Navigation.BaseUriHelper).GetProperty("ResourceAssembly",S).SetValue(null,a);
+                      Require(Application.ResourceAssembly==a,"WPF pack resources did not bind to exact assembly");
                       var win = (Window)Make(T("G7Pro.MainWindow"), Make(T("G7Pro.Profiles"), profile), true);
                       var ui = win.GetType();
                       bool closed=false;
