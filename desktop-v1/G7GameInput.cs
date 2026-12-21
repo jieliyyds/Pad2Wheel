@@ -127,13 +127,17 @@ internal sealed unsafe class G7GameInput : IDisposable
     private static void ObserveCallbacks(nint api, DeviceCallback visit, CancellationToken cancel)
     {
         cancel.ThrowIfCancellationRequested();
+        var register = Marshal.GetDelegateForFunctionPointer<RegisterDeviceCallback>(Method(api, 8));
+        var unregister = Marshal.GetDelegateForFunctionPointer<UnregisterCallback>(Method(api, 12));
         ulong callbackToken = 0;
         try
         {
-            int hr = ((delegate* unmanaged[Stdcall]<nint, nint, uint, uint, uint, nint, nint, ulong*, int>)Method(api, 8))(
-                api, 0, Gamepad, Connected, AsyncEnumeration, 0, Marshal.GetFunctionPointerForDelegate(visit), &callbackToken);
+            int hr = register(api, 0, Gamepad, Connected, AsyncEnumeration, 0, visit, out callbackToken);
             if (hr < 0 || callbackToken == 0)
+            {
+                Diagnostics.Write($"G7 GameInput registration failed: HRESULT=0x{hr:X8} valid_token={callbackToken != 0}");
                 throw new UserIssue("GameInput 没能核对手柄或它的物理连接。没有输出。");
+            }
             // BlockingEnumeration can return zero while GameInput is still discovering PnP nodes.
             // Keep the subscription alive for a complete observation window, never choose the first arrival.
             G7Discovery.ObserveWindow(cancel);
@@ -142,11 +146,12 @@ internal sealed unsafe class G7GameInput : IDisposable
         {
             try
             {
-                if (callbackToken != 0)
+                // Always called from the owning worker, never from a GameInput callback.
+                // v3 drains any active invocation before this method returns.
+                if (callbackToken != 0 && unregister(api, callbackToken) == 0)
                 {
-                    ((delegate* unmanaged[Stdcall]<nint, ulong, void>)Method(api, 11))(api, callbackToken);
-                    if (((delegate* unmanaged[Stdcall]<nint, ulong, byte>)Method(api, 12))(api, callbackToken) == 0)
-                        throw new UserIssue("GameInput 没能核对手柄或它的物理连接。没有输出。");
+                    Diagnostics.Write("G7 GameInput callback unregister did not find a registration");
+                    throw new UserIssue("GameInput 没能核对手柄或它的物理连接。没有输出。");
                 }
             }
             finally { GC.KeepAlive(visit); }
@@ -243,6 +248,14 @@ internal sealed unsafe class G7GameInput : IDisposable
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate void DeviceCallback(ulong token, nint context, nint device, ulong timestamp, uint current, uint previous);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int RegisterDeviceCallback(nint api, nint device, uint inputKind, uint statusFilter,
+        uint enumerationKind, nint context, DeviceCallback visit, out ulong token);
+
+    // Windows x64 C++ bool is a byte, not an HRESULT or Win32 BOOL.
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate byte UnregisterCallback(nint api, ulong token);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct DeviceInfo
