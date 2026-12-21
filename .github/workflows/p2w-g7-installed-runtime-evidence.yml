@@ -228,6 +228,36 @@ jobs:
                   var s=new StringBuilder(32768);
                   return GetModuleFileNameW(h,s,(uint)s.Capacity)==0 ? null : s.ToString();
               }
+              // Public IGameInput v3 ABI (RegisterDeviceCallback/StopCallback/UnregisterCallback):
+              // https://github.com/microsoftconnect/GameInput/blob/main/include/v3/GameInput.h
+              [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+              delegate void Visit(ulong token,IntPtr context,IntPtr device,ulong time,uint current,uint previous);
+              [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+              delegate int Register(IntPtr self,IntPtr device,uint kinds,uint status,uint enumeration,IntPtr context,Visit visit,out ulong token);
+              [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+              delegate void Stop(IntPtr self,ulong token);
+              [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+              delegate byte ReleaseCallback(IntPtr self,ulong token);
+              static IntPtr Entry(IntPtr self,int slot) => Marshal.ReadIntPtr(Marshal.ReadIntPtr(self),IntPtr.Size*slot);
+              public static int EmptyGamepadEnumeration(IntPtr v3) {
+                  int seen=0;
+                  Visit callback=(token,context,device,time,current,previous)=>System.Threading.Interlocked.Increment(ref seen);
+                  var register=Marshal.GetDelegateForFunctionPointer<Register>(Entry(v3,8));
+                  var stop=Marshal.GetDelegateForFunctionPointer<Stop>(Entry(v3,11));
+                  var release=Marshal.GetDelegateForFunctionPointer<ReleaseCallback>(Entry(v3,12));
+                  ulong cookie=0;
+                  try {
+                      int hr=register(v3,IntPtr.Zero,0x00040000,1,2,IntPtr.Zero,callback,out cookie);
+                      if(hr<0 || cookie==0) throw new InvalidOperationException("V3 blocking gamepad enumeration HRESULT 0x"+hr.ToString("X8"));
+                  } finally {
+                      if(cookie!=0) {
+                          stop(v3,cookie);
+                          if(release(v3,cookie)==0) throw new InvalidOperationException("V3 callback was not unregistered");
+                      }
+                      GC.KeepAlive(callback);
+                  }
+                  return seen;
+              }
             }
           '@
             $loaded = [G7LoadedModule]::Path($mod)
@@ -241,24 +271,29 @@ jobs:
             $qi = [IntPtr]::Zero
             $hr = [Runtime.InteropServices.Marshal]::QueryInterface($native,[ref]$iid,[ref]$qi)
             if ($hr -ne 0 -or $qi -eq [IntPtr]::Zero) { throw 'IGameInput v3 QueryInterface failed' }
-            [void][Runtime.InteropServices.Marshal]::Release($qi)
+            try {
+              for ($attempt=1;$attempt -le 3;$attempt++) {
+                $count=[G7LoadedModule]::EmptyGamepadEnumeration($qi)
+                if ($count -ne 0) { throw 'Hosted runner unexpectedly enumerated a connected gamepad' }
+                Write-Host ('NATIVE_V3_EMPTY_ENUMERATION_'+$attempt+'=0 callbacks; callback stopped and unregistered')
+              }
+            } finally { [void][Runtime.InteropServices.Marshal]::Release($qi) }
             [void][Runtime.InteropServices.Marshal]::Release($native)
             $native = [IntPtr]::Zero
             Write-Host ('EXACT_PACKAGE_NATIVE_LOADER=Microsoft GameInputRedist '+$fileVersion+'; IGameInput v3 initialized, queried and released')
 
-            # Real candidate Open: no physical 109C means enumeration and cleanup, not device output.
+            # The real product must remain gated by a physical 109C. We do not fake a
+            # receiver; the independent native empty enumeration above uses its v3 pointer.
             $open = $probe.GetMethod('Open',$flags)
-            for ($attempt=1;$attempt -le 3;$attempt++) {
-              try {
-                $live=$open.Invoke($null,@())
-                if ($null -ne $live) { ([IDisposable]$live).Dispose() }
-                throw 'Unexpected physical G7 result on a hardware-free runner'
-              } catch [Reflection.TargetInvocationException] {
-                if ($_.Exception.InnerException.Message -notmatch '^Xbox 接口没有找到手柄，GameInput 也没有找到可与体感配对的 G7 Pro 2\.4G 接收器。$') {
-                  throw
-                }
-                Write-Host ('CANDIDATE_EMPTY_G7_ENUMERATION_'+$attempt+'=expected no matching 109C; repeatable cleanup')
-              }
+            try {
+              $live=$open.Invoke($null,@())
+              if ($null -ne $live) { ([IDisposable]$live).Dispose() }
+              throw 'Unexpected physical G7 result on a hardware-free runner'
+            } catch {
+              $cause=$_.Exception
+              while ($null -ne $cause.InnerException) { $cause=$cause.InnerException }
+              if ($cause.GetType().FullName -ne 'G7Probe.XboxInputAbsent') { throw }
+              Write-Host 'EXACT_PACKAGE_HARDWARE_GATE=correctly refused; no physical 109C'
             }
             Write-Host 'No target attached; no vJoy, grip playback, firmware, G7 motion service, or game output started.'
           } finally {
