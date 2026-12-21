@@ -80,7 +80,7 @@ if (!$hasApp) {
     $report.Add('PAD2WHEEL_EXE=not next to BAT; move BAT into the extracted Pad2Wheel folder and run it there.')
 } else {
     $fv = [Diagnostics.FileVersionInfo]::GetVersionInfo($app)
-    $report.Add('PAD2WHEEL_FILE_VERSION={0}.{1}.{2}.{3}' -f $fv.FileMajorPart,$fv.FileMinorPart,$fv.FileBuildPart,$fv.FilePrivatePart)
+    $report.Add('PAD2WHEEL_FILE_VERSION='+(@($fv.FileMajorPart,$fv.FileMinorPart,$fv.FileBuildPart,$fv.FilePrivatePart) -join '.'))
 }
 if ([IntPtr]::Size -eq 8) {
     if (-not ('P2WLabReadOnly.IceWolf4' -as [type])) {
