@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace G7Pro;
@@ -45,12 +46,17 @@ internal static partial class GameExecutable
         if (!string.Equals(Path.GetExtension(file), ".lnk", StringComparison.OrdinalIgnoreCase))
             return SelectFile(file);
         if (!LocalPath(file) || !File.Exists(file)) throw new InvalidOperationException(ShortcutHelp);
-        object shell = null, shortcut = null;
+        object shortcut = null;
         try
         {
-            shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", throwOnError: true));
-            shortcut = ((dynamic)shell).CreateShortcut(file);
-            string target = ((dynamic)shortcut).TargetPath;
+            // Read Unicode target data, not a WScript automation path localized to the system ANSI codepage.
+            // Never resolve a network target, run a shortcut, or pass its command-line arguments anywhere.
+            var clsid = new Guid("00021401-0000-0000-C000-000000000046");
+            shortcut = Activator.CreateInstance(Type.GetTypeFromCLSID(clsid, throwOnError: true));
+            ((System.Runtime.InteropServices.ComTypes.IPersistFile)shortcut).Load(Path.GetFullPath(file), 0); // STGM_READ
+            var path = new StringBuilder(32768);
+            ((ILocalLinkPathW)shortcut).GetPath(path, path.Capacity, IntPtr.Zero, 4); // SLGP_RAWPATH (no resolution)
+            string target = path.ToString();
             if (Path.GetFileName(target)?.Equals("steam.exe", StringComparison.OrdinalIgnoreCase) == true)
                 throw new InvalidOperationException(ShortcutHelp);
             return SelectFile(target);
@@ -62,8 +68,14 @@ internal static partial class GameExecutable
         finally
         {
             if (shortcut is not null) Marshal.FinalReleaseComObject(shortcut);
-            if (shell is not null) Marshal.FinalReleaseComObject(shell);
         }
+    }
+
+    // Only the first IShellLinkW vtable slot after IUnknown is needed for a read-only target.
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface ILocalLinkPathW
+    {
+        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int capacity, IntPtr data, uint flags);
     }
 
     private const string ShortcutHelp = "这个快捷方式没有直接指向游戏程序。请先打开游戏，再从正在运行的窗口选择，或浏览游戏安装目录选 .exe。";
