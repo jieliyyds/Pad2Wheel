@@ -48,6 +48,35 @@ internal static partial class Verification
         several = true;
         Require(!mixer.Read(13, out mixed, out ambiguous) && ambiguous && mixed.Buttons == 0 && mixed.Throttle == 0 && mixed.Brake == 0, "多手柄不交付输入");
 
+        several = false;
+        Require(mixer.Read(14,out mixed,out _) && mixed.Throttle==200,"legacy implicit XInput can recover unchanged");
+        foreach (var kind in new[] {HomeInputKind.G7,HomeInputKind.G7PhonePad,HomeInputKind.Xbox})
+        foreach (bool conflict in new[] {false,true})
+        {
+            var ticket = new HomeInputTicket(kind,Product:kind==HomeInputKind.Xbox ? (ushort)0 : (ushort)0x1004,Slot:1);
+            int stage = 0, probes = 0, received = 0;
+            var chosen = new XInputPad(()=>{},(out Pad spoof,out bool uncertain) =>
+            {
+                received++;
+                uncertain = stage==1&&conflict;
+                spoof = stage==0 ? source : new Pad{Throttle=255,Brake=255,Buttons=0xff};
+                return stage!=1 || conflict; // Even a live-but-ambiguous sample is refused.
+            },()=>1,ticket,t=>{ probes++; return t==ticket; });
+            var routed = new InputMixer(chosen.Triggers,chosen.Keys,routed:chosen);
+            chosen.Triggers.Open();
+            chosen.Keys.Open();
+            Require(probes==2 && routed.Read(30,out mixed,out _) && mixed.Throttle==200 && !routed.SelectedPadLost,
+                kind+": selected confirmed A usable");
+            stage=1;
+            Require(routed.SelectedPadLost == false,kind+": receiver not revoked before observed gap");
+            _ = routed.Read(31,out mixed,out bool uncertain);
+            Require(mixed.Throttle==0 && mixed.Brake==0 && mixed.Buttons==0 && uncertain==conflict &&
+                routed.SelectedPadLost && routed.GripSlot==-1,kind+": gap/ambiguity is neutral and latches");
+            stage=2;
+            Require(!routed.Read(32,out mixed,out _) && mixed.Throttle==0 && mixed.Buttons==0 && received==2,
+                kind+": replacement B in same slot is never read without a new selection");
+        }
+
         // 两个来源分开时：都在线才算在线，离线通道不送数值。
         var pedals = new FakePedals(new(true, false, 120, 0));
         var buttons = new FakeButtons(new(false, false, 0b11));

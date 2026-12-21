@@ -87,7 +87,7 @@ internal sealed partial class MainWindow
         PitTitle("01", "驾驶前检查", "");
         serviceNote = Text("", 16, colors.Muted);
         Add(canvas, serviceNote, 1173, 43, 148, 28);
-        homeStart = PitAction(canvas, "启动", StartOrStop, 1335, 32, 223, 47, true);
+        homeStart = PitAction(canvas, "连接设备", StartOrStop, 1335, 32, 223, 47, true);
         Identify(homeStart, "home-drive-start");
         var inputs = Panel(canvas, 42, 112, 453, 690);
         PitSection(inputs, "01", "输入来源");
@@ -204,6 +204,8 @@ internal sealed partial class MainWindow
         Add(stage, Text($"Ctrl + Alt + {store.Settings.Hotkey}", 14, colors.Muted, true), 657, 577, 128, 27);
         homeCenter = PitAction(stage, "一键回中", () => engine.Request("center"), 797, 565, 139, 46, true);
         Add(stage, limitsInfo, 30, 647, 582, 29);
+        var report = PitAction(stage, "查看并导出诊断", ShowInputReport, 640, 636, 180, 40);
+        Identify(report, "input-diagnostic-preview");
         var diagnose = PitAction(stage, "波形与链路诊断  ›", () => { detailsOpen = true; Rebuild(); }, 831, 636, 187, 40);
         diagnose.Background = diagnose.BorderBrush = Brushes.Transparent;
         diagnose.Foreground = colors.Muted;

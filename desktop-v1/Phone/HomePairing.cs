@@ -80,7 +80,7 @@ internal sealed partial class MainWindow
         simpleGuide = new Canvas { Visibility = expanded ? Visibility.Collapsed : Visibility.Visible };
         Add(pairing, simpleGuide, 24, 207, 800, 156);
         Add(simpleGuide, Text(phoneSteering ? "手机平贴在转盘轴心，屏幕朝自己，锁定屏幕方向。" : "独立仪表盘  /  不读取手机运动传感器。", 17, strong:true), 0, 3, 806, 36);
-        Add(simpleGuide, Text(phoneSteering ? "电脑可以插网线。手机连同一路由器的 Wi-Fi，扫码后允许运动权限，再点首页「启动」。摆正静止半秒，松开已分配的输入，点「回中」。" : "手机与电脑在同一局域网即可扫码，不用先启动手柄。若电脑端因管理员授权重开软件，请重新扫码。", 16, colors.Muted), 0, 45, 803, 63);
+        Add(simpleGuide, Text(phoneSteering ? "电脑可以插网线。手机连同一路由器的 Wi-Fi，扫码后允许运动权限。若从启动流程扫码，配对后会继续；单独配对请到首页开始。摆正静止半秒，松开已分配的输入，点「回中」。" : "手机与电脑在同一局域网即可扫码，不用先启动手柄。若电脑端因管理员授权重开软件，请重新扫码。", 16, colors.Muted), 0, 45, 803, 63);
         Add(simpleGuide, Text("证书告警请先核对指纹。防火墙仅允许专用网络。连接失败请查看「网络与证书」。", 14, colors.Warm), 0, 115, 806, 40);
         pairingDetails = new Canvas { Visibility = expanded ? Visibility.Visible : Visibility.Collapsed };
         Add(pairing, pairingDetails, 24, 204, 828, 166);
@@ -130,6 +130,7 @@ internal sealed partial class MainWindow
         var back = Action(pairingFromDraft ? "返回设备分配" : "返回底座", () =>
         {
             pairingOpen = false;
+            resumeAfterPhonePair = null;
             if (pairingFromDraft) { pairingFromDraft = false; Navigate("devices"); }
             else Rebuild();
         });
@@ -152,7 +153,7 @@ internal sealed partial class MainWindow
         }
         catch (Exception e)
         {
-            try { await next.StopAsync(); } catch { }
+            try { await next.StopAsync(); } catch { routingCleanupFailed = true; }
             pairingError = "启动失败，请检查地址和端口 " + PhoneHost.Port + "。 " + Engine.Friendly(e);
         }
         finally { changingHost = false; Rebuild(); }
@@ -168,12 +169,17 @@ internal sealed partial class MainWindow
 
     private async Task StopPhone()
     {
+        resumeAfterPhonePair = null;
         if (phoneHost == null) return;
         changingHost = true;
         var old = phoneHost;
-        phoneHost = null;
-        raceEnabled = false;
-        try { await old.StopAsync(); }
+        try
+        {
+            await old.StopAsync();
+            if (ReferenceEquals(phoneHost,old)) phoneHost = null;
+            raceEnabled = false;
+        }
+        catch { routingCleanupFailed = true; throw; }
         finally { changingHost = false; }
     }
 
@@ -196,6 +202,12 @@ internal sealed partial class MainWindow
         {
             pairingOpen = closeOnPair = false;
             Rebuild();
+            if (resumeAfterPhonePair != null && phoneHost?.Steering == true)
+                Dispatcher.BeginInvoke(() =>
+                {
+                    try { OpenHomeConnections(); }
+                    finally { resumeAfterPhonePair = null; }
+                });
             return;
         }
         lanPicker.IsEnabled = refreshLan.IsEnabled = ready && !active;

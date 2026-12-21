@@ -15,7 +15,7 @@ namespace G7Pro
     // Never call Windows hardware or modify a real installation in these tests.
 
     internal static class ServiceAccess { internal static void Run(params string[] args) => throw new NotSupportedException(); }
-    internal static class Diagnostics { internal static void Write(string text, Exception error = null) { } }
+    internal static class Diagnostics { internal static void Write(string text, Exception error = null, string root = null) { } }
 
     internal static partial class Verification
     {
@@ -46,7 +46,20 @@ namespace G7Pro
 
         static async Task Main(string[] args)
         {
-            if (args is ["--browser-fixture"]) { await BrowserFixture(); return; }
+            if (args is ["--browser-fixture" or "--browser-fixture-steering-only"])
+            {
+                await BrowserFixture(dashboard: args[0] == "--browser-fixture");
+                return;
+            }
+            if (args is ["--phone-steering-only"])
+            {
+                List<string> phoneProof = [];
+                TestPhone(phoneProof);
+                foreach (string line in phoneProof) Console.WriteLine(line);
+                await Handshake(true, false);
+                Console.WriteLine("PASS: tested phone centering gates and steering-only HTTPS/WSS state");
+                return;
+            }
             if (args is ["--shipping", var dll, var example]) { await ShippingProbe(Path.GetFullPath(dll),Path.GetFullPath(example)); return; }
             if (args is ["--bridges", var folder]) { TestPorts(); await TestBridges(Path.GetFullPath(folder)); return; }
             if (args is ["--matrix-bridge" or "--matrix-pipe"]) { await TestMatrixBridge(args[0] == "--matrix-pipe"); return; }
@@ -65,6 +78,7 @@ namespace G7Pro
             }
             if (args is ["--update-check"]) {await TestUpdateCheck(); return;}
             if (args is ["--game-axes"]) {TestChanges(); return;}
+            if (args is ["--g7-input"]) { TestG7Input(); return; }
             if (args is ["--lifecycle"]) { await TestLifecycle(); return; }
             TestPorts();
             List<string> proof = [];
@@ -76,6 +90,7 @@ namespace G7Pro
             TestChanges();
             await TestUpdateCheck();
             TestProviderContract();
+            TestG7Input();
             TestRace();
             TestMotion(proof);
             TestShutdown(proof);
@@ -90,6 +105,10 @@ namespace G7Pro
 
         static async Task Handshake(bool steering, bool showDashboard = true)
         {
+            Require(PhoneHost.SteeringStatus(new Telemetry("", 4, true, Fresh: true)) == "centered" &&
+                PhoneHost.SteeringStatus(new Telemetry("", 3, true, Fresh: true, CenterHint: "mount")) == "mount" &&
+                PhoneHost.SteeringStatus(new Telemetry("", 4, true, Fresh: false)) == "input" &&
+                PhoneHost.SteeringStatus(new Telemetry("stopped")) == "stopped", "steering-only calibration is derived from engine state");
             int centered = 0;
             long fakeFrame = 0;
             int dashboardRunning = steering ? 1 : 0;
@@ -164,6 +183,19 @@ namespace G7Pro
                         "dashboard telemetry");
                 else Require(!dashboard.TryGetProperty("angle", out _) && !dashboard.TryGetProperty("gas", out _) && !dashboard.TryGetProperty("fxPedals", out _),
                     "steering-only link sends no dashboard values");
+                if (!showDashboard && steering)
+                {
+                    Require(dashboard.GetProperty("steeringState").GetString() == "input",
+                        "new steering-only client never sees the old session's centered state");
+                    Volatile.Write(ref fakeFrame, System.Diagnostics.Stopwatch.GetTimestamp());
+                    do {
+                        await conn.SendAsync(Encoding.UTF8.GetBytes($"[{dashboard.GetProperty("echo").GetInt64()},0]"),
+                            WebSocketMessageType.Text, true, ct);
+                        dashboard = JsonDocument.Parse(await Read(conn)).RootElement;
+                    } while (dashboard.GetProperty("steeringState").GetString() != "centered");
+                    Require(dashboard.EnumerateObject().Count() == 3 && dashboard.GetProperty("running").GetBoolean(),
+                        "current-session recenter visible without leaking dashboard telemetry");
+                }
                 long stamp = dashboard.GetProperty("echo").GetInt64();
                 async Task Send(string text) => await conn.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, true, ct);
                 // A WebSocket message can span multiple receive calls, even below 1 KiB.

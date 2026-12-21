@@ -78,22 +78,30 @@ internal sealed partial class MainWindow
     }
     private void Presets()
     {
-        var dialog = Dialog("常用预设  /  只生成草稿", 615, 363);
-        var body = (Canvas)dialog.Content;
-        Add(body, Text("只修改所列用途。可继续手动连线；保存前请核对被替换的来源和 LT / RT 辅助线。", 15, colors.Muted), 24, 72, 562, 61);
-        void Choice(string name, Source steering, bool controller, int y)
+        var dialog=Dialog("常用预设  /  只修改草稿",627,490);
+        var body=(Canvas)dialog.Content;
+        Add(body,Text("与首页使用同一组方案。先选用途，保存并启用时再核对实体设备。",15,colors.Muted),24,67,571,44);
+        var display=new CheckBox { Content="手机显示仪表", IsChecked=Work.Dashboard==Source.Phone,
+            Foreground=colors.Ink,FontSize=16,VerticalContentAlignment=VerticalAlignment.Center };
+        Add(body,display,25,116,570,34);
+        int y=162;
+        foreach(var id in ConnectionPlan.Presets)
         {
-            PitAction(body, name, () =>
+            var btn=PitAction(body,ConnectionPlan.Title(id),()=>
             {
-                var next = RoutingDraft.Preset(Work, steering, controller);
-                Stage(next);
-                dialog.Close();
-            }, 25, y, 565, 49);
+                var layout=ConnectionPlan.Layout(id,Work,display.IsChecked==true);
+                var next=Work;
+                foreach(var src in DeviceMap.Supported.Where(d=>layout.Has(d)&&!next.Has(d))) next=next.Add(src);
+                foreach(var role in new[]{Role.Steering,Role.Pedals,Role.Buttons,Role.Dashboard})
+                    next=next.Assign(role,layout[role]);
+                Stage(next with {PadPlan=layout.PadPlan});dialog.Close();
+            },25,y,574,45);
+            Identify(btn,"editor-preset-"+id);
+            y+=51;
         }
-        Choice("手柄体感转向  +  XInput 扳机和按键", Source.G7, true, 142);
-        Choice("手机转向  +  XInput 扳机和按键", Source.Phone, true, 203);
-        if (Work.Pedals == Source.External)
-            Choice("手机转向  +  保留独立踏板，去除手柄依赖", Source.Phone, false, 264);
-        dialog.ShowDialog();
+        if(Work.Pedals==Source.External)
+            PitAction(body,"手机转向 + 保留已分配的独立踏板",()=>{Stage(RoutingDraft.Preset(Work,Source.Phone,false));dialog.Close();},25,y,574,45);
+        PitAction(body,"自定义：在设备与通道手动分配",dialog.Close,25,426,574,40);
+        ShowOwnedDimmed(dialog);
     }
 }

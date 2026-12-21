@@ -108,6 +108,8 @@ internal sealed class GenericHIDProvider(Port port) : LiveProvider(port)
     }
     [StructLayout(LayoutKind.Sequential)]
     internal struct Datum { public ushort Index, Reserved; public uint Raw; }
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("hid.dll", ExactSpelling=true)] private static extern byte HidD_GetProductString(SafeFileHandle device, [Out] byte[] buffer, uint bytes);
     [DllImport("hid.dll")] private static extern byte HidD_GetPreparsedData(SafeFileHandle device, out IntPtr preparsed);
     [DllImport("hid.dll")] private static extern byte HidD_FreePreparsedData(IntPtr preparsed);
     [DllImport("hid.dll")] private static extern byte HidD_FlushQueue(SafeFileHandle device);
@@ -186,15 +188,21 @@ internal sealed class GenericHIDProvider(Port port) : LiveProvider(port)
         foreach (var (key,path) in WindowsPorts.Hid())
         {
             Layout layout;
+            string label = null;
             try
             {
                 using var h = WindowsPorts.Open(path, false);
                 if (HidD_GetPreparsedData(h, out var p) == 0) continue;
                 try { layout = Parse(key, p, out _); }
                 finally { HidD_FreePreparsedData(p); }
+                // Only after parsing this very collection as a valid gaming input.
+                // Read the product name, never the serial or raw instance path.
+                var product = new byte[254]; // Up to 126 UTF-16 code units plus the NUL.
+                if (HidD_GetProductString(h, product, (uint)product.Length) != 0)
+                    label = DeviceDisplayName.CleanHidProduct(Encoding.Unicode.GetString(product).TrimEnd('\0'));
             }
             catch (Exception e) when (e is Win32Exception or InvalidDataException or IOException) { continue; }
-            yield return (new Port("hid", key, layout.Description), path.Split('#')[1] + " · " + key[..6]);
+            yield return (new Port("hid", key, layout.Description), label);
         }
     }
     protected override async Task Pump(CancellationToken ct)

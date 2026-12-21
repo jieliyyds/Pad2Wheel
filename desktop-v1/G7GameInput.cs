@@ -1,0 +1,482 @@
+using G7Probe;
+using Microsoft.Win32;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace G7Pro;
+
+// Only entered after all XInput slots returned DEVICE_NOT_CONNECTED, in the G7
+// 2.4G profile. Uses an installed official GameInput v3 runtime; never writes a driver.
+internal sealed unsafe class G7GameInput : IDisposable
+{
+    private const uint Gamepad = 0x00040000, Controller = 0x0000000E;
+    private const uint Connected = 1, AsyncEnumeration = 1, Background = 0x40;
+
+    // v3's Controller combines only controller axes, buttons, and switches.
+    // This mask discovers candidates; live reads remain Gamepad-only.
+    private const uint DiscoveryKinds = Gamepad | Controller;
+    private static readonly Guid InterfaceId = new("20EFC1C7-5D9A-43BA-B26F-B807FA48609C");
+    private static readonly object RuntimeLock = new();
+    private static nint runtime;
+    private nint input, device;
+    internal string Fingerprint { get; }
+
+    private G7GameInput(nint source, nint target, string fingerprint)
+    {
+        input = source;
+        device = target;
+        Fingerprint = fingerprint;
+    }
+
+    internal static G7GameInput Open(CancellationToken cancel)
+    {
+        cancel.ThrowIfCancellationRequested();
+        if (!Environment.Is64BitProcess)
+            throw new UserIssue("这版 G7 Pro GameInput 通道仅支持 Windows x64。");
+        var inventory = DeviceTopology.PresentGameSirReceivers();
+        if (!inventory.Contains((ushort)0x109C))
+        {
+            if (inventory.Contains((ushort)0x6701))
+                throw new UserIssue("当前只看到 G7 Pro 的 HID 模式，不能开启这条体感输入。");
+            throw new XboxInputAbsent(); // retain the established path for other identities
+        }
+        nint api = CreateRuntime();
+        if (api == 0)
+            throw new UserIssue("Xbox 接口没有找到手柄；已装的 Microsoft GameInput 不支持所需的 v3 接口。未启动体感，也未输出。");
+        try
+        {
+            G7Discovery.Match match = Discover(api, cancel);
+            G7GameInput target = null;
+            try
+            {
+                ((delegate* unmanaged[Stdcall]<nint, uint, void>)Method(api, 16))(api, Background);
+                target = new G7GameInput(api, match.Device, TargetIdentity.Fingerprint(match.PhysicalRoot));
+                api = 0; // the new session now owns both references
+                for (int attempt = 0; attempt < 8; attempt++)
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    if (target.TryRead(out _))
+                    {
+                        G7GameInput ready = target;
+                        target = null;
+                        return ready;
+                    }
+                    if (attempt < 7 && cancel.WaitHandle.WaitOne(150))
+                        cancel.ThrowIfCancellationRequested();
+                }
+                throw new UserIssue("找到了 G7 Pro 接收器，但 GameInput 尚未返回有效的按键和油刹。");
+            }
+            finally
+            {
+                if (target != null) target.Dispose();
+                else if (api != 0) Marshal.Release(match.Device); // transfer never completed
+            }
+        }
+        finally
+        {
+            if (api != 0) Marshal.Release(api);
+        }
+    }
+
+    // Shared by live Open after the physical receiver check and by the
+    // hardware-free CI reflection check. Never starts motion or output by itself.
+    private static G7Discovery.Match Discover(nint api, CancellationToken cancel)
+    {
+        using var discovery = new G7Discovery(Marshal.AddRef, Marshal.Release);
+        int callbacks = 0, connectedCallbacks = 0, metadataRejected = 0, typeRejected = 0, topologyRejected = 0;
+        DeviceCallback visit = (_, _, dev, _, current, _) =>
+        {
+            if (dev == 0) return;
+            Interlocked.Increment(ref callbacks);
+            if ((current & Connected) == 0)
+            {
+                discovery.Disconnected(dev);
+                return;
+            }
+            Interlocked.Increment(ref connectedCallbacks);
+            try
+            {
+                DeviceInfo* info = null;
+                if (((delegate* unmanaged[Stdcall]<nint, DeviceInfo**, int>)Method(dev, 3))(dev, &info) < 0 ||
+                    info == null)
+                {
+                    Interlocked.Increment(ref metadataRejected);
+                    return;
+                }
+                if (!HasG7GamepadMetadata(info->Vendor, info->Product, info->Supported))
+                {
+                    Interlocked.Increment(ref typeRejected);
+                    return;
+                }
+                string candidate = DeviceTopology.GameSirReceiver(Marshal.PtrToStringUTF8(info->Path));
+                if (candidate == null)
+                {
+                    Interlocked.Increment(ref topologyRejected);
+                    return;
+                }
+                discovery.Connected(dev, candidate);
+            }
+            catch (Exception) { discovery.Fault(); }
+        };
+        try
+        {
+            ObserveCallbacks(api, visit, cancel);
+        }
+        finally
+        {
+            Diagnostics.Write($"G7 GameInput discovery: callbacks={callbacks} connected_callbacks={connectedCallbacks} metadata_rejected={metadataRejected} type_rejected={typeRejected} topology_rejected={topologyRejected} distinct_proven={discovery.Count}");
+        }
+        return discovery.Take(cancel, () => NoDiscoveryMatch(connectedCallbacks, topologyRejected));
+    }
+
+    // The structured report carries only a fixed diagnosis, never the path or
+    // identity, and old versions/CI logs retain the original localized error.
+    private static UserIssue NoDiscoveryMatch(int connected, int topologyRejected) =>
+        InputReport.Issue(connected == 0 ? InputFault.GameInputNoConnectedCallback :
+            topologyRejected != 0 ? InputFault.GameInputTopologyRejected : InputFault.GameInputNoMatch,
+            "Xbox 接口没有找到手柄，GameInput 也没有找到可与体感配对的 G7 Pro 2.4G 接收器。");
+
+    private static bool HasG7GamepadMetadata(ushort vendor, ushort product, uint supported) =>
+        vendor == 0x3537 && product == 0x109C && (supported & Gamepad) != 0;
+
+    private static void ObserveCallbacks(nint api, DeviceCallback visit, CancellationToken cancel)
+    {
+        cancel.ThrowIfCancellationRequested();
+        ObserveCallbacks(api, visit, cancel,
+            Marshal.GetDelegateForFunctionPointer<RegisterDeviceCallback>(Method(api, 8)),
+            Marshal.GetDelegateForFunctionPointer<UnregisterCallback>(Method(api, 12)));
+    }
+
+    private static void ObserveCallbacks(nint api, DeviceCallback visit, CancellationToken cancel,
+        RegisterDeviceCallback register, UnregisterCallback unregister, Action<CancellationToken> fixtureWait = null)
+    {
+        cancel.ThrowIfCancellationRequested();
+        ulong callbackToken = 0;
+        try
+        {
+            int hr = register(api, 0, DiscoveryKinds, Connected, AsyncEnumeration, 0, visit, out callbackToken);
+            if (hr < 0 || callbackToken == 0)
+            {
+                Diagnostics.Write($"G7 GameInput registration failed: HRESULT=0x{hr:X8} valid_token={callbackToken != 0}");
+                throw new UserIssue("GameInput 没能核对手柄或它的物理连接。没有输出。");
+            }
+            // BlockingEnumeration can return zero while GameInput is still discovering PnP nodes.
+            // Keep the subscription alive for a complete observation window, never choose the first arrival.
+            G7Discovery.ObserveWindow(cancel, fixtureWait);
+        }
+        finally
+        {
+            try
+            {
+                // Always called from the owning worker, never from a GameInput callback.
+                // v3 drains any active invocation before this method returns.
+                if (callbackToken != 0 && unregister(api, callbackToken) == 0)
+                {
+                    Diagnostics.Write("G7 GameInput callback unregister did not find a registration");
+                    throw new UserIssue("GameInput 没能核对手柄或它的物理连接。没有输出。");
+                }
+            }
+            finally { GC.KeepAlive(visit); }
+        }
+    }
+
+    // Exact shipped verifier: exercise the real registration/filter/cleanup
+    // without an installed device or any fixture hook in the live entry point.
+    internal static bool VerifyDiscoveryKinds()
+    {
+        const uint fixtureControllerAxis = 0x2; // SDK: GameInputKindControllerAxis
+        const ushort vendor = 0x3537, pid = 0x109C;
+        const string verifiedParent = @"USB\VID_3537&PID_109C\fixture";
+        const string rejectedParent = @"USB\VID_3537&PID_6701\fixture";
+
+        bool Exercise(ushort advertisedPid, uint advertisedCapability, string physicalProof, InputFault expected, ushort advertisedVendor = vendor)
+        {
+            bool subscribed = false, unsubscribed = false, callbackAfterRegistration = false;
+            DeviceCallback callback = null;
+            uint kinds = 0;
+            int references = 0, connectedCallbacks = 0, topologyRejected = 0;
+            using var discovery = new G7Discovery(_ => ++references, _ => --references);
+            int Register(nint api, nint filter, uint kind, uint status, uint initialEnumeration, nint context,
+                DeviceCallback notify, out ulong token)
+            {
+                subscribed = filter == 0 && status == Connected && initialEnumeration == AsyncEnumeration;
+                kinds = kind;
+                callback = notify;
+                token = 1;
+                return 0;
+            }
+            byte Unregister(nint api, ulong token)
+            {
+                unsubscribed = token == 1;
+                callback = null;
+                return (byte)(unsubscribed ? 1 : 0);
+            }
+
+            ObserveCallbacks(0, (_, _, handle, _, current, _) =>
+            {
+                callbackAfterRegistration = subscribed && !unsubscribed;
+                if (handle == 0 || (current & Connected) == 0) return;
+                connectedCallbacks++;
+                if (!HasG7GamepadMetadata(advertisedVendor, advertisedPid, advertisedCapability)) return;
+                if (physicalProof == null) topologyRejected++;
+                else discovery.Connected(handle, physicalProof);
+            }, default, Register, Unregister, _ =>
+            {
+                // GameInput's documented discovery filter intersects the device's supported kinds.
+                if ((kinds & advertisedCapability) != 0) callback(1, 0, 42, 0, Connected, 0);
+            });
+
+            if (!subscribed || !unsubscribed || callbackAfterRegistration != (advertisedCapability != 0) ||
+                kinds != (0x00040000u | 0x0000000Eu)) return false;
+            try
+            {
+                var selected = discovery.Take(default, () => NoDiscoveryMatch(connectedCallbacks, topologyRejected));
+                --references; // the returned reference is now caller-owned
+                return expected == InputFault.None && selected.Device == 42 && selected.PhysicalRoot == verifiedParent && references == 0;
+            }
+            catch (UserIssue exception)
+            {
+                return expected != InputFault.None &&
+                    InputReport.Classify(exception, InputPhase.ChannelBinding) == expected && references == 0;
+            }
+        }
+
+        return Exercise(pid, Gamepad | fixtureControllerAxis, verifiedParent, InputFault.None) &&
+            Exercise(pid, 0, null, InputFault.GameInputNoConnectedCallback) &&
+            Exercise(pid, Gamepad, null, InputFault.GameInputTopologyRejected) &&
+            Exercise(pid, fixtureControllerAxis, verifiedParent, InputFault.GameInputNoMatch) &&
+            Exercise(pid, Gamepad, rejectedParent, InputFault.GameInputNoMatch) &&
+            Exercise(0x6701, Gamepad, verifiedParent, InputFault.GameInputNoMatch) &&
+            Exercise(0x1004, Gamepad, verifiedParent, InputFault.GameInputNoMatch) &&
+            Exercise(pid, Gamepad, verifiedParent, InputFault.GameInputNoMatch, advertisedVendor:0x045E);
+    }
+
+    internal bool TryRead(out Pad pad)
+    {
+        pad = default;
+        if (device == 0 || (((delegate* unmanaged[Stdcall]<nint, uint>)Method(device, 5))(device) & Connected) == 0)
+            return false;
+        nint reading = 0;
+        if (((delegate* unmanaged[Stdcall]<nint, uint, nint, nint*, int>)Method(input, 4))(input, Gamepad, device, &reading) < 0 ||
+            reading == 0) return false;
+        try
+        {
+            GamepadState state = default;
+            if (((delegate* unmanaged[Stdcall]<nint, GamepadState*, byte>)Method(reading, 18))(reading, &state) == 0)
+                return false;
+            return Decode(state.Buttons, state.LeftTrigger, state.RightTrigger, out pad);
+        }
+        finally { Marshal.Release(reading); }
+    }
+
+    // Output assignments remain exactly the same as the shared XInput Pad layout.
+    private static readonly uint[] OutputBits =
+        [4, 8, 0x10, 0x20, 0x400, 0x800, 2, 1, 0x1000, 0x2000, 0x40, 0x80, 0x100, 0x200];
+
+    internal static bool Decode(uint flags, float left, float right, out Pad pad)
+    {
+        pad = default;
+        if (!float.IsFinite(left) || !float.IsFinite(right) || left is < 0 or > 1 || right is < 0 or > 1)
+            return false;
+        pad.Throttle = (byte)MathF.Round(right * 255);
+        pad.Brake = (byte)MathF.Round(left * 255);
+        for (int index = 0; index < OutputBits.Length; index++)
+            if ((flags & OutputBits[index]) != 0) pad.Buttons |= 1u << index;
+        return true;
+    }
+
+    public void Dispose()
+    {
+        if (device != 0) { Marshal.Release(device); device = 0; }
+        if (input != 0) { Marshal.Release(input); input = 0; }
+    }
+
+    internal static bool ExpectedX64Layout() => !Environment.Is64BitProcess ||
+        (Marshal.OffsetOf<DeviceInfo>(nameof(DeviceInfo.Path)).ToInt32() == 136 &&
+         Marshal.SizeOf<GamepadState>() == 28);
+
+    private static nint CreateRuntime()
+    {
+        lock (RuntimeLock)
+        {
+            if (runtime != 0) return Initialize(runtime);
+            // Microsoft documents System32 and the machine-wide 32-bit-registry
+            // RedistDir. Do not probe the current/extracted/working folder.
+            var paths = new List<string> { Path.Combine(Environment.SystemDirectory, "GameInputRedist.dll"),
+                Path.Combine(Environment.SystemDirectory, "GameInput.dll") };
+            using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry32);
+            using var registry = machine.OpenSubKey(@"SOFTWARE\Microsoft\GameInput");
+            if (registry?.GetValue("RedistDir", null, RegistryValueOptions.DoNotExpandEnvironmentNames) is string dir &&
+                Path.IsPathFullyQualified(dir) && !dir.StartsWith(@"\\", StringComparison.Ordinal))
+            {
+                string canonical = Path.GetFullPath(dir);
+                string[] allowed = [Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                    Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)];
+                if (allowed.Any(parent => parent.Length != 0 &&
+                    canonical.StartsWith(Path.TrimEndingDirectorySeparator(parent) + Path.DirectorySeparatorChar,
+                        StringComparison.OrdinalIgnoreCase)))
+                    paths.Insert(1, Path.Combine(canonical, "GameInputRedist.dll"));
+            }
+            foreach (string path in paths)
+            {
+                nint module = LoadLibraryExW(path, 0, 0x900); // DLL directory and System32 only
+                if (module == 0) continue;
+                nint source = Initialize(module);
+                if (source != 0) { runtime = module; return source; }
+                FreeLibrary(module);
+            }
+            return 0;
+        }
+    }
+
+    private static nint Initialize(nint module)
+    {
+        if (!NativeLibrary.TryGetExport(module, "GameInputInitialize", out nint entry)) return 0;
+        Guid iid = InterfaceId;
+        nint result = 0;
+        return ((delegate* unmanaged[Stdcall]<Guid*, nint*, int>)entry)(&iid, &result) < 0 ? 0 : result;
+    }
+
+    private static nint Method(nint receiver, int index) => ((nint**)receiver)[0][index];
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate void DeviceCallback(ulong token, nint context, nint device, ulong timestamp, uint current, uint previous);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int RegisterDeviceCallback(nint api, nint device, uint inputKind, uint statusFilter,
+        uint enumerationKind, nint context, DeviceCallback visit, out ulong token);
+
+    // Windows x64 C++ bool is a byte, not an HRESULT or Win32 BOOL.
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate byte UnregisterCallback(nint api, ulong token);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DeviceInfo
+    {
+        internal ushort Vendor, Product, Revision, UsagePage, UsageId;
+        private fixed ushort Versions[8];
+        private fixed byte AppLocalIds[64];
+        private uint Family;
+        internal uint Supported;
+        private uint Motors, SystemButtons;
+        private Guid ContainerId;
+        private nint DisplayName;
+        internal nint Path;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct GamepadState
+    {
+        internal uint Buttons;
+        internal float LeftTrigger, RightTrigger, LX, LY, RX, RY;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern nint LoadLibraryExW(string name, nint file, uint flags);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern bool FreeLibrary(nint module);
+
+    private static class DeviceTopology
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct InterfaceData { internal uint Size; internal Guid Class; internal uint Flags; internal nint Reserved; }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DevInfo { internal uint Size; internal Guid Class; internal uint Node; internal nint Reserved; }
+
+        internal static HashSet<ushort> PresentGameSirReceivers()
+        {
+            const uint filter = 0x101; // CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT
+            if (CM_Get_Device_ID_List_SizeW(out uint chars, "USB", filter) != 0 || chars is < 2 or > 262144)
+                return [];
+            char[] ids = new char[chars];
+            fixed (char* data = ids)
+                if (CM_Get_Device_ID_ListW("USB", data, chars, filter) != 0) return [];
+            var result = new HashSet<ushort>();
+            foreach (string id in new string(ids).Split('\0', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (TargetIdentity.OwnPhysicalDevice(id, 0x109C)) result.Add(0x109C);
+                if (TargetIdentity.OwnPhysicalDevice(id, 0x6701) ||
+                    id.StartsWith(TargetIdentity.HardwareId(0x6701) + @"&MI_00", StringComparison.OrdinalIgnoreCase))
+                    result.Add(0x6701);
+            }
+            return result;
+        }
+
+        internal static string GameSirReceiver(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !path.StartsWith(@"\\?\", StringComparison.Ordinal)) return null;
+            nint list = SetupDiCreateDeviceInfoList(0, 0);
+            if (list == -1) return null;
+            try
+            {
+                InterfaceData deviceInterface = new() { Size = (uint)sizeof(InterfaceData) };
+                if (!SetupDiOpenDeviceInterfaceW(list, path, 0, ref deviceInterface)) return null;
+                DevInfo deviceInfo = new() { Size = (uint)sizeof(DevInfo) };
+                SetupDiGetDeviceInterfaceDetailW(list, ref deviceInterface, 0, 0, out uint size, ref deviceInfo);
+                if (size is < 8 or > 32768) return null;
+                nint detail = Marshal.AllocHGlobal((int)size);
+                try
+                {
+                    Marshal.WriteInt32(detail, 8); // SP_DEVICE_INTERFACE_DETAIL_DATA_W, Windows x64.
+                    if (!SetupDiGetDeviceInterfaceDetailW(list, ref deviceInterface, detail, size, out _, ref deviceInfo))
+                        return null;
+                }
+                finally { Marshal.FreeHGlobal(detail); }
+                uint node = deviceInfo.Node;
+                for (int depth = 0; depth < 16; depth++)
+                {
+                    var id = new StringBuilder(256);
+                    if (CM_Get_Device_IDW(node, id, id.Capacity, 0) != 0) return null;
+                    string instance = id.ToString();
+                    if (TargetIdentity.OwnPhysicalDevice(instance, 0x109C))
+                    {
+                        byte[] service = new byte[256];
+                        uint bytes = (uint)service.Length;
+                        if (CM_Get_DevNode_Registry_PropertyW(node, 5, out uint type, service, ref bytes, 0) != 0 ||
+                            type != 1 || bytes < 2 || bytes > service.Length) return null;
+                        return Encoding.Unicode.GetString(service, 0, (int)bytes).TrimEnd('\0')
+                            .Equals("dc1-controller", StringComparison.OrdinalIgnoreCase) ? instance : null;
+                    }
+                    if (CM_Get_Parent(out uint parent, node, 0) != 0 || parent == node) return null;
+                    node = parent;
+                }
+                return null;
+            }
+            finally { SetupDiDestroyDeviceInfoList(list); }
+        }
+
+        [DllImport("setupapi.dll", ExactSpelling = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern nint SetupDiCreateDeviceInfoList(nint cls, nint hwnd);
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern bool SetupDiOpenDeviceInterfaceW(nint set, string path, uint flags, ref InterfaceData data);
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern bool SetupDiGetDeviceInterfaceDetailW(nint set, ref InterfaceData iface,
+            nint detail, uint bufferSize, out uint required, ref DevInfo device);
+        [DllImport("setupapi.dll", ExactSpelling = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern bool SetupDiDestroyDeviceInfoList(nint set);
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern uint CM_Get_Device_ID_List_SizeW(out uint size, string filter, uint flags);
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern uint CM_Get_Device_ID_ListW(string filter, char* list, uint size, uint flags);
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern uint CM_Get_Device_IDW(uint node, StringBuilder id, int capacity, uint flags);
+        [DllImport("cfgmgr32.dll", ExactSpelling = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern uint CM_Get_Parent(out uint parent, uint node, uint flags);
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern uint CM_Get_DevNode_Registry_PropertyW(uint node, uint property, out uint type,
+            [Out] byte[] value, ref uint size, uint flags);
+    }
+}

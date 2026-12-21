@@ -42,12 +42,56 @@ internal sealed class Profiles
     internal Preferences Settings { get; private set; }
     internal DeviceMap Devices { get; private set; } = DeviceMap.Default;
     internal bool InvalidDevices { get; private set; }
-    internal void SaveDevices(DeviceMap value)
+    private string deviceWriteBaseline;
+    private static string DeviceJson(DeviceMap value) => JsonSerializer.Serialize(value, Format);
+    internal static bool SameDevices(DeviceMap first, DeviceMap second) =>
+        ReferenceEquals(first, second) || first != null && second != null && DeviceJson(first) == DeviceJson(second);
+
+    private (DeviceMap Saved, string Token, bool Invalid) DeviceSnapshot()
+    {
+        string text = null;
+        try
+        {
+            if (Directory.Exists(root)) RequireSafeDirectory();
+            text = Read(Path.Combine(root, "devices.json"));
+            var saved = JsonSerializer.Deserialize<DeviceMap>(text);
+            if (saved is not { Valid: true }) throw new JsonException();
+            return (saved, "valid:" + DeviceJson(saved), false);
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        { return (DeviceMap.Default, "valid:" + DeviceJson(DeviceMap.Default), false); }
+        catch (JsonException) when (text != null)
+        { return (DeviceMap.Empty, "invalid:" + text, true); }
+    }
+
+    internal void VerifyDevicesUnchanged(DeviceMap expected)
+    {
+        string persisted;
+        try { persisted = DeviceSnapshot().Token; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        { throw new InvalidOperationException("无法核对当前已保存配置，本次没有写入，草稿已保留。"); }
+        if (!SameDevices(Devices, expected) || deviceWriteBaseline == null || persisted != deviceWriteBaseline)
+            throw new InvalidOperationException("已保存的设备配置被其他窗口或程序修改，本次没有覆盖，草稿已保留。");
+    }
+
+    internal void SaveDevices(DeviceMap value, DeviceMap expected = null)
     {
         if (value is not { Valid: true }) throw new InvalidOperationException("设备或通道分配无效。");
-        Write(Path.Combine(root, "devices.json"), JsonSerializer.Serialize(value, Format));
-        Devices = value;
-        InvalidDevices = false;
+        using var guard = new Mutex(false, @"Local\OpenBot.Pad2Wheel.DeviceMappingWrite");
+        bool held;
+        try { held = guard.WaitOne(500); }
+        catch (AbandonedMutexException) { held = true; }
+        if (!held) throw new InvalidOperationException("另一个窗口正在写入设备配置，草稿已保留，请稍后再试。");
+        try
+        {
+            var json = DeviceJson(value);
+            Action beforeReplace = expected == null ? null : () => VerifyDevicesUnchanged(expected);
+            Write(Path.Combine(root, "devices.json"), json, beforeReplace);
+            Devices = value;
+            InvalidDevices = false;
+            deviceWriteBaseline = "valid:" + json;
+        }
+        finally { guard.ReleaseMutex(); }
     }
     internal int Skipped { get; private set; }
 
@@ -99,13 +143,13 @@ internal sealed class Profiles
         }
         try
         {
-            string file = Path.Combine(root, "devices.json");
-            var devices = JsonSerializer.Deserialize<DeviceMap>(Read(file));
-            if (devices is not { Valid: true }) throw new JsonException();
-            Devices = devices;
+            var saved = DeviceSnapshot();
+            Devices = saved.Saved;
+            InvalidDevices = saved.Invalid;
+            deviceWriteBaseline = saved.Token;
+            if (InvalidDevices) Skipped++;
         }
-        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { /* legacy */ }
-        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException or System.Security.SecurityException)
         {
             InvalidDevices = true;
             Devices = DeviceMap.Empty;
@@ -125,6 +169,29 @@ internal sealed class Profiles
         }
         catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException) { Skipped++; }
         if (games.All(game => game.Id != Settings.Selected)) Settings = Settings with { Selected = Forza.Id };
+    }
+
+    private string InputAttemptPath => Path.Combine(root, "last-input-attempt.json");
+
+    internal InputAttempt ReadInputAttempt()
+    {
+        try
+        {
+            if (!File.Exists(InputAttemptPath)) return null;
+            RequireSafeDirectory();
+            var value = InputReport.Read(Read(InputAttemptPath));
+            return InputReport.Valid(value) ? value : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or System.Security.SecurityException)
+        { return null; }
+    }
+
+    internal void WriteInputAttempt(InputAttempt attempt)
+    {
+        if (!InputReport.Valid(attempt)) return;
+        try { Write(InputAttemptPath, InputReport.Store(attempt)); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        { /* The on-screen diagnosis still works. Do not interfere with the control loop. */ }
     }
 
     private static string Read(string path)
@@ -197,7 +264,7 @@ internal sealed class Profiles
         else games[index] = game;
     }
 
-    private void Write(string path, string content)
+    private void Write(string path, string content, Action beforeReplace = null)
     {
         Directory.CreateDirectory(root);
         RequireSafeDirectory();
@@ -205,6 +272,7 @@ internal sealed class Profiles
         try
         {
             File.WriteAllText(temporary, content);
+            beforeReplace?.Invoke();
             File.Move(temporary, path, true);
         }
         finally

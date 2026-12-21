@@ -60,7 +60,7 @@ namespace G7Probe
                 using (var report = new Report(Path.Combine(Install.Root, "worker.txt")))
                 {
                     Target target = Target.Locate(parts[0] == "wireless", report);
-                    if (!target.Ready) throw new UserIssue(target.Failure + "。");
+                    if (!target.Ready) throw new UserIssue(target.Failure);
                     if (parent.HasExited || cancel.WaitOne(0)) return;
                     using (var gip = new Gip(target, report))
                     using (var stream = new MotionStream(true))

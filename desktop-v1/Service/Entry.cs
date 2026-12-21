@@ -51,18 +51,24 @@ namespace G7Probe
                     }
                     if (args.Length == 1 && args[0] == "qa") { VerifyLifecycle(); return 0; }
                     int pid;
-                    if (args.Length != 3 || args[0] != "start" ||
+                    if ((args.Length != 3 && args.Length != 5) || args[0] != "start" ||
                         (args[1] != "wireless" && args[1] != "wired") ||
                         !int.TryParse(args[2], out pid) || pid <= 0) return 2;
+                    string fingerprint = args.Length == 5 ? args[4] : null;
+                    ushort expectedProduct = 0;
+                    if (args.Length == 5 && (args[1] != "wireless" ||
+                        !TargetIdentity.WirelessBinding(args[3], fingerprint, out expectedProduct))) return 2;
                     using (var process = Process.GetProcessById(pid))
                         if (process.HasExited) return 2;
                     using (var report = new Report(null))
                     {
                         var target = Target.Locate(args[1] == "wireless", report);
                         if (!target.Ready) throw new UserIssue(target.Failure);
+                        if (fingerprint != null && !target.Matches(expectedProduct, fingerprint))
+                            throw new UserIssue("游戏按键和体感不是同一个 G7 Pro 接收器。没有输出。");
                     }
                     Install.Prepare(Executable);
-                    try { Install.Start(args[1] + ":" + pid); }
+                    try { Install.Start(args[1] + ":" + pid + (fingerprint == null ? "" : ":" + args[3] + ":" + fingerprint)); }
                     catch { Install.Uninstall(); throw; }
                     Console.WriteLine("已请求启动体感服务。");
                     return 0;

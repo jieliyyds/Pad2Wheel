@@ -53,14 +53,20 @@ namespace G7Probe
                 }
                 string[] parts = mode.Split(':');
                 int pid;
-                if (parts.Length != 2 || (parts[0] != "wireless" && parts[0] != "wired") ||
-                    !int.TryParse(parts[1], out pid) || pid <= 0) throw new UserIssue("启动方式不对，读取已停止。");
+                ushort expectedProduct = 0;
+                if ((parts.Length != 2 && parts.Length != 4) || (parts[0] != "wireless" && parts[0] != "wired") ||
+                    !int.TryParse(parts[1], out pid) || pid <= 0 ||
+                    (parts.Length == 4 && (parts[0] != "wireless" ||
+                        !TargetIdentity.WirelessBinding(parts[2], parts[3], out expectedProduct))))
+                    throw new UserIssue("启动方式不对，读取已停止。");
 
                 using (var parent = Process.GetProcessById(pid))
                 using (var report = new Report(Path.Combine(Install.Root, "worker.txt")))
                 {
                     Target target = Target.Locate(parts[0] == "wireless", report);
-                    if (!target.Ready) throw new UserIssue(target.Failure + "。");
+                    if (!target.Ready) throw new UserIssue(target.Failure);
+                    if (parts.Length == 4 && !target.Matches(expectedProduct, parts[3]))
+                        throw new UserIssue("游戏按键和体感不是同一个 G7 Pro 接收器。没有输出。");
                     if (parent.HasExited || cancel.WaitOne(0)) return;
                     using (var gip = new Gip(target, report))
                     using (var stream = new MotionStream(true))

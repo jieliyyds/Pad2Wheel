@@ -1,9 +1,9 @@
-param([switch]$WithMatrix)
+﻿param([switch]$WithMatrix)
 $ErrorActionPreference = 'Stop'
 # Windows x64; no elevation, driver installers, config files or user-data directories.
 if ([Environment]::OSVersion.Platform -ne 'Win32NT' -or -not [Environment]::Is64BitOperatingSystem) { throw 'Requires Windows x64.' }
 $repo = Split-Path -Parent $PSScriptRoot
-$id = 'Pad2Wheel-win-x64-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0,8)
+$id = 'Pad2Wheel-G7-V2-internal-win-x64-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0,8)
 $out = Join-Path (Join-Path $repo 'artifacts') $id
 if ((Test-Path -LiteralPath $out) -or (Test-Path -LiteralPath ($out + '.zip'))) { throw 'Output already exists.' }
 & (Join-Path $PSScriptRoot 'Service\Build.ps1')
@@ -37,6 +37,7 @@ foreach ($pack in $packs) {
     if (-not $found) { throw "Missing package notice: $pack" }
 }
 Copy-Item -LiteralPath (Join-Path $repo 'docs\WINDOWS-SETUP.md') -Destination $out
+Copy-Item -LiteralPath (Join-Path $repo 'docs\G7-V2-INTERNAL.md') -Destination $out
 Set-Content -LiteralPath (Join-Path $out 'Try-First-Run.cmd') -Encoding ASCII -Value '@echo off','start "" "%~dp0Pad2Wheel.exe" --try-first-run'
 if ($WithMatrix) {
     $matrix = Join-Path $out 'Matrix'

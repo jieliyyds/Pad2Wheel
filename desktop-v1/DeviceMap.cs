@@ -15,7 +15,8 @@ internal sealed record DeviceMap(
     [property: JsonRequired] Source Steering,
     [property: JsonRequired] Source Pedals,
     [property: JsonRequired] Source Buttons,
-    [property: JsonRequired] Source Dashboard, Rack Rig = null)
+    [property: JsonRequired] Source Dashboard, Rack Rig = null,
+    [property: JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string PadPlan = null)
 {
     internal static readonly Source[] Supported = [Source.G7, Source.Pad, Source.Phone];
     internal static readonly Role[] Roles = Enum.GetValues<Role>();
@@ -24,7 +25,7 @@ internal sealed record DeviceMap(
     internal bool UsesPad => Pedals == Source.Pad || Buttons == Source.Pad || Hardware.Triggers;
     internal bool UsesPhone => Steering == Source.Phone || Dashboard == Source.Phone;
     internal Rack Hardware => Rig ?? Rack.Empty;
-    internal bool Valid => (Version == 1 && Rig == null || Version == 2 && Rig != null) && Hardware.Valid(this) && (Devices & ~(Source.G7 | Source.Pad | Source.Phone)) == 0 &&
+    internal bool Valid => (PadPlan is null or "g7" or "xbox") && (Version == 1 && Rig == null || Version == 2 && Rig != null) && Hardware.Valid(this) && (Devices & ~(Source.G7 | Source.Pad | Source.Phone)) == 0 &&
         Roles.All(role => this[role] == Source.None || this[role] == Source.External && role != Role.Dashboard || Has(this[role]) && Can(this[role], role));
     internal bool CanStart => Valid && Steering != Source.None;
     internal bool Has(Source s) => Supported.Contains(s) && Devices.HasFlag(s);

@@ -87,19 +87,35 @@ namespace G7Pro
             return message;
         }
 
-        internal static void RelaunchElevated(string action)
+        internal static void RelaunchElevated(string action, string receipt=null)
         {
+            bool window = action is "--start" or "--connect-devices";
+            var lease = Program.Instance;
+            string transfer = window ? (lease ??
+                throw new UserIssue("无法交接当前 Pad2Wheel 窗口。请在当前窗口中重试。")).PrepareTransfer() : null;
             var start = new ProcessStartInfo(Environment.ProcessPath)
             {
                 UseShellExecute = true, Verb = "runas", WorkingDirectory = AppContext.BaseDirectory
             };
             start.ArgumentList.Add(action);
+            if (transfer != null) start.ArgumentList.Add(transfer);
+            if (transfer != null && action=="--connect-devices" && receipt!=null) start.ArgumentList.Add(receipt);
             try
             {
                 using var process = Process.Start(start) ?? throw new UserIssue("Windows 没有打开管理员窗口。");
+                if (window && !lease.AwaitTransferAcceptance())
+                    throw new UserIssue("管理员窗口没有完成交接，当前窗口已保留。请用同一 Windows 账户重试。");
             }
             catch (Win32Exception error) when (error.NativeErrorCode == 1223)
-            { throw new UserIssue("已取消 Windows 管理员确认。"); }
+            {
+                if (window) lease.CancelTransfer();
+                throw new UserIssue("已取消 Windows 管理员确认。");
+            }
+            catch
+            {
+                if (window) lease.CancelTransfer();
+                throw;
+            }
         }
     }
 }

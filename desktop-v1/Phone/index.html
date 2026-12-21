@@ -448,6 +448,10 @@ function clearInstruments(){
   updateInstruments(null);updatePedal('gas',0,false);updatePedal('brake',0,false);
   $('stats').textContent='— Hz · — ms';$('power').textContent='';
 }
+const steeringCaptions={paused:'转向已暂停 · 请查看电脑首页的恢复提示',input:'已连接 · 等待有效输入，请查看电脑首页的设备状态',
+  mount:'请将手机立起，屏幕朝向自己',moving:'请摆正手机并保持静止半秒',
+  release:'请松开扳机和按键',calibrate:'请先在电脑上完成校准',
+  ready:'已停稳 · 请在电脑首页点「一键回中」',centered:'已回中 · 手机转向已就绪'};
 const notices={accepted:'已回中',queued:'已收到 · 保持静止',cancelled:'状态变化 · 请重新回中',
   cooldown:'点击过快 · 稍后再试',expired:'未停稳 · 请重新回中',input:'等待转向及手柄',
   stopped:'请先在电脑启动',release:'请松开扳机和按键',mount:'请将屏幕朝向自己',moving:'请摆正停稳后回中',
@@ -545,7 +549,11 @@ $('connect').onclick=async()=>{
     if(m.sync){awaitingProbe=false;pauseDisplay();return}
     if(awaitingProbe)return;
     syncSince=0;
-    if(!dashboard){$('msg').textContent=m.running?'手机转向已连接 · 请在电脑首页回中':'已连接 · 请在电脑首页启动';return}
+    if(!dashboard){
+      // No wheel, pedals, game telemetry or remote button when assigned only to steering.
+      const caption=steeringCaptions[m.steeringState] || '手机转向已连接 · 状态见电脑';
+      $('msg').textContent=m.running?caption:'已连接 · 请在电脑首页启动';return
+    }
     const preview=!m.ready && Number.isFinite(m.preview);
     const pose=m.ready?m.angle:preview?m.preview:null;
     $('angle').textContent=pose==null?'—':pose.toFixed(1)+'°';

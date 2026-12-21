@@ -35,6 +35,8 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
     private WebApplication app;
     private X509Certificate2 cert;
     private readonly CancellationTokenSource lifetime = new();
+    private readonly object stopGate = new();
+    private Task stopTask;
     private static readonly byte[] Html = ReadPage();
     private static readonly byte[] Dashboard = System.Text.Encoding.UTF8.GetBytes(
         System.Text.Encoding.UTF8.GetString(Html).Replace("const needsMotion=true;", "const needsMotion=false;"));
@@ -88,21 +90,43 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
         await app.StartAsync(lifetime.Token).ConfigureAwait(false);
     }
 
-    internal async Task StopAsync()
+    // Preserve the outcome of the only close attempt. A second caller must
+    // never touch a disposed CTS or reinterpret a failed close as success.
+    internal Task StopAsync()
     {
-        lifetime.Cancel();
-        Input.Interrupt();
-        try
-        {
-            if (app != null)
-            {
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-                try { await app.StopAsync(timeout.Token).ConfigureAwait(false); }
-                finally { await app.DisposeAsync().ConfigureAwait(false); }
-            }
-        }
-        finally { cert?.Dispose(); lifetime.Dispose(); }
+        lock (stopGate) return stopTask ??= Task.Run(StopCoreAsync);
     }
+
+    private async Task StopCoreAsync()
+    {
+        try { lifetime.Cancel(); }
+        finally
+        {
+            try
+            {
+                Input.Interrupt();
+                if (app != null)
+                {
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                    try { await app.StopAsync(timeout.Token).ConfigureAwait(false); }
+                    finally { await app.DisposeAsync().ConfigureAwait(false); }
+                }
+            }
+            finally { cert?.Dispose(); lifetime.Dispose(); }
+        }
+    }
+
+#if P2W_HOME_CONNECTION_VERIFY
+    internal static bool VerifySingleStopAttempt()
+    {
+        var host = new PhoneHost(null,false,null,null);
+        using var fault = host.lifetime.Token.Register(()=>throw new InvalidOperationException("fixture"));
+        var first = host.StopAsync();
+        try { first.GetAwaiter().GetResult(); }
+        catch (AggregateException) { }
+        return first.IsFaulted && ReferenceEquals(first,host.StopAsync());
+    }
+#endif
 
     private volatile string lastDisconnect;
     internal string LastDisconnect => lastDisconnect;
@@ -360,6 +384,17 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
         }
     }
 
+    // A steering-only client must see the outcome of the PC button, not dashboard telemetry.
+    internal static string SteeringStatus(Telemetry view) => view switch
+    {
+        { Running: false } => "stopped",
+        { Fresh: false } => "input",
+        { Stage: 4, ResumePending: true } => "paused",
+        { Stage: 4, Recenter: false } => "centered",
+        { CenterHint: "ready" or "moving" or "mount" or "release" or "calibrate" } => view.CenterHint,
+        _ => "input"
+    };
+
     private async Task SendDashboard(WebSocket socket, CancellationToken token, Feedback feedback, Func<RemoteCenter> latestCenter)
     {
         using var demand = raceHub?.Dashboard();
@@ -379,7 +414,7 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
             if (hold != 0 && echo > Feedback.Millis(hold))
                 Interlocked.CompareExchange(ref feedback.ProbeMs, echo, 0);
             var bytes = hold != 0 ? JsonSerializer.SerializeToUtf8Bytes(new { echo, sync = true }) :
-                !dashboard ? JsonSerializer.SerializeToUtf8Bytes(new { echo, running = view.Running }) :
+                !dashboard ? JsonSerializer.SerializeToUtf8Bytes(new { echo, running = view.Running, steeringState = SteeringStatus(view) }) :
                 JsonSerializer.SerializeToUtf8Bytes(new {
                 echo,
                 centerHint = view.CenterHint, centerId = center?.Id, centerState = center?.State,

@@ -8,7 +8,9 @@ const assert=require('node:assert/strict');
 const path=require('node:path');
 (async()=>{
  const b=await chromium.launch({executablePath:process.env.CHROMIUM_PATH || undefined,headless:true});
- const app=spawn('dotnet',[path.join(__dirname,'bin/Debug/net10.0/PhoneTests.dll'),'--browser-fixture'],
+ const steeringOnly=process.argv.includes('--steering-only');
+ const app=spawn('dotnet',[process.env.PHONE_TEST_BIN || path.join(__dirname,'bin/Debug/net10.0/PhoneTests.dll'),
+   steeringOnly?'--browser-fixture-steering-only':'--browser-fixture'],
    {stdio:['pipe','pipe','inherit']});
  const lines=createInterface({input:app.stdout});
  const exit=once(app,'exit');
@@ -59,6 +61,30 @@ const path=require('node:path');
    async function leave(){
      await p.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
      await p.waitForSelector('#join');
+   }
+   if(steeringOnly){
+     await p.locator('#connect').tap();
+     await wait('点「一键回中」');
+     assert(await p.isVisible('#link'));
+     for(const id of ['center','angle','pedals','stats'])assert(!await p.isVisible('#'+id),id);
+     app.stdin.write('hold\n');await wait('松开扳机和按键');
+     async function requestPcCenter(outcome){
+       const reported=once(lines,'line');
+       app.stdin.write('pc-center\n');
+       const [line]=await Promise.race([reported,exit.then(()=>{throw Error('fixture closed before local center')})]);
+       assert.equal(line,'pc-center '+outcome);
+     }
+     await requestPcCenter('rejected');
+     assert.match(await p.textContent('#msg'),/松开扳机和按键/);
+     app.stdin.write('release\n');await wait('点「一键回中」');
+     await requestPcCenter('accepted');await wait('已回中');
+     assert(!await p.isVisible('#center'));
+     await leave();
+     await p.locator('#connect').tap();await wait('点「一键回中」');
+     await requestPcCenter('accepted');await wait('已回中');
+     assert.deepEqual(errors,[]);
+     console.log('PASS: shipped page + real WSS and DriveSession, PC center rejection/acceptance and recenter after reconnect, no dashboard');
+     return;
    }
    await connect();
    assert(await p.isChecked('#upright'));

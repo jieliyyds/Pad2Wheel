@@ -402,7 +402,17 @@ internal sealed partial class MainWindow
         dialog.PreviewKeyDown += (_,args)=>{if(args.Key==Key.Escape){args.Handled=true;dialog.Close();}};
         dialog.Closed += (_,_)=>{alive=false;rotation.BeginAnimation(RotateTransform.AngleProperty,null);if(first)store.DismissSetupGuide();};
         ShowStep();
-        // Dim only the main window behind this guide; no DWM effects required.
+        ShowOwnedDimmed(dialog);
+        if (visitGameSettings)
+        {
+            if (openGameChooser is null) ChooseGame();
+            else openGameChooser();
+        }
+    }
+
+    private static void ShowOwnedDimmed(Window dialog)
+    {
+        // Shared by first-run and the home connection panel; no DWM effects.
         var ownerGrid = dialog.Owner?.Content as Grid;
         var shade = new Border { Background = new SolidColorBrush(Color.FromArgb(110,0,0,0)),
             IsHitTestVisible = false, Focusable = false };
@@ -412,11 +422,6 @@ internal sealed partial class MainWindow
         ownerGrid?.Children.Add(shade);
         try { dialog.ShowDialog(); }
         finally { ownerGrid?.Children.Remove(shade); }
-        if (visitGameSettings)
-        {
-            if (openGameChooser is null) ChooseGame();
-            else openGameChooser();
-        }
     }
 
     internal static bool VerifyGuidePlacement()

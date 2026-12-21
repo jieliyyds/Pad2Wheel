@@ -12,7 +12,7 @@ internal sealed record ChannelSetup(
     string Steering = ChannelSetup.G7ProMotion,
     string Pedals = ChannelSetup.XInputTriggers,
     string Buttons = ChannelSetup.XInputButtons,
-    bool Dashboard = false, PhoneInput Phone = null, Rack Rig = null)
+    bool Dashboard = false, PhoneInput Phone = null, Rack Rig = null, HomeInputTicket HomeInput = null, bool CheckedSavedRoles=false)
 {
     internal const string Off = "off";
     internal const string PhoneMotion = "phone-imu";
@@ -63,6 +63,7 @@ internal sealed class InputMixer(IPedalSource pedals, IButtonSource buttons, Ext
 {
     internal ExtensionBus Bus => bus;
     internal int GripSlot => routed?.BoundSlot ?? -1;
+    internal bool SelectedPadLost => routed?.SelectedLost == true;
     internal IPedalSource Pedals { get; } = pedals;
     internal IButtonSource Buttons { get; } = buttons;
     internal bool ExternalFailed { get; private set; }
@@ -102,11 +103,28 @@ internal static class Channels
         public void Open() { }
         public ButtonReading Read(long now) => new(true, false, 0);
     }
-    internal static (IMotionSource Motion, InputMixer Mixer) Create(ChannelSetup setup, bool wireless, XInputPad testPad = null, Func<Port,LiveProvider> factory = null)
+    internal static (IMotionSource Motion, InputMixer Mixer) Create(ChannelSetup setup, bool wireless, XInputPad testPad = null, Func<Port,LiveProvider> factory = null,
+        CancellationToken openCancellation = default)
     {
         setup ??= ChannelSetup.Default;
         XInputPad pad = testPad;
-        XInputPad SharedPad() => pad ??= new XInputPad();
+        // Only the saved-plan flow sets this after fresh device proof and a successful
+        // disk compare. The narrow single-preset gates below are unchanged.
+        bool custom = setup.CheckedSavedRoles && setup.HomeInput!=null;
+        bool externalSteers = setup.Rig?.Routes.Any(r=>r.Role==Role.Steering)==true;
+        var g7 = setup.Steering == ChannelSetup.G7ProMotion && (setup.Rig is null || custom && !externalSteers)
+            ? new G7ProMotionSource(wireless, openCancellation, setup.HomeInput) : null;
+        if (setup.HomeInput is { Kind: HomeInputKind.G7 } && (g7 == null || !wireless ||
+            !custom && (setup.Pedals != ChannelSetup.XInputTriggers || setup.Buttons != ChannelSetup.XInputButtons)))
+            throw new UserIssue("所选 G7 Pro 与当前输入分配不一致。未启动。");
+        if (setup.HomeInput is { Kind: HomeInputKind.G7PhonePad } mixed &&
+            (mixed.Product != 0x1004 || mixed.Slot is < 0 or > 3 || !TargetIdentity.ValidFingerprint(mixed.Root) ||
+            !wireless || !(setup.Steering==ChannelSetup.PhoneMotion || custom && externalSteers) || setup.Rig!=null && !custom ||
+            (setup.Pedals != ChannelSetup.XInputTriggers && setup.Buttons != ChannelSetup.XInputButtons && !(custom && setup.Rig?.Triggers==true))))
+            throw new UserIssue("所选 G7 Pro 油刹与手机转向的分配不一致。未启动。");
+        if (setup.HomeInput is { Kind: HomeInputKind.Xbox } && setup.Steering != ChannelSetup.PhoneMotion && !(custom && externalSteers))
+            throw new UserIssue("普通 Xbox 手柄仅可搭配手机作为油刹来源。未启动。");
+        XInputPad SharedPad() => pad ??= new XInputPad(wireless ? g7 : null, setup.HomeInput);
 
         IPedalSource pedals = setup.Pedals switch
         {
@@ -124,7 +142,7 @@ internal static class Channels
         IMotionSource motion = (IMotionSource)bus?.Steering ?? setup.Steering switch
         {
             ChannelSetup.PhoneMotion when setup.Phone != null => setup.Phone,
-            ChannelSetup.G7ProMotion => new G7ProMotionSource(wireless),
+            ChannelSetup.G7ProMotion => g7 ?? new G7ProMotionSource(wireless),
             _ => throw new UserIssue($"不认识的转向来源：{setup.Steering}。")
         };
         return (motion, new InputMixer(pedals, buttons, bus, pedals is NoPedals && buttons is NoButtons && setup.Rig?.Triggers != true ? null : pad));
@@ -143,14 +161,27 @@ internal sealed class XInputPad
     private bool connected, ambiguous;
     private Pad latest;
 
-    internal XInputPad() : this(new Controller()) { }
-    private XInputPad(Controller controller) : this(controller.Bind, controller.Read, () => controller.BoundSlot) { }
+    internal XInputPad() : this(new Controller(), null, null) { }
+    internal XInputPad(G7ProMotionSource g7, HomeInputTicket selected = null) : this(new Controller(), g7, selected) { }
+    private XInputPad(Controller controller, G7ProMotionSource g7, HomeInputTicket selected)
+        : this(controller.Bind, controller.Read, () => controller.BoundSlot, selected,
+            ticket=>HomeInputScan.Read(CancellationToken.None, gameInput:false).Matches(ticket,forProbe:false))
+    {
+        this.g7 = g7;
+    }
+    private readonly G7ProMotionSource g7;
+    private readonly HomeInputTicket selected;
     private readonly Func<int> slot;
+    private readonly Func<HomeInputTicket,bool> stillSelected;
     private bool lost;
+    internal bool SelectedLost => selected != null && lost;
     internal int BoundSlot => bound && !lost ? slot?.Invoke() ?? -1 : -1;
 
-    internal XInputPad(Action bind, Reader read, Func<int> slot = null)
+    internal XInputPad(Action bind, Reader read, Func<int> slot = null, HomeInputTicket selected = null,
+        Func<HomeInputTicket,bool> stillSelected = null)
     {
+        this.selected = selected;
+        this.stillSelected = stillSelected;
         this.slot = slot;
         this.bind = bind;
         this.read = read;
@@ -165,16 +196,56 @@ internal sealed class XInputPad
     private void Open()
     {
         if (bound) return;
-        bind();
+        switch (selected?.Kind)
+        {
+            case HomeInputKind.G7 when selected.Product == 0x109C && g7 != null:
+                // A genuine, matched G7 receiver takes precedence. Xbox slots
+                // cannot veto it or supply its throttle/brake.
+                g7.OpenAlternatePad();
+                break;
+            case HomeInputKind.G7 when selected.Product == 0x1004:
+            case HomeInputKind.G7PhonePad when selected.Product == 0x1004:
+            case HomeInputKind.Xbox:
+                if (stillSelected?.Invoke(selected) != true) throw new UserIssue("所选手柄已变更或不能安全区分。未启动。");
+                bind();
+                if (slot?.Invoke() != selected.Slot || stillSelected?.Invoke(selected) != true)
+                    throw new UserIssue("所选手柄已变更或不能安全区分。未启动。");
+                break;
+            case null:
+                BindInput(bind, g7 == null ? null : g7.OpenAlternatePad);
+                break;
+            default:
+                throw new UserIssue("无法确认所选手柄。未启动。");
+        }
         bound = true;
+    }
+
+    internal static void BindInput(Action primary, Action alternate)
+    {
+        try { primary(); }
+        catch (XboxInputAbsent) when (alternate != null) { alternate(); }
     }
 
     private void Poll(long now)
     {
         if (now == readAt) return;
         readAt = now;
-        connected = read(out latest, out ambiguous);
-        if (!connected || ambiguous) lost = true;
+        bool alternate = g7 is { UsesAlternatePad: true };
+        // An observed gap or ambiguous slot ends an explicit selection. A slot
+        // later reused by another device is never proof of identity. Legacy
+        // implicit XInput routing retains its previous recovery behavior.
+        if (lost && (selected != null || alternate)) { connected = false; latest = default; }
+        else if (alternate)
+        {
+            ambiguous = false;
+            connected = g7.TryReadAlternatePad(out latest);
+        }
+        else connected = read(out latest, out ambiguous);
+        if (!connected || ambiguous)
+        {
+            lost = true;
+            if (selected != null || alternate) latest = default;
+        }
         Reads++;
     }
 
@@ -202,18 +273,46 @@ internal sealed class XInputPad
 }
 
 // G7 Pro 2.4G / 有线体感：由临时服务 G7Pro.Motion.exe 读取，经共享内存 motion.bin 送来。
-internal sealed class G7ProMotionSource(bool wireless) : IMotionSource
+internal sealed class G7ProMotionSource(bool wireless, CancellationToken openCancellation = default, HomeInputTicket selected = null) : IMotionSource
 {
     private MotionStream stream;
+    private G7GameInput alternatePad;
     private bool serviceTouched;
+
+    internal bool UsesAlternatePad => alternatePad != null;
+    internal void OpenAlternatePad()
+    {
+        if (selected != null && (!HomeInputScan.Read(openCancellation, gameInput: false, xinput: false)
+                .Matches(selected, forProbe: false) || selected.Product != 0x109C))
+            throw new UserIssue("所选 G7 Pro 接收器已变化。未启动。");
+        var pad = G7GameInput.Open(openCancellation);
+        if (selected != null && !string.Equals(pad.Fingerprint, selected.Root, StringComparison.Ordinal))
+        {
+            pad.Dispose();
+            throw new UserIssue("按键和油刹并不属于所选的 G7 Pro 接收器。未启动。");
+        }
+        alternatePad = pad;
+        Diagnostics.Write("G7 2.4G GameInput identity verified (3537:109C)");
+    }
+    internal bool TryReadAlternatePad(out Pad pad) => alternatePad.TryRead(out pad);
 
     public string Name => wireless ? "G7 Pro 陀螺仪（2.4G）" : "G7 Pro 陀螺仪（有线）";
 
     public void Open(CancellationToken token)
     {
+        if (selected?.Kind == HomeInputKind.G7 &&
+            !HomeInputScan.Read(token, gameInput: false, xinput: selected.Product != 0x109C).Matches(selected, forProbe: false))
+            throw new UserIssue("所选 G7 Pro 接收器已变化。未启动。");
         serviceTouched = true;
         Diagnostics.Write("starting motion service");
-        ServiceAccess.Run("start", wireless ? "wireless" : "wired", Environment.ProcessId.ToString());
+        string verifiedReceiver = alternatePad?.Fingerprint ?? selected?.Root;
+        if (verifiedReceiver == null)
+            ServiceAccess.Run("start", wireless ? "wireless" : "wired", Environment.ProcessId.ToString());
+        else
+        {
+            ushort product = alternatePad != null ? (ushort)0x109C : selected.Product;
+            ServiceAccess.Run("start", "wireless", Environment.ProcessId.ToString(), product.ToString("X4"), verifiedReceiver);
+        }
         string scratch = Path.Combine(Install.Root, MotionStream.FileName);
         var startup = Stopwatch.StartNew();
         while (!File.Exists(scratch))
@@ -248,11 +347,17 @@ internal sealed class G7ProMotionSource(bool wireless) : IMotionSource
         finally
         {
             stream = null;
-            if (serviceTouched)
+            try { alternatePad?.Dispose(); }
+            finally
             {
-                serviceTouched = false;
-                ServiceAccess.Run("remove");
+                alternatePad = null;
+                if (serviceTouched)
+                {
+                    serviceTouched = false;
+                    ServiceAccess.Run("remove");
+                }
             }
         }
     }
 }
+

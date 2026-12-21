@@ -103,9 +103,11 @@ internal sealed partial class MainWindow
             Banner(engine.State.ExternalIssue ?? (engine.State.Fresh ? "已分配外设的输入正常。校准前请先停止底座、关闭配对。" : "请先停止底座并关闭手机配对，再单独读取和校准外设。"));
             return;
         }
+        var baseline = store.Devices;
+        var ports = baseline.Hardware.Ports;
+        if (ports.Length == 0) { Banner("已保存的配置里没有外设。请先登记并保存。"); return; }
         var window = Dialog("外设连接与行程校准", 746, 495);
         var body = (Canvas)window.Content;
-        var ports = Map.Hardware.Ports;
         var select = Choices(ports.Select(p => PortName(p) + "  ·  " + (p.Identity == null ? "尚未识别" : Short(p.Identity.Id))).ToArray());
         Add(body,select,24,75,465,42);
         var status = Text("选择后点连接。仅预览，不向游戏发送输入。", 16, colors.Ready);
@@ -171,16 +173,15 @@ internal sealed partial class MainWindow
         Add(body,Action("确认身份并保存", () =>
         {
             if (active?.Read(Stopwatch.GetTimestamp()) == null) { Banner("尚未收到有效数据。"); return; }
-            var next = Map.Register(ports.Select((p,i)=>i==select.SelectedIndex?p with { Identity=active.Identity }:p).ToArray());
-            if (collect)
+            try
             {
-                var routes = next.Rig.Routes.Select(r => r.Device == active.DeviceId && range.TryGetValue(r.Input, out var span) &&
-                    span.Max-span.Min >= .05 ? r with { Low = span.Min, High = span.Max } : r).ToArray();
-                next = next with { Rig = next.Rig with { Routes = routes } };
+                SavePortCalibration(baseline,select.SelectedIndex,active.Identity,active.DeviceId,collect ? range : null);
+                window.Close();
             }
-            if (!next.Valid) { Banner("此身份已登记或能力无效。"); return; }
-            SaveMap(next);
-            window.Close();
+            catch (Exception error) when (error is InvalidOperationException or System.IO.IOException or UnauthorizedAccessException)
+            {
+                hint.Text = error is InvalidOperationException ? error.Message : "无法写入配置；采集结果仍保留在这个窗口。";
+            }
         },true),529,421,191,45);
         window.Closed += (_,_) =>
         {
@@ -191,4 +192,20 @@ internal sealed partial class MainWindow
         window.ShowDialog();
     }
 
+    // Preserve the panel's identity/range against exactly the saved layout at open.
+    // If another writer changed it, keep the preview/capture open and do not write.
+    private void SavePortCalibration(DeviceMap baseline, int index, Descriptor identity, string deviceId,
+        IReadOnlyDictionary<string,(double Min,double Max)> range)
+    {
+        var next = baseline.Register(baseline.Hardware.Ports
+            .Select((port,i)=>i==index ? port with { Identity=identity } : port).ToArray());
+        if (range != null)
+        {
+            var routes = next.Rig.Routes.Select(r => r.Device == deviceId && range.TryGetValue(r.Input,out var span) &&
+                span.Max-span.Min >= .05 ? r with { Low=span.Min, High=span.Max } : r).ToArray();
+            next = next with { Rig = next.Rig with { Routes=routes } };
+        }
+        if (!next.Valid) throw new InvalidOperationException("此身份已登记或能力无效。");
+        SaveMap(next,baseline);
+    }
 }

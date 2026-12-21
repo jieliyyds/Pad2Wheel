@@ -21,9 +21,8 @@ namespace G7Probe
                 if (found == -2) break;
                 if (attempt < 7) Thread.Sleep(150);
             }
-            throw new UserIssue(found == -2
-                ? "有多个 Xbox 手柄。只保留 G7 Pro 后再测。"
-                : "Xbox 接口还没有找到手柄。");
+            if (found == -2) throw new UserIssue("有多个 Xbox 手柄。只保留 G7 Pro 后再测。");
+            throw new XboxInputAbsent();
         }
 
         internal bool Read(out Pad pad)
@@ -42,7 +41,12 @@ namespace G7Probe
         }
     }
 
-    internal sealed class UserIssue : Exception
+    internal sealed class XboxInputAbsent : UserIssue
+    {
+        internal XboxInputAbsent() : base("Xbox 接口还没有找到手柄。") { }
+    }
+
+    internal class UserIssue : Exception
     {
         internal UserIssue(string message) : base(message) { }
     }

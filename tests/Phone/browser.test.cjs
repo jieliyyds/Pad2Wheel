@@ -39,7 +39,15 @@ async function simulate(steering,dashboard=true,legacy=false) {
   if(!dashboard){
     message({echo:701,running:true});
     assert.equal(fields.angle.hidden,true);assert.equal(fields.center.hidden,true);
-    assert.equal(fields.stats.hidden,true);assert.match(fields.msg.textContent,/回中/);
+    assert.equal(fields.stats.hidden,true);assert.match(fields.msg.textContent,/状态见电脑/); // older host: do not claim recenter is required
+    for (const [steeringState,expected] of [
+      ['input','等待有效输入'],['release','松开扳机和按键'],['mount','屏幕朝向自己'],['moving','保持静止'],
+      ['ready','点「一键回中」'],['centered','已回中'],['paused','转向已暂停'],['input','等待有效输入']
+    ]) {
+      message({echo:701,running:true,steeringState});
+      assert.ok(fields.msg.textContent.includes(expected),steeringState+': '+fields.msg.textContent);
+      assert.equal(fields.center.hidden,true);assert.equal(fields.angle.hidden,true);
+    }
     n=500;events.devicemotion({timeStamp:200,rotationRate:{alpha:4,beta:5,gamma:-90},accelerationIncludingGravity:{x:1,y:9.7,z:0}});
     assert.equal(disconnected,true);assert.match(fields.guide.textContent,/积压/);assert.equal(closeCode,4206);
     return;

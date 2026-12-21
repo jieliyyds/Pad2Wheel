@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Management;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -13,6 +12,12 @@ namespace G7Probe
         internal readonly ushort Product;
         internal bool Ready { get { return instance != null; } }
         internal readonly string Failure;
+        internal bool Matches(ushort expectedProduct, string fingerprint)
+        {
+            return Ready && Product == expectedProduct && (Product == 0x1004 || Product == 0x109C) &&
+                TargetIdentity.ValidFingerprint(fingerprint) &&
+                string.Equals(TargetIdentity.Fingerprint(instance), fingerprint, StringComparison.Ordinal);
+        }
 
         [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
         private static extern int CM_Locate_DevNodeW(out uint node, string deviceId, uint flags);
@@ -34,11 +39,8 @@ namespace G7Probe
 
         internal static Target Locate(bool wireless, Report report)
         {
-            ushort wanted = wireless ? (ushort)0x1004 : (ushort)0x1003;
-            ushort revision = wireless ? (ushort)0x0155 : (ushort)0x0240;
-            var matching = new List<string>();
-            bool otherLink = false;
-            string blocked = null;
+            var inventory = new TargetIdentity.Inventory(wireless);
+            TargetIdentity.Result selected;
             try
             {
                 using (var query = new ManagementObjectSearcher(
@@ -47,56 +49,27 @@ namespace G7Probe
                 {
                     foreach (ManagementObject row in rows)
                     using (row)
-                    {
-                        string id = row["PNPDeviceID"] as string;
-                        string[] hardware = row["HardwareID"] as string[];
-                        if (id == null || hardware == null) continue;
-                        ushort product;
-                        if (OwnPhysicalDevice(id, 0x1003)) product = 0x1003;
-                        else if (OwnPhysicalDevice(id, 0x1004)) product = 0x1004;
-                        else continue;
-                        string service = row["Service"] as string;
-                        bool stock = string.Equals(service, "dc1-controller", StringComparison.OrdinalIgnoreCase);
-                        bool revisionMatches = Array.Exists(hardware, value =>
-                            string.Equals(value, HardwareId(wanted) + "&REV_" + revision.ToString("X4"),
-                                StringComparison.OrdinalIgnoreCase));
-                        report.Line("physical=3537:{0:X4} stock_dc1={1} expected_revision={2}",
-                            product, stock, product == wanted && revisionMatches);
-                        if (product != wanted) otherLink = true;
-                        else if (!stock) blocked = "Windows 没把手柄交给原厂驱动";
-                        else if (!revisionMatches) blocked = "设备版本和这次要测的不同";
-                        else matching.Add(id);
-                    }
+                        inventory.Inspect(row["PNPDeviceID"] as string, row["HardwareID"] as string[],
+                            row["Service"] as string, line => report.Line("{0}", line));
                 }
+                selected = inventory.Select();
             }
             catch (ManagementException error)
             {
                 report.Line("target_inventory_error=0x{0:X8}", error.HResult);
-                return new Target(wanted, null, "Windows 设备清单读不到");
+                selected = inventory.Failure("Windows 设备清单读不到。");
             }
             catch (UnauthorizedAccessException error)
             {
                 report.Line("target_inventory_error=0x{0:X8}", error.HResult);
-                return new Target(wanted, null, "Windows 没允许读取设备清单");
+                selected = inventory.Failure("Windows 没允许读取设备清单。");
             }
-
-            if (otherLink || matching.Count > 1)
-                return new Target(wanted, null, "同时找到了多个连接。请只保留这次要测的一种");
-            if (blocked != null)
-                return new Target(wanted, null, blocked);
-            if (matching.Count == 0)
-                return new Target(wanted, null, "Windows 没找到这次选择的 G7 Pro");
-            return new Target(wanted, matching[0], null);
-        }
-
-        private static string HardwareId(ushort product)
-        {
-            return @"USB\VID_3537&PID_" + product.ToString("X4");
+            return new Target(selected.Product, selected.Instance, selected.Failure);
         }
 
         internal static bool OwnPhysicalDevice(string id, ushort product)
         {
-            return id.StartsWith(HardwareId(product) + "\\", StringComparison.OrdinalIgnoreCase);
+            return TargetIdentity.OwnPhysicalDevice(id, product);
         }
 
         internal bool Present()

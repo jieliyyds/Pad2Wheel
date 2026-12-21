@@ -7,7 +7,7 @@ namespace G7Pro;
 internal sealed partial class MainWindow
 {
     private DeviceMap sampleMap;
-    private DeviceMap Map => sampleMap ?? store.Devices;
+    private DeviceMap Map => sampleMap ?? homeRunMap ?? store.Devices;
     private bool phoneSteering => Map.Steering == Source.Phone;
     private bool Locked => engine.Busy || changingHost || clearing || phoneHost != null;
     private static string DeviceName(Source source) => source switch
@@ -24,36 +24,22 @@ internal sealed partial class MainWindow
     private static string Capabilities(Source source) => string.Join("  ·  ",
         DeviceMap.Roles.Where(r => DeviceMap.Can(source, r)).Select(RoleName));
 
-    private void SaveMap(DeviceMap next)
+    private void SaveMap(DeviceMap next, DeviceMap expected)
     {
+        if (RoutingCleanupUnconfirmed) throw new InvalidOperationException(CleanupUnconfirmedText);
         if (Locked) throw new InvalidOperationException("请先在通用体感底座安全停止并关闭配对。");
         if(draft?.Dirty==true) throw new InvalidOperationException("请先保存或放弃设备分配草稿，再修改外设身份或校准。");
-        draft=null;
-        store.SaveDevices(next);
+        // SaveDevices rechecks disk under the write lock immediately before replacement.
+        store.SaveDevices(next, expected);
+        draft = null;
+        homeRunMap = null;
         pairingOpen = false;
         Rebuild();
     }
 
-    private void AddDevice()
-    {
-        var dialog = Dialog("添加设备", 530, 393);
-        var body = (Canvas)dialog.Content;
-        int y = 65;
-        foreach (var device in DeviceMap.Supported.Where(d => !Work.Has(d)))
-        {
-            Add(body, Action("＋ " + DeviceName(device) + "    /    " + Capabilities(device), () =>
-            {
-                dialog.Close();
-                EditDevice(device);
-            }), 22, y, 485, 57);
-            y += 68;
-        }
-        Add(body,Action("＋ 登记外设   /   USB 串口、HID、本机桥接",()=>{dialog.Close(); PortsPanel();}),22,y,485,48);
-        Add(body, Text("先添加来源，再选它负责的通道。这里不连接硬件。", 15, colors.Muted), 25, 337, 485, 47);
-        dialog.ShowDialog();
-    }
+    private void AddDevice() => OpenDetectedLibrary();
 
-    private void EditDevice(Source device)
+    private void EditDevice(Source device, string verifiedPadClass=null)
     {
         var dialog = Dialog("添加 " + DeviceName(device), 530, 326);
         var body = (Canvas)dialog.Content;
@@ -69,7 +55,8 @@ internal sealed partial class MainWindow
         Add(body, Action("取消", dialog.Close), 243, 257, 105, 43);
         Add(body, Action("加入草稿", () =>
         {
-            var next = Work.Add(device);
+            var next = Work.Has(device) ? Work : Work.Add(device);
+            if(device==Source.Pad && verifiedPadClass is "g7" or "xbox") next=next with {PadPlan=verifiedPadClass};
             foreach (var (role, box) in choices)
                 if (box.IsChecked == true) next = next.Assign(role, device);
             Stage(next);

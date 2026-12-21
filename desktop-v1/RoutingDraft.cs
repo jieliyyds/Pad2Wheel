@@ -17,7 +17,7 @@ internal sealed class RoutingDraft(DeviceMap baseline)
     // original cable should clear "unsaved" without discarding the user's undo.
     private static bool Equivalent(DeviceMap a, DeviceMap b) =>
         ReferenceEquals(a, b) || a.Devices == b.Devices && a.Steering == b.Steering &&
-        a.Pedals == b.Pedals && a.Buttons == b.Buttons && a.Dashboard == b.Dashboard &&
+        a.Pedals == b.Pedals && a.Buttons == b.Buttons && a.Dashboard == b.Dashboard && a.PadPlan == b.PadPlan &&
         a.Hardware.Ports.SequenceEqual(b.Hardware.Ports) &&
         a.Hardware.Routes.Length == b.Hardware.Routes.Length &&
         a.Hardware.Routes.All(b.Hardware.Routes.Contains);
@@ -73,10 +73,9 @@ internal sealed class RoutingDraft(DeviceMap baseline)
     }
     internal void Commit(Profiles profiles, bool locked)
     {
-        if (locked || !ReferenceEquals(profiles.Devices, Original))
-            throw new InvalidOperationException("运行中或原配置已改变，不能保存。请停止、关闭配对后再编辑。");
+        if (locked) throw new InvalidOperationException("连接仍未完全停止，本次未写入，草稿已保留。");
         if (Error != null) throw new InvalidOperationException(Error);
-        profiles.SaveDevices(Value);
+        profiles.SaveDevices(Value, Original);
     }
 
     internal sealed record Pin(Source Kind, string Device = "", string Input = "", bool Axis = false)

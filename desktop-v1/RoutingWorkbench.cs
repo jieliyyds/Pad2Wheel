@@ -12,7 +12,10 @@ namespace G7Pro;
 internal sealed partial class MainWindow
 {
     private RoutingDraft draft;
-    private DeviceMap Work => draft?.Value ?? Map;
+    // A homepage choice may still be in memory after stopping. Device editing
+    // affects the saved assignment, never that one-run layout.
+    private DeviceMap EditingBaseline => sampleMap ?? store.Devices;
+    private DeviceMap Work => draft?.Value ?? EditingBaseline;
     private Role focusRole = Role.Steering;
     private Pin wire;
     private readonly Dictionary<string, Pin> sourceSelections = [];
@@ -54,7 +57,7 @@ internal sealed partial class MainWindow
         RefreshDevices(Snapshot);
     }
     private double sourceOffset, slotsOffset;
-    private Button saveDraft, saveHelp;
+    private Button saveDraft, saveHelp, enableDraft;
     private Border draftNotice;
     private System.Windows.Threading.DispatcherTimer draftNoticeTimer;
     private bool inDiagram;
@@ -82,30 +85,70 @@ internal sealed partial class MainWindow
         return true;
     }
 
-    private void ResolveDraftLock()
+    private void ResolveDraftLock() => ReviewDraft();
+
+#if P2W_HOME_CONNECTION_VERIFY
+    private Func<bool> draftRunFixture, draftPairFixture;
+    private Func<Task<StopReport>> draftStopFixture;
+    private Func<Task> draftCloseFixture;
+#endif
+    private bool routingCleanupFailed;
+    private bool RoutingCleanupUnconfirmed => routingCleanupFailed || engine.CleanupUnconfirmed;
+    private const string CleanupUnconfirmedText =
+        "上次停止或关闭配对未确认完成。本次没有保存，草稿已保留。请先安全退出并重新打开软件。";
+
+    private bool DraftRunActive =>
+#if P2W_HOME_CONNECTION_VERIFY
+        draftRunFixture?.Invoke() ??
+#endif
+        engine.Busy;
+    private bool DraftPairActive =>
+#if P2W_HOME_CONNECTION_VERIFY
+        draftPairFixture?.Invoke() ??
+#endif
+        phoneHost != null;
+    private Task<StopReport> StopDraftRun() =>
+#if P2W_HOME_CONNECTION_VERIFY
+        draftStopFixture?.Invoke() ??
+#endif
+        engine.Stop();
+    private Task CloseDraftPair() =>
+#if P2W_HOME_CONNECTION_VERIFY
+        draftCloseFixture?.Invoke() ??
+#endif
+        ClosePairingForDraftCommit();
+
+    private async Task ClosePairingForDraftCommit()
     {
-        if (changingHost || clearing || draft?.Dirty != true) return;
-        if (engine.Busy) { StopDialog(exit: false); return; }
-        if (phoneHost != null) OpenPhonePanelForDraft();
+        if (phoneHost is not { } owned) return;
+        changingHost = true;
+        try
+        {
+            await owned.StopAsync();
+            if (!ReferenceEquals(phoneHost, owned))
+                throw new InvalidOperationException("正在关闭的手机连接已经改变。本次未保存，草稿已保留。");
+            phoneHost = null;
+            raceEnabled = false;
+        }
+        finally { changingHost = false; }
     }
 
+    private bool DraftTransition => changingHost || clearing || isolationBusy || engine.ReleasingExternal ||
+        !portPreviewClosed.IsCompleted;
     private string DraftSaveReason(out string action)
     {
         action = null;
-        if (!ReferenceEquals(draft.Original, Map)) return "底座配置已变更，请放弃旧草稿后重新分配。";
+        if (!Profiles.SameDevices(draft.Original, EditingBaseline)) return "已保存的设备配置变了，草稿已保留。";
         if (draft.Error != null) return draft.Error;
-        if (changingHost || clearing) return "正在切换连接或停止，请稍候再保存。";
-        if (engine.Busy)
+        if (RoutingCleanupUnconfirmed) return CleanupUnconfirmedText;
+        if (DraftTransition) return "正在切换连接或等待资源释放，请稍候再保存。";
+        if (DraftRunActive || DraftPairActive)
         {
-            action = "打开安全停止";
-            return "底座仍在运行。请先安全停止，完成后在这里重新点保存。";
+            action = "核对并保存";
+            return DraftRunActive && DraftPairActive ? "确认后会先安全停止底座、关闭手机配对，再保存。" :
+                DraftRunActive ? "确认后会先安全停止底座，再保存。" : "确认后会先关闭手机配对，再保存。";
         }
-        var pairing = phoneHost;
-        if (pairing == null) return null;
-        action = "去关闭配对";
-        return pairing.Connected ? "手机已连接。先手动关闭配对，再返回保存。" :
-            pairing.HasPaired ? "手机已断开，但配对仍在运行。关闭配对后再保存。" :
-            "手机配对还在等待扫码。先关闭配对，再返回保存。";
+        return null;
     }
 
     private void DismissDraftSaveNotice()
@@ -153,19 +196,28 @@ internal sealed partial class MainWindow
         draftNoticeTimer.Start();
     }
 
-    private void ReviewDraft()
+    private void ReviewDraft() => ReviewDraft(false);
+    private void ReviewDraft(bool enable)
     {
         var pending = draft;
-        if (pending?.Dirty != true) return;
-        if (DraftSaveReason(out var action) is { } reason)
+        if (pending?.Dirty != true)
         {
-            ShowDraftSaveNotice(reason, action);
+            if(enable && pending!=null && !Locked && pending.Value.CanStart)
+            { hasCustomLaunch=true; Navigate("home"); OpenHomeConnections(); }
             return;
         }
+        if (DraftSaveReason(out var action) is { } reason && action == null)
+        {
+            ShowDraftSaveNotice(reason, null);
+            return;
+        }
+        try { store.VerifyDevicesUnchanged(pending.Original); }
+        catch (InvalidOperationException error) { ShowDraftSaveNotice(error.Message, null); return; }
         DismissDraftSaveNotice();
         var popup = Dialog("保存分配  /  核对变化", 760, 536);
         var body = (Canvas)popup.Content;
-        Add(body, Text("仅更新本软件的设备分配。不会修改驱动、游戏文件或自动连接设备。", 16), 24, 73, 710, 45);
+        var description = Text("仅更新本软件的设备分配。不会修改驱动或游戏文件，不会自动重启。", 16);
+        Add(body, description, 24, 72, 710, 55);
         var items = new StackPanel();
         foreach (var source in DeviceMap.Supported.Where(d => pending.Original.Has(d) != pending.Value.Has(d)))
             items.Children.Add(Text((pending.Value.Has(source) ? "添加  " : "移除  ") + DeviceName(source), 16));
@@ -180,26 +232,111 @@ internal sealed partial class MainWindow
             items.Children.Add(t);
         }
         if (items.Children.Count == 0) items.Children.Add(Text("仅更新设备库，当前输出分配不变。", 16, colors.Muted));
-        Add(body, Scroller(items), 24, 130, 702, 310);
-        Identify(PitAction(body, "返回编辑", popup.Close, 441, 464, 135), "back-review");
-        Identify(PitAction(body, "确认保存", () =>
+        Add(body, Scroller(items), 24, 130, 702, 266);
+        var status = Text("", 14, colors.Warm);
+        Add(body, status, 24, 402, 697, 56);
+        var back = PitAction(body, "返回编辑", popup.Close, 411, 464, 128);
+        Identify(back, "back-review");
+        Button confirm = null;
+        bool underway = false;
+        bool stopShown = DraftRunActive, closeShown = DraftPairActive;
+        void RefreshConsent()
         {
-            pending.Commit(store, Locked);
+            stopShown = DraftRunActive; closeShown = DraftPairActive;
+            confirm.Content = stopShown ? "安全停止并保存" : closeShown ? "关闭配对并保存" : "确认保存";
+            if(enable) confirm.Content = stopShown ? "停止、保存并启用" : closeShown ? "关闭配对、保存并启用" : "保存并启用";
+            AutomationProperties.SetName(confirm, (string)confirm.Content);
+            description.Text = stopShown && closeShown ? "确认后会先回中并释放输出、关闭手机配对，再保存分配。不自动重启。" :
+                stopShown ? "确认后会先回中并释放输出，再保存分配。不自动重启。" :
+                closeShown ? "确认后会先关闭手机配对，再保存分配。不自动重连。" :
+                "仅更新本软件的设备分配。不会修改驱动或游戏文件，不会自动重启。";
+            if(enable) description.Text = (stopShown || closeShown ? "先安全停止当前连接，再保存。": "保存这份分配。") + "保存成功后按这份方案启动；手机未连接时进入扫码。";
+        }
+        popup.Closing += (_, e) => e.Cancel = underway;
+        confirm = PitAction(body, "", async () =>
+        {
+            if (underway) return;
+            if (RoutingCleanupUnconfirmed)
+            { status.Text = CleanupUnconfirmedText; return; }
+            if (!ReferenceEquals(draft, pending) || DraftTransition)
+            { status.Text = "连接仍在切换或草稿已变动，暂未写入。"; return; }
+            if (DraftRunActive && !stopShown || DraftPairActive && !closeShown)
+            {
+                RefreshConsent();
+                status.Text = "连接状态刚发生变化。请确认新的操作后再继续。";
+                return;
+            }
+            underway = true;
+            confirm.IsEnabled = back.IsEnabled = false;
+            clearing = true;
+            try
+            {
+                store.VerifyDevicesUnchanged(pending.Original);
+                if (DraftRunActive)
+                {
+                    status.Text = "正在安全停止底座…";
+                    try
+                    {
+                        var stopped = await StopDraftRun();
+                        if (!stopped.Confirmed || DraftRunActive || engine.ReleasingExternal)
+                            throw new InvalidOperationException(CleanupUnconfirmedText);
+                    }
+                    catch { routingCleanupFailed = true; throw new InvalidOperationException(CleanupUnconfirmedText); }
+                }
+                if (DraftPairActive)
+                {
+                    status.Text = "正在关闭手机配对…";
+                    try
+                    {
+                        await CloseDraftPair();
+                        if (DraftPairActive) throw new InvalidOperationException(CleanupUnconfirmedText);
+                    }
+                    catch { routingCleanupFailed = true; throw new InvalidOperationException(CleanupUnconfirmedText); }
+                    pairingOpen = pairingFromDraft = closeOnPair = false;
+                    resumeAfterPhonePair = null;
+                }
+                if (RoutingCleanupUnconfirmed) throw new InvalidOperationException(CleanupUnconfirmedText);
+                pending.Commit(store, DraftRunActive || DraftPairActive || changingHost || isolationBusy ||
+                    engine.ReleasingExternal || !portPreviewClosed.IsCompleted);
+                draft = null;
+                homeRunMap = null;
+                resumeAfterPhonePair = null;
+                pairingOpen = pairingFromDraft = closeOnPair = false;
+                inspectorOpen = false;
+                wire = editingSource = null;
+            }
+            catch (Exception failure)
+            {
+                status.Text = failure is InvalidOperationException or G7Probe.UserIssue ? failure.Message :
+                    "操作未完成，本次没有保存，草稿已保留。";
+                RefreshConsent();
+            }
+            finally
+            {
+                clearing = underway = false;
+                confirm.IsEnabled = back.IsEnabled = true;
+            }
+            if (draft != null) return;
             popup.Close();
-            draft = null;
-            inspectorOpen = false;
-            wire = editingSource = null;
             Rebuild();
-        }, 588, 464, 143, 44, true), "confirm-save");
-        if (verifying && IsVisible) { popup.Owner = this; popup.WindowStartupLocation = WindowStartupLocation.CenterOwner; }
+            historyCue = "设备分配已保存";
+            RefreshDevices(Snapshot);
+            if(enable) { hasCustomLaunch=true; Navigate("home"); _=Dispatcher.InvokeAsync(()=>OpenHomeConnections()); }
+        }, 552, 464, 181, 44, true);
+        Identify(confirm, "confirm-save");
+        RefreshConsent();
+        if (IsVisible) { popup.Owner = this; popup.WindowStartupLocation = WindowStartupLocation.CenterOwner; }
+#if P2W_HOME_CONNECTION_VERIFY
+        if (verifying && draftRunFixture != null) { popup.ShowActivated = false; popup.Opacity = 0; }
+#endif
         popup.ShowDialog();
     }
 
     private void Devices()
     {
         DismissDraftSaveNotice();
-        if (draft != null && !draft.Dirty && !ReferenceEquals(draft.Original, Map)) draft = null;
-        draft ??= new RoutingDraft(Map) { Diagram = inDiagram };
+        if (draft != null && !draft.Dirty && !Profiles.SameDevices(draft.Original, EditingBaseline)) draft = null;
+        draft ??= new RoutingDraft(EditingBaseline) { Diagram = inDiagram };
         roleStatus.Clear();
         historyCue = null;
         PitTitle("02", "设备与通道", "在这里分配来源，连接和校准在底座。");
@@ -226,12 +363,14 @@ internal sealed partial class MainWindow
         draftNote = Text("", 15, colors.Muted);
         draftNote.TextWrapping = TextWrapping.NoWrap;
         Add(bar, draftNote, 24, 24, 932, 28);
-        var reset = PitAction(bar, "放弃草稿", () => History(0), 965, 15, 118, 42);
+        var reset = PitAction(bar, "放弃草稿", () => History(0), 785, 15, 112, 42);
         reset.Background = reset.BorderBrush = Brushes.Transparent;
-        var undo = PitAction(bar, "撤销", () => History(-1), 1104, 15, 94, 42);
-        var redo = PitAction(bar, "重做", () => History(1), 1207, 15, 94, 42);
-        saveHelp = PitAction(bar, "", ResolveDraftLock, 735, 15, 209, 42);
-        saveDraft = PitAction(bar, "保存分配", ReviewDraft, 1324, 13, 170, 46, true);
+        var undo = PitAction(bar, "撤销", () => History(-1), 904, 15, 82, 42);
+        var redo = PitAction(bar, "重做", () => History(1), 993, 15, 82, 42);
+        saveHelp = PitAction(bar, "", ResolveDraftLock, 573, 15, 201, 42);
+        saveDraft = PitAction(bar, "仅保存", ReviewDraft, 1100, 13, 129, 46);
+        enableDraft = PitAction(bar, "保存并启用", () => ReviewDraft(true), 1240, 13, 251, 46,true);
+        Identify(enableDraft,"save-enable");
         Identify(undo, "undo"); Identify(redo, "redo"); Identify(reset, "reset"); Identify(saveDraft, "save");
         Identify(saveHelp, "save-unlock");
         undo.ToolTip = "撤销上一步  Ctrl+Z"; redo.ToolTip = "重做  Ctrl+Y";
@@ -239,6 +378,7 @@ internal sealed partial class MainWindow
         undo.IsEnabled = draft.CanUndo;
         redo.IsEnabled = draft.CanRedo;
         saveDraft.IsEnabled = draft.Dirty;
+        enableDraft.IsEnabled = Work.CanStart && (draft.Dirty || !Locked);
         var id = pendingFocus;
         pendingFocus = null;
         if (id != null && !verifying)
@@ -390,14 +530,15 @@ internal sealed partial class MainWindow
     private void RefreshDevices(Telemetry view)
     {
         if (page != "devices" || draft == null) return;
-        bool stale = !ReferenceEquals(draft.Original, Map);
+        bool stale = !Profiles.SameDevices(draft.Original, EditingBaseline);
         var pairing = phoneHost;
         string blockReason = DraftSaveReason(out var action);
         saveDraft.IsEnabled = draft.Dirty;
+        enableDraft.IsEnabled = Work.CanStart && (draft.Dirty || !Locked);
         bool showHelp = draft.Dirty && action != null;
         saveHelp.Visibility = showHelp ? Visibility.Visible : Visibility.Collapsed;
         saveHelp.Content = action;
-        draftNote.Width = showHelp ? 691 : 932;
+        draftNote.Width = showHelp ? 535 : 735;
         foreach (var (role, label, changed, incomplete) in roleStatus)
         {
             var state = RoutingDraft.State(Work, role, view, phoneHost?.Connected == true, phoneHost?.HasPaired == true, phoneHost != null);
@@ -413,3 +554,5 @@ internal sealed partial class MainWindow
             stale || draft.Error != null || store.InvalidDevices ? colors.Bad : blockReason != null || draft.Dirty ? colors.Warm : colors.Muted);
     }
 }
+
+
