@@ -8,6 +8,17 @@ GameInput already works on that machine.
 - Original XInput remains the first path and retains its multiple-device and
   pinned-slot checks. The candidate tries GameInput v3 only after zero slots
   on the G7 2.4G setup, and only when Windows sees the exact 3537:109C target.
+- Discovery subscribes to official GameInput v3 Gamepad and Controller kinds
+  (axis, button and switch notifications). A broader notification is not an
+  eligible input backend. Source metadata must still advertise Gamepad, Windows
+  must prove the exact 109C parent and dc1 binding, and normal controls must
+  come from a successful typed Gamepad reading on the bound handle. New
+  package fixtures exercise the real registration mask and refuse Controller-
+  only metadata, mismatched products, and mismatched USB roots. No Raw reports
+  or generic axes are read, and the background focus policy remains unchanged.
+  Input diagnostics distinguish no connected-device notification from a valid
+  candidate rejected by physical topology/driver proof. Only fixed reason
+  labels and aggregate timing counters are recorded, no device identifiers.
 - An installed Microsoft GameInput runtime must expose v3. The app makes no
   installation, download, registration, or profile change. Discovery holds
   a cancellable one-second observation window for asynchronous PnP callbacks;

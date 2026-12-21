@@ -10,7 +10,12 @@ namespace G7Pro;
 // 2.4G profile. Uses an installed official GameInput v3 runtime; never writes a driver.
 internal sealed unsafe class G7GameInput : IDisposable
 {
-    private const uint Gamepad = 0x00040000, Connected = 1, AsyncEnumeration = 1, Background = 0x40;
+    private const uint Gamepad = 0x00040000, Controller = 0x0000000E;
+    private const uint Connected = 1, AsyncEnumeration = 1, Background = 0x40;
+
+    // v3's Controller combines only controller axes, buttons, and switches.
+    // This mask discovers candidates; live reads remain Gamepad-only.
+    private const uint DiscoveryKinds = Gamepad | Controller;
     private static readonly Guid InterfaceId = new("20EFC1C7-5D9A-43BA-B26F-B807FA48609C");
     private static readonly object RuntimeLock = new();
     private static nint runtime;
@@ -79,7 +84,7 @@ internal sealed unsafe class G7GameInput : IDisposable
     private static G7Discovery.Match Discover(nint api, CancellationToken cancel)
     {
         using var discovery = new G7Discovery(Marshal.AddRef, Marshal.Release);
-        int callbacks = 0, metadataRejected = 0, typeRejected = 0, topologyRejected = 0;
+        int callbacks = 0, connectedCallbacks = 0, metadataRejected = 0, typeRejected = 0, topologyRejected = 0;
         DeviceCallback visit = (_, _, dev, _, current, _) =>
         {
             if (dev == 0) return;
@@ -89,6 +94,7 @@ internal sealed unsafe class G7GameInput : IDisposable
                 discovery.Disconnected(dev);
                 return;
             }
+            Interlocked.Increment(ref connectedCallbacks);
             try
             {
                 DeviceInfo* info = null;
@@ -98,7 +104,7 @@ internal sealed unsafe class G7GameInput : IDisposable
                     Interlocked.Increment(ref metadataRejected);
                     return;
                 }
-                if (info->Vendor != 0x3537 || info->Product != 0x109C || (info->Supported & Gamepad) == 0)
+                if (!HasG7GamepadMetadata(info->Vendor, info->Product, info->Supported))
                 {
                     Interlocked.Increment(ref typeRejected);
                     return;
@@ -119,20 +125,37 @@ internal sealed unsafe class G7GameInput : IDisposable
         }
         finally
         {
-            Diagnostics.Write($"G7 GameInput discovery: callbacks={callbacks} metadata_rejected={metadataRejected} type_rejected={typeRejected} topology_rejected={topologyRejected} distinct_proven={discovery.Count}");
+            Diagnostics.Write($"G7 GameInput discovery: callbacks={callbacks} connected_callbacks={connectedCallbacks} metadata_rejected={metadataRejected} type_rejected={typeRejected} topology_rejected={topologyRejected} distinct_proven={discovery.Count}");
         }
-        return discovery.Take(cancel);
+        return discovery.Take(cancel, () => NoDiscoveryMatch(connectedCallbacks, topologyRejected));
     }
+
+    // The structured report carries only a fixed diagnosis, never the path or
+    // identity, and old versions/CI logs retain the original localized error.
+    private static UserIssue NoDiscoveryMatch(int connected, int topologyRejected) =>
+        InputReport.Issue(connected == 0 ? InputFault.GameInputNoConnectedCallback :
+            topologyRejected != 0 ? InputFault.GameInputTopologyRejected : InputFault.GameInputNoMatch,
+            "Xbox 接口没有找到手柄，GameInput 也没有找到可与体感配对的 G7 Pro 2.4G 接收器。");
+
+    private static bool HasG7GamepadMetadata(ushort vendor, ushort product, uint supported) =>
+        vendor == 0x3537 && product == 0x109C && (supported & Gamepad) != 0;
 
     private static void ObserveCallbacks(nint api, DeviceCallback visit, CancellationToken cancel)
     {
         cancel.ThrowIfCancellationRequested();
-        var register = Marshal.GetDelegateForFunctionPointer<RegisterDeviceCallback>(Method(api, 8));
-        var unregister = Marshal.GetDelegateForFunctionPointer<UnregisterCallback>(Method(api, 12));
+        ObserveCallbacks(api, visit, cancel,
+            Marshal.GetDelegateForFunctionPointer<RegisterDeviceCallback>(Method(api, 8)),
+            Marshal.GetDelegateForFunctionPointer<UnregisterCallback>(Method(api, 12)));
+    }
+
+    private static void ObserveCallbacks(nint api, DeviceCallback visit, CancellationToken cancel,
+        RegisterDeviceCallback register, UnregisterCallback unregister, Action<CancellationToken> fixtureWait = null)
+    {
+        cancel.ThrowIfCancellationRequested();
         ulong callbackToken = 0;
         try
         {
-            int hr = register(api, 0, Gamepad, Connected, AsyncEnumeration, 0, visit, out callbackToken);
+            int hr = register(api, 0, DiscoveryKinds, Connected, AsyncEnumeration, 0, visit, out callbackToken);
             if (hr < 0 || callbackToken == 0)
             {
                 Diagnostics.Write($"G7 GameInput registration failed: HRESULT=0x{hr:X8} valid_token={callbackToken != 0}");
@@ -140,7 +163,7 @@ internal sealed unsafe class G7GameInput : IDisposable
             }
             // BlockingEnumeration can return zero while GameInput is still discovering PnP nodes.
             // Keep the subscription alive for a complete observation window, never choose the first arrival.
-            G7Discovery.ObserveWindow(cancel);
+            G7Discovery.ObserveWindow(cancel, fixtureWait);
         }
         finally
         {
@@ -156,6 +179,77 @@ internal sealed unsafe class G7GameInput : IDisposable
             }
             finally { GC.KeepAlive(visit); }
         }
+    }
+
+    // Exact shipped verifier: exercise the real registration/filter/cleanup
+    // without an installed device or any fixture hook in the live entry point.
+    internal static bool VerifyDiscoveryKinds()
+    {
+        const uint fixtureControllerAxis = 0x2; // SDK: GameInputKindControllerAxis
+        const ushort vendor = 0x3537, pid = 0x109C;
+        const string verifiedParent = @"USB\VID_3537&PID_109C\fixture";
+        const string rejectedParent = @"USB\VID_3537&PID_6701\fixture";
+
+        bool Exercise(ushort advertisedPid, uint advertisedCapability, string physicalProof, InputFault expected, ushort advertisedVendor = vendor)
+        {
+            bool subscribed = false, unsubscribed = false, callbackAfterRegistration = false;
+            DeviceCallback callback = null;
+            uint kinds = 0;
+            int references = 0, connectedCallbacks = 0, topologyRejected = 0;
+            using var discovery = new G7Discovery(_ => ++references, _ => --references);
+            int Register(nint api, nint filter, uint kind, uint status, uint initialEnumeration, nint context,
+                DeviceCallback notify, out ulong token)
+            {
+                subscribed = filter == 0 && status == Connected && initialEnumeration == AsyncEnumeration;
+                kinds = kind;
+                callback = notify;
+                token = 1;
+                return 0;
+            }
+            byte Unregister(nint api, ulong token)
+            {
+                unsubscribed = token == 1;
+                callback = null;
+                return (byte)(unsubscribed ? 1 : 0);
+            }
+
+            ObserveCallbacks(0, (_, _, handle, _, current, _) =>
+            {
+                callbackAfterRegistration = subscribed && !unsubscribed;
+                if (handle == 0 || (current & Connected) == 0) return;
+                connectedCallbacks++;
+                if (!HasG7GamepadMetadata(advertisedVendor, advertisedPid, advertisedCapability)) return;
+                if (physicalProof == null) topologyRejected++;
+                else discovery.Connected(handle, physicalProof);
+            }, default, Register, Unregister, _ =>
+            {
+                // GameInput's documented discovery filter intersects the device's supported kinds.
+                if ((kinds & advertisedCapability) != 0) callback(1, 0, 42, 0, Connected, 0);
+            });
+
+            if (!subscribed || !unsubscribed || callbackAfterRegistration != (advertisedCapability != 0) ||
+                kinds != (0x00040000u | 0x0000000Eu)) return false;
+            try
+            {
+                var selected = discovery.Take(default, () => NoDiscoveryMatch(connectedCallbacks, topologyRejected));
+                --references; // the returned reference is now caller-owned
+                return expected == InputFault.None && selected.Device == 42 && selected.PhysicalRoot == verifiedParent && references == 0;
+            }
+            catch (UserIssue exception)
+            {
+                return expected != InputFault.None &&
+                    InputReport.Classify(exception, InputPhase.ChannelBinding) == expected && references == 0;
+            }
+        }
+
+        return Exercise(pid, Gamepad | fixtureControllerAxis, verifiedParent, InputFault.None) &&
+            Exercise(pid, 0, null, InputFault.GameInputNoConnectedCallback) &&
+            Exercise(pid, Gamepad, null, InputFault.GameInputTopologyRejected) &&
+            Exercise(pid, fixtureControllerAxis, verifiedParent, InputFault.GameInputNoMatch) &&
+            Exercise(pid, Gamepad, rejectedParent, InputFault.GameInputNoMatch) &&
+            Exercise(0x6701, Gamepad, verifiedParent, InputFault.GameInputNoMatch) &&
+            Exercise(0x1004, Gamepad, verifiedParent, InputFault.GameInputNoMatch) &&
+            Exercise(pid, Gamepad, verifiedParent, InputFault.GameInputNoMatch, advertisedVendor:0x045E);
     }
 
     internal bool TryRead(out Pad pad)

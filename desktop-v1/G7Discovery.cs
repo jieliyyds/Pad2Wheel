@@ -51,7 +51,7 @@ internal sealed class G7Discovery(Func<nint, int> retain, Func<nint, int> releas
     }
 
     // Call only after stopping and unregistering notifications.
-    internal Match Take(CancellationToken cancel)
+    internal Match Take(CancellationToken cancel, Func<UserIssue> missing = null)
     {
         cancel.ThrowIfCancellationRequested();
         lock (sync)
@@ -64,7 +64,8 @@ internal sealed class G7Discovery(Func<nint, int> retain, Func<nint, int> releas
             if (seen.Count > 1 || disrupted)
                 throw new UserIssue("GameInput 找到多个匹配的 G7 Pro 接收器，或连接在识别时发生变化。没有输出。");
             if (seen.Count == 0)
-                throw new UserIssue("Xbox 接口没有找到手柄，GameInput 也没有找到可与体感配对的 G7 Pro 2.4G 接收器。");
+                throw (missing?.Invoke() ??
+                    new UserIssue("Xbox 接口没有找到手柄，GameInput 也没有找到可与体感配对的 G7 Pro 2.4G 接收器。"));
             var only = seen.Single();
             seen.Clear(); // the caller directly owns this acquired reference
             return new(only.Key, only.Value);

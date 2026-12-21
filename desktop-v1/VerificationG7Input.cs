@@ -126,6 +126,8 @@ internal static partial class Verification
             catch (OperationCanceledException) { }
         }
         Require(retained.OrderBy(x => x).SequenceEqual(released.OrderBy(x => x)), "all acquired references are either transferred once or released once");
+        Require(G7GameInput.VerifyDiscoveryKinds(),
+            "discovery mask, callback cleanup, precise empty/metadata/topology reports, and exact 109C Gamepad matching");
         Require(G7GameInput.ExpectedX64Layout(), "v3 public GameInput output and PnP structure widths");
         Require(G7GameInput.Decode(0x400 | 0x8 | 0x200, 1f, 0.5f, out var simultaneous) &&
             simultaneous.Throttle == 128 && simultaneous.Brake == 255 && simultaneous.Buttons == ((1u << 4) | (1u << 1) | (1u << 13)),

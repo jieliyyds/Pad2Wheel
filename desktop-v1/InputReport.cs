@@ -16,7 +16,8 @@ internal enum InputFault
     VJoyMissing, VJoyDisabled, VJoyVersion, VJoyBusy, VJoyDevice, VJoyAxes, VJoyButtons, VJoyWrite,
     XInputAbsent, XInputMultiple, G7Receiver, G7Mode, G7MotionUnavailable,
     GameInputUnavailable, GameInputNoMatch, GameInputAmbiguous, GameInputNotReady, GameInputIdentityError,
-    MotionPaused, InputsPaused, Cleanup
+    MotionPaused, InputsPaused, Cleanup,
+    GameInputNoConnectedCallback, GameInputTopologyRejected
 }
 internal sealed record InputAttempt(int Schema, string Build, InputRunRoute Route, InputPhase Phase,
     InputResult Result, InputFault Fault = InputFault.None, bool VJoyChecked = false,
@@ -175,6 +176,8 @@ internal sealed class InputReport(Profiles profiles)
         InputFault.G7MotionUnavailable => "G7 Pro 的体感读取未就绪。",
         InputFault.GameInputUnavailable => "XInput 未读到 G7，当前 Windows 的 GameInput v3 不可用。",
         InputFault.GameInputNoMatch => "XInput 未读到 G7，GameInput 也没有确认可配对的原装 G7 接收器。",
+        InputFault.GameInputNoConnectedCallback => "GameInput 枚举期间未收到已连接的控制器通知；还没到物理接收器核对。",
+        InputFault.GameInputTopologyRejected => "GameInput 看到了 G7 接收器，但没能核对到同一只实体设备和对应驱动。",
         InputFault.GameInputAmbiguous => "GameInput 匹配到多只 G7，无法安全选定对象。",
         InputFault.GameInputIdentityError => "GameInput 无法核对接收器的物理连接。",
         InputFault.GameInputNotReady => "GameInput 已确认 G7 接收器，但未读到有效的按键和油刹。",
