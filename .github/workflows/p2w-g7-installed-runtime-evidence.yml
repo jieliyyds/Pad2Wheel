@@ -23,11 +23,11 @@ jobs:
           $root = Join-Path $env:RUNNER_TEMP 'g7-installed-runtime-lab'
           if (Test-Path -LiteralPath $root) { throw 'Expected a new isolated runner directory' }
           New-Item -ItemType Directory -Path $root | Out-Null
-          gh run download 50812104363 --repo jieliyyds/Pad2Wheel --name Pad2Wheel-G7-V2-internal-evidence-win-x64 --dir $root
+          gh run download 50813507643 --repo jieliyyds/Pad2Wheel --name Pad2Wheel-G7-V2-internal-evidence-win-x64 --dir $root
           if ($LASTEXITCODE -ne 0) { throw 'Could not get exact internal evidence archive' }
           Remove-Item Env:GH_TOKEN
-          $zip = Join-Path $root 'Pad2Wheel-G7-V2-internal-win-x64-20261221-133337-2c49465d.zip'
-          if ((Get-FileHash -LiteralPath $zip).Hash -ne 'FCD83D6D4C2EC813FBBCCF607C4721A71FE30A8EAD952215B7E8C0E686DA5D45') {
+          $zip = Join-Path $root 'Pad2Wheel-G7-V2-internal-win-x64-20261221-134133-75d1d24f.zip'
+          if ((Get-FileHash -LiteralPath $zip).Hash -ne '47B030DAABD31A861D8D2B6C0A5396D104F1E4C721C87C98FB26748DE7824402') {
             throw 'Exact previously reviewed package checksum did not match'
           }
           Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $root app)
@@ -228,36 +228,6 @@ jobs:
                   var s=new StringBuilder(32768);
                   return GetModuleFileNameW(h,s,(uint)s.Capacity)==0 ? null : s.ToString();
               }
-              [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-              delegate void Visit(ulong token,IntPtr context,IntPtr device,ulong time,uint current,uint previous);
-              [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-              delegate int Register(IntPtr self,IntPtr device,uint kinds,uint status,uint enumeration,IntPtr context,Visit visit,out ulong token);
-              [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-              delegate void Stop(IntPtr self,ulong token);
-              [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-              delegate byte Unregister(IntPtr self,ulong token);
-              static IntPtr Entry(IntPtr self,int slot) => Marshal.ReadIntPtr(Marshal.ReadIntPtr(self),IntPtr.Size*slot);
-              public static string CompareCleanup(IntPtr input, bool stopFirst, uint enumKind) {
-                  int seen=0;
-                  Visit callback=(token,context,device,time,current,previous)=>System.Threading.Interlocked.Increment(ref seen);
-                  var register=Marshal.GetDelegateForFunctionPointer<Register>(Entry(input,8));
-                  var stop=Marshal.GetDelegateForFunctionPointer<Stop>(Entry(input,11));
-                  var unregister=Marshal.GetDelegateForFunctionPointer<Unregister>(Entry(input,12));
-                  ulong cookie=0;
-                  byte value=255;
-                  int hr;
-                  try {
-                      hr=register(input,IntPtr.Zero,0x00040000,1,enumKind,IntPtr.Zero,callback,out cookie);
-                      if(hr>=0 && cookie!=0) System.Threading.Thread.Sleep(1000);
-                  } finally {
-                      if(cookie!=0) {
-                          if(stopFirst) stop(input,cookie);
-                          value=unregister(input,cookie);
-                      }
-                      GC.KeepAlive(callback);
-                  }
-                  return $"HRESULT=0x{hr:X8} token_nonzero={cookie!=0} unregister={value} callbacks={seen}";
-              }
             }
           '@
             $loaded = [G7LoadedModule]::Path($mod)
@@ -292,18 +262,14 @@ jobs:
               if ($ms -lt 750 -or $ms -gt 8000) { throw ("Unexpected uncancelled discovery time: " + $ms) }
               Write-Host ("PRODUCTION_EMPTY_ASYNC_" + $stage + "=" + $ms + "ms; registered, stopped and unregistered; no match")
             }
-            Write-Host ("V3_COMPAT_BLOCKING_WITH_STOP=" + [G7LoadedModule]::CompareCleanup($native,$true,2))
-            Write-Host ("V3_COMPAT_ASYNC_DIRECT=" + [G7LoadedModule]::CompareCleanup($native,$false,1))
-            Write-Host ("V3_COMPAT_ASYNC_WITH_STOP=" + [G7LoadedModule]::CompareCleanup($native,$true,1))
-            Write-Host ("V3_COMPAT_ASYNC_DIRECT_REPEAT=" + [G7LoadedModule]::CompareCleanup($native,$false,1))
             try { TestEmptyDiscovery "BEFORE" }
             catch {
               $folder=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'OpenBot/Pad2Wheel-Labs/G7ReceiverV2'
               $log=Join-Path $folder 'g7pro-trace.txt'
               if (Test-Path -LiteralPath $log) {
-                Get-Content -LiteralPath $log -Tail 10 | ForEach-Object {
-                  if ($_ -match 'G7 GameInput discovery: callbacks=\d+ metadata_rejected=\d+ type_rejected=\d+ topology_rejected=\d+ distinct_proven=\d+') {
-                    Write-Host ("EXACT_PACKAGE_SAFE_DISCOVERY_COUNTS=" + $Matches[0])
+                Get-Content -LiteralPath $log -Tail 6 | ForEach-Object {
+                  if ($_ -match 'G7 GameInput (?:discovery: callbacks=\d+ metadata_rejected=\d+ type_rejected=\d+ topology_rejected=\d+ distinct_proven=\d+|registration failed: HRESULT=0x[0-9A-F]+ valid_token=(?:True|False)|callback unregister did not find a registration)') {
+                    Write-Host ("EXACT_PACKAGE_SAFE_DISCOVERY_TRACE=" + $Matches[0])
                   }
                 }
               }
