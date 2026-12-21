@@ -1,0 +1,98 @@
+name: G7 GameInput prerequisite check against exact prior candidate
+on:
+  push:
+    branches: [fix/p2w-g7-v2]
+    paths: ['.github/workflows/p2w-g7-runtime-evidence.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  runtime-measurement:
+    if: github.ref == 'refs/heads/fix/p2w-g7-v2'
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - name: Read package from prior acceptance run and query system APIs without device enumeration
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ([Environment]::Version.Major -lt 10 -or ![Environment]::Is64BitProcess) { throw 'x64 .NET 10 host required for candidate reflection' }
+          $evidence = Join-Path $env:RUNNER_TEMP ('native-proof-' + [Guid]::NewGuid())
+          New-Item -ItemType Directory $evidence | Out-Null
+          gh run download 50803004482 --repo jieliyyds/Pad2Wheel --name Pad2Wheel-G7-V2-internal-evidence-win-x64 --dir $evidence
+          if ($LASTEXITCODE -ne 0) { throw 'Could not retrieve the pinned evidence archive' }
+          Remove-Item Env:GH_TOKEN
+          $zip = Join-Path $evidence 'Pad2Wheel-G7-V2-internal-win-x64-20261221-124222-0a8ea091.zip'
+          $sha = '922E6C66C8C8BE86C6477BD65E3DCF1C80D9BD8D920E475BB8B0FCB89003D6EE'
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $sha) { throw 'Exact candidate archive SHA mismatch' }
+          $root = Join-Path $evidence 'exact'
+          Expand-Archive -LiteralPath $zip -DestinationPath $root
+          $asm = [Reflection.Assembly]::LoadFrom((Join-Path $root 'Pad2Wheel.dll'))
+          $provider = $asm.GetType('G7Pro.G7GameInput',$true)
+          $flags = [Reflection.BindingFlags]::Static -bor [Reflection.BindingFlags]::NonPublic
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.IO;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          using System.Diagnostics;
+          public static class ProbeG7GameInput {
+              [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+              static extern IntPtr LoadLibraryExW(string name, IntPtr file, uint flags);
+              [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+              static extern uint GetModuleFileNameW(IntPtr module, StringBuilder name, uint size);
+              [DllImport("kernel32.dll", ExactSpelling=true)] static extern int FreeLibrary(IntPtr mod);
+              [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+              delegate int Initialize(ref Guid iid, out IntPtr obj);
+              public static string Label(IntPtr module) {
+                  if(module==IntPtr.Zero) return "none";
+                  var s=new StringBuilder(32768);
+                  if(GetModuleFileNameW(module,s,(uint)s.Capacity)==0) return "unknown";
+                  string path=s.ToString();
+                  string category=String.Equals(Path.GetDirectoryName(path),Environment.SystemDirectory,StringComparison.OrdinalIgnoreCase)
+                      ? "System32" : "system-registered redistributable";
+                  return category+" / "+Path.GetFileName(path)+" / "+FileVersionInfo.GetVersionInfo(path).FileVersion;
+              }
+              public static string CheckSystem(string filename) {
+                  string path=Path.Combine(Environment.SystemDirectory,filename);
+                  if(!File.Exists(path)) return filename+": absent";
+                  string label=filename+" "+FileVersionInfo.GetVersionInfo(path).FileVersion;
+                  var mod=LoadLibraryExW(path,IntPtr.Zero,0x900);
+                  if(mod==IntPtr.Zero) return label+": load failed";
+                  try {
+                      IntPtr ptr;
+                      if(!NativeLibrary.TryGetExport(mod,"GameInputInitialize",out ptr)) return label+": GameInputInitialize absent (v3 unsupported)";
+                      var init=Marshal.GetDelegateForFunctionPointer<Initialize>(ptr);
+                      Guid iid=new Guid("20EFC1C7-5D9A-43BA-B26F-B807FA48609C");
+                      IntPtr native;
+                      int hr=init(ref iid,out native);
+                      if(native!=IntPtr.Zero) Marshal.Release(native);
+                      return label+": "+(hr>=0 && native!=IntPtr.Zero?"v3 initialized":"v3 not available")+"; HRESULT 0x"+hr.ToString("X8");
+                  } finally {
+                      // Let native GameInput callbacks/threads exit with this isolated process.
+                      // No driver state, runtime install or service write is performed here.
+                  }
+              }
+          }
+          '@
+          Write-Host ('PACKAGE_SHA256='+$sha)
+          $obj = $provider.GetMethod('CreateRuntime',$flags).Invoke($null,@())
+          $module = $provider.GetField('runtime',$flags).GetValue($null)
+          if ($obj -eq [IntPtr]::Zero) {
+            Write-Host 'CANDIDATE_NATIVE_LOADER=v3 unavailable on this runner'
+          } else {
+            try { Write-Host ('CANDIDATE_NATIVE_LOADER=v3 initialized; '+[ProbeG7GameInput]::Label($module)) }
+            finally { [void][Runtime.InteropServices.Marshal]::Release($obj) }
+          }
+          Write-Host ('INBOX='+[ProbeG7GameInput]::CheckSystem('GameInput.dll'))
+          Write-Host ('SYSTEM_REDIST='+[ProbeG7GameInput]::CheckSystem('GameInputRedist.dll'))
+          $reg = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryView]::Registry32)
+          try {
+            $sub=$reg.OpenSubKey('SOFTWARE\Microsoft\GameInput')
+            try {
+              if ($null -eq $sub -or !($sub.GetValue('RedistDir'))) { Write-Host 'REGISTERED_REDIST=absent' }
+              else { Write-Host 'REGISTERED_REDIST=present (path not shown)' }
+            } finally { if ($null -ne $sub) { $sub.Dispose() } }
+          } finally { $reg.Dispose() }
+          Write-Host 'No hardware was queried and no vJoy output was started. This is a hosted-runner result only.'
