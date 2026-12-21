@@ -68,6 +68,64 @@ internal static partial class Verification
         try { XInputPad.BindInput(() => throw multiple, () => alternates++); throw new InvalidOperationException(); }
         catch (UserIssue same) { Require(ReferenceEquals(same, multiple), "pass original multiple-target error through"); }
         Require(alternates == 1, "do not guess or fall back after an ambiguous XInput failure");
+        // Use the real arbitration with injected notifications; no GameInput/Windows needed.
+        var retained = new List<nint>();
+        var released = new List<nint>();
+        G7Discovery NewWindow() => new(handle => { retained.Add(handle); return 1; },
+            handle => { released.Add(handle); return 0; });
+        using (var late = NewWindow())
+        {
+            Require(late.Count == 0, "initial enumeration was empty");
+            G7Discovery.ObserveWindow(default, _ =>
+            {
+                late.Connected(1, Instance(0x109C));
+                late.Connected(1, Instance(0x109C).ToLowerInvariant());
+            });
+            Require(late.Take(default).Device == 1 && retained.Count == 1,
+                "candidate arriving after initial enumeration was reliably acquired, duplicate notification ignored");
+            released.Add(1); // the returned reference now belongs to the caller
+        }
+        using (var miss = NewWindow())
+        {
+            G7Discovery.ObserveWindow(default, _ => miss.Connected(2, Instance(0x6701)));
+            try { _ = miss.Take(default); throw new InvalidOperationException("wrong physical root accepted"); }
+            catch (UserIssue noMatch) { Require(noMatch.Message.Contains("没有找到"), "unsupported mode stays no match"); }
+        }
+        using (var empty = NewWindow())
+        {
+            G7Discovery.ObserveWindow(default, _ => { });
+            try { _ = empty.Take(default); throw new InvalidOperationException("no notification accepted"); }
+            catch (UserIssue noMatch) { Require(noMatch.Message.Contains("没有找到"), "window timed out without an eligible callback"); }
+        }
+        using (var ambiguous = NewWindow())
+        {
+            ambiguous.Connected(2, Instance(0x109C, "B"));
+            G7Discovery.ObserveWindow(default, _ => ambiguous.Connected(3, Instance(0x109C, "C")));
+            try { _ = ambiguous.Take(default); throw new InvalidOperationException("first device chosen"); }
+            catch (UserIssue collision) { Require(collision.Message.Contains("多个"), "late second receiver invalidates selection"); }
+        }
+        using (var dropped = NewWindow())
+        {
+            dropped.Connected(4, Instance(0x109C));
+            G7Discovery.ObserveWindow(default, _ => dropped.Disconnected(4));
+            try { _ = dropped.Take(default); throw new InvalidOperationException("disconnected target chosen"); }
+            catch (UserIssue interrupted) { Require(interrupted.Message.Contains("连接"), "pending receiver was unplugged"); }
+        }
+        using (var cancelled = NewWindow())
+        using (var cancel = new CancellationTokenSource())
+        {
+            try
+            {
+                G7Discovery.ObserveWindow(cancel.Token, _ =>
+                {
+                    cancelled.Connected(5, Instance(0x109C));
+                    cancel.Cancel();
+                });
+                throw new InvalidOperationException("cancellation ignored");
+            }
+            catch (OperationCanceledException) { }
+        }
+        Require(retained.OrderBy(x => x).SequenceEqual(released.OrderBy(x => x)), "all acquired references are either transferred once or released once");
         Require(G7GameInput.ExpectedX64Layout(), "v3 public GameInput output and PnP structure widths");
         Require(G7GameInput.Decode(0x400 | 0x8 | 0x200, 1f, 0.5f, out var simultaneous) &&
             simultaneous.Throttle == 128 && simultaneous.Brake == 255 && simultaneous.Buttons == ((1u << 4) | (1u << 1) | (1u << 13)),

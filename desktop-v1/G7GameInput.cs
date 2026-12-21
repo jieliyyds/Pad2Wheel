@@ -10,7 +10,7 @@ namespace G7Pro;
 // 2.4G profile. Uses an installed official GameInput v3 runtime; never writes a driver.
 internal sealed unsafe class G7GameInput : IDisposable
 {
-    private const uint Gamepad = 0x00040000, Connected = 1, BlockingEnumeration = 2, Background = 0x40;
+    private const uint Gamepad = 0x00040000, Connected = 1, AsyncEnumeration = 1, Background = 0x40;
     private static readonly Guid InterfaceId = new("20EFC1C7-5D9A-43BA-B26F-B807FA48609C");
     private static readonly object RuntimeLock = new();
     private static nint runtime;
@@ -24,8 +24,9 @@ internal sealed unsafe class G7GameInput : IDisposable
         Fingerprint = fingerprint;
     }
 
-    internal static G7GameInput Open()
+    internal static G7GameInput Open(CancellationToken cancel)
     {
+        cancel.ThrowIfCancellationRequested();
         if (!Environment.Is64BitProcess)
             throw new UserIssue("这版 G7 Pro GameInput 通道仅支持 Windows x64。");
         var inventory = DeviceTopology.PresentGameSirReceivers();
@@ -38,67 +39,117 @@ internal sealed unsafe class G7GameInput : IDisposable
         nint api = CreateRuntime();
         if (api == 0)
             throw new UserIssue("Xbox 接口没有找到手柄；已装的 Microsoft GameInput 不支持所需的 v3 接口。未启动体感，也未输出。");
-        nint found = 0;
-        string root = null;
-        bool ambiguous = false, fault = false;
-        ulong token = 0;
         try
         {
-            // This function is invoked by the blocking initial enumeration. Unregister
-            // waits for pending callbacks before consuming the selected device.
-            DeviceCallback visit = (_, _, dev, _, current, _) =>
+            G7Discovery.Match match = Discover(api, cancel);
+            G7GameInput target = null;
+            try
             {
-                if ((current & Connected) == 0 || dev == 0) return;
-                try
+                ((delegate* unmanaged[Stdcall]<nint, uint, void>)Method(api, 16))(api, Background);
+                target = new G7GameInput(api, match.Device, TargetIdentity.Fingerprint(match.PhysicalRoot));
+                api = 0; // the new session now owns both references
+                for (int attempt = 0; attempt < 8; attempt++)
                 {
-                    DeviceInfo* info = null;
-                    if (((delegate* unmanaged[Stdcall]<nint, DeviceInfo**, int>)Method(dev, 3))(dev, &info) < 0 ||
-                        info == null || info->Vendor != 0x3537 || info->Product != 0x109C ||
-                        (info->Supported & Gamepad) == 0) return;
-                    string candidate = DeviceTopology.GameSirReceiver(Marshal.PtrToStringUTF8(info->Path));
-                    if (candidate == null) return;
-                    if (found != 0)
+                    cancel.ThrowIfCancellationRequested();
+                    if (target.TryRead(out _))
                     {
-                        if (found != dev) ambiguous = true;
-                        return;
+                        G7GameInput ready = target;
+                        target = null;
+                        return ready;
                     }
-                    Marshal.AddRef(dev);
-                    found = dev;
-                    root = candidate;
+                    if (attempt < 7 && cancel.WaitHandle.WaitOne(150))
+                        cancel.ThrowIfCancellationRequested();
                 }
-                catch (Exception) { fault = true; }
-            };
-            int hr = ((delegate* unmanaged[Stdcall]<nint, nint, uint, uint, uint, nint, nint, ulong*, int>)Method(api, 8))(
-                api, 0, Gamepad, Connected, BlockingEnumeration, 0, Marshal.GetFunctionPointerForDelegate(visit), &token);
-            if (token != 0)
-            {
-                // IGameInput v3: stop then unregister. Delegates kept alive through both native calls.
-                ((delegate* unmanaged[Stdcall]<nint, ulong, void>)Method(api, 11))(api, token);
-                ((delegate* unmanaged[Stdcall]<nint, ulong, byte>)Method(api, 12))(api, token);
-                token = 0;
+                throw new UserIssue("找到了 G7 Pro 接收器，但 GameInput 尚未返回有效的按键和油刹。");
             }
-            GC.KeepAlive(visit);
-            if (hr < 0 || fault)
-                throw new UserIssue("GameInput 没能核对手柄或它的物理连接。没有输出。");
-            if (ambiguous)
-                throw new UserIssue("GameInput 找到多个匹配的 G7 Pro 接收器。没有输出。");
-            if (found == 0)
-                throw new UserIssue("Xbox 接口没有找到手柄，GameInput 也没有找到可与体感配对的 G7 Pro 2.4G 接收器。");
-            ((delegate* unmanaged[Stdcall]<nint, uint, void>)Method(api, 16))(api, Background);
-            var target = new G7GameInput(api, found, TargetIdentity.Fingerprint(root));
-            api = 0; found = 0;
-            for (int attempt = 0; attempt < 8; attempt++)
+            finally
             {
-                if (target.TryRead(out _)) return target;
-                if (attempt < 7) Thread.Sleep(150);
+                if (target != null) target.Dispose();
+                else if (api != 0) Marshal.Release(match.Device); // transfer never completed
             }
-            target.Dispose();
-            throw new UserIssue("找到了 G7 Pro 接收器，但 GameInput 尚未返回有效的按键和油刹。");
         }
         finally
         {
-            if (found != 0) Marshal.Release(found);
             if (api != 0) Marshal.Release(api);
+        }
+    }
+
+    // Shared by live Open after the physical receiver check and by the
+    // hardware-free CI reflection check. Never starts motion or output by itself.
+    private static G7Discovery.Match Discover(nint api, CancellationToken cancel)
+    {
+        using var discovery = new G7Discovery(Marshal.AddRef, Marshal.Release);
+        int callbacks = 0, metadataRejected = 0, typeRejected = 0, topologyRejected = 0;
+        DeviceCallback visit = (_, _, dev, _, current, _) =>
+        {
+            if (dev == 0) return;
+            Interlocked.Increment(ref callbacks);
+            if ((current & Connected) == 0)
+            {
+                discovery.Disconnected(dev);
+                return;
+            }
+            try
+            {
+                DeviceInfo* info = null;
+                if (((delegate* unmanaged[Stdcall]<nint, DeviceInfo**, int>)Method(dev, 3))(dev, &info) < 0 ||
+                    info == null)
+                {
+                    Interlocked.Increment(ref metadataRejected);
+                    return;
+                }
+                if (info->Vendor != 0x3537 || info->Product != 0x109C || (info->Supported & Gamepad) == 0)
+                {
+                    Interlocked.Increment(ref typeRejected);
+                    return;
+                }
+                string candidate = DeviceTopology.GameSirReceiver(Marshal.PtrToStringUTF8(info->Path));
+                if (candidate == null)
+                {
+                    Interlocked.Increment(ref topologyRejected);
+                    return;
+                }
+                discovery.Connected(dev, candidate);
+            }
+            catch (Exception) { discovery.Fault(); }
+        };
+        try
+        {
+            ObserveCallbacks(api, visit, cancel);
+        }
+        finally
+        {
+            Diagnostics.Write($"G7 GameInput discovery: callbacks={callbacks} metadata_rejected={metadataRejected} type_rejected={typeRejected} topology_rejected={topologyRejected} distinct_proven={discovery.Count}");
+        }
+        return discovery.Take(cancel);
+    }
+
+    private static void ObserveCallbacks(nint api, DeviceCallback visit, CancellationToken cancel)
+    {
+        cancel.ThrowIfCancellationRequested();
+        ulong callbackToken = 0;
+        try
+        {
+            int hr = ((delegate* unmanaged[Stdcall]<nint, nint, uint, uint, uint, nint, nint, ulong*, int>)Method(api, 8))(
+                api, 0, Gamepad, Connected, AsyncEnumeration, 0, Marshal.GetFunctionPointerForDelegate(visit), &callbackToken);
+            if (hr < 0 || callbackToken == 0)
+                throw new UserIssue("GameInput 没能核对手柄或它的物理连接。没有输出。");
+            // BlockingEnumeration can return zero while GameInput is still discovering PnP nodes.
+            // Keep the subscription alive for a complete observation window, never choose the first arrival.
+            G7Discovery.ObserveWindow(cancel);
+        }
+        finally
+        {
+            try
+            {
+                if (callbackToken != 0)
+                {
+                    ((delegate* unmanaged[Stdcall]<nint, ulong, void>)Method(api, 11))(api, callbackToken);
+                    if (((delegate* unmanaged[Stdcall]<nint, ulong, byte>)Method(api, 12))(api, callbackToken) == 0)
+                        throw new UserIssue("GameInput 没能核对手柄或它的物理连接。没有输出。");
+                }
+            }
+            finally { GC.KeepAlive(visit); }
         }
     }
 
@@ -238,7 +289,7 @@ internal sealed unsafe class G7GameInput : IDisposable
             fixed (char* data = ids)
                 if (CM_Get_Device_ID_ListW("USB", data, chars, filter) != 0) return [];
             var result = new HashSet<ushort>();
-            foreach (string id in new string(ids).Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            foreach (string id in new string(ids).Split('\0', StringSplitOptions.RemoveEmptyEntries))
             {
                 if (TargetIdentity.OwnPhysicalDevice(id, 0x109C)) result.Add(0x109C);
                 if (TargetIdentity.OwnPhysicalDevice(id, 0x6701) ||

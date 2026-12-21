@@ -102,12 +102,13 @@ internal static class Channels
         public void Open() { }
         public ButtonReading Read(long now) => new(true, false, 0);
     }
-    internal static (IMotionSource Motion, InputMixer Mixer) Create(ChannelSetup setup, bool wireless, XInputPad testPad = null, Func<Port,LiveProvider> factory = null)
+    internal static (IMotionSource Motion, InputMixer Mixer) Create(ChannelSetup setup, bool wireless, XInputPad testPad = null, Func<Port,LiveProvider> factory = null,
+        CancellationToken openCancellation = default)
     {
         setup ??= ChannelSetup.Default;
         XInputPad pad = testPad;
         var g7 = setup.Steering == ChannelSetup.G7ProMotion && setup.Rig is null
-            ? new G7ProMotionSource(wireless) : null;
+            ? new G7ProMotionSource(wireless, openCancellation) : null;
         XInputPad SharedPad() => pad ??= g7 != null && wireless ? new XInputPad(g7) : new XInputPad();
 
         IPedalSource pedals = setup.Pedals switch
@@ -222,7 +223,7 @@ internal sealed class XInputPad
 }
 
 // G7 Pro 2.4G / 有线体感：由临时服务 G7Pro.Motion.exe 读取，经共享内存 motion.bin 送来。
-internal sealed class G7ProMotionSource(bool wireless) : IMotionSource
+internal sealed class G7ProMotionSource(bool wireless, CancellationToken openCancellation = default) : IMotionSource
 {
     private MotionStream stream;
     private G7GameInput alternatePad;
@@ -231,7 +232,7 @@ internal sealed class G7ProMotionSource(bool wireless) : IMotionSource
     internal bool UsesAlternatePad => alternatePad != null;
     internal void OpenAlternatePad()
     {
-        alternatePad = G7GameInput.Open();
+        alternatePad = G7GameInput.Open(openCancellation);
         Diagnostics.Write("G7 2.4G GameInput fallback identity verified (3537:109C)");
     }
     internal bool TryReadAlternatePad(out Pad pad) => alternatePad.TryRead(out pad);

@@ -9,7 +9,13 @@ GameInput already works on that machine.
   pinned-slot checks. The candidate tries GameInput v3 only after zero slots
   on the G7 2.4G setup, and only when Windows sees the exact 3537:109C target.
 - An installed Microsoft GameInput runtime must expose v3. The app makes no
-  installation, download, registration, or profile change. Older/missing or
+  installation, download, registration, or profile change. Discovery holds
+  a cancellable one-second observation window for asynchronous PnP callbacks;
+  success is decided only after stopping notifications. A delayed first
+  callback, no callback, second candidate, or unplug are tested separately.
+  See [Microsoft's v3 callback requirements][callbacks] and its earlier
+  [v2 PnP enumeration report][enumeration]. The tester's exact cause is not
+  proven. Older/missing or
   unavailable GameInput fails closed. We do not load a DLL from the ZIP, the
   working directory or a third-party location.
 - The alternate API must identify the same 109C that the existing GIP worker
@@ -44,3 +50,6 @@ still works in the prior setup.
 [abi]: https://github.com/microsoftconnect/GameInput/blob/main/include/v3/GameInput.h
 [loader]: https://github.com/microsoftconnect/GameInput/blob/main/releases/v3.5.283/lib/GameInput.cpp
 [faq]: https://learn.microsoft.com/en-us/gaming/gdk/docs/features/common/input/overviews/input-faq
+
+[enumeration]: https://github.com/microsoftconnect/GameInput/issues/7
+[callbacks]: https://learn.microsoft.com/en-us/gaming/gdk/docs/features/common/input/advanced/input-callbacks

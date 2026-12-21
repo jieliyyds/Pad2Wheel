@@ -121,7 +121,7 @@ internal sealed class Engine(InputReport inputReport = null, Action preflightFix
             else using (var probe = DesktopVJoy.Instance.Open(false)) { }
             inputReport?.CheckedVJoy();
             inputPhase = InputPhase.ChannelBinding;
-            var (source, mixer) = channelsFixture?.Invoke(setup, wireless) ?? Channels.Create(setup, wireless);
+            var (source, mixer) = channelsFixture?.Invoke(setup, wireless) ?? Channels.Create(setup, wireless, openCancellation: token);
             ControlTrace($"vJoy checked, binding inputs: steering={source.Name} pedals={mixer.Pedals.Name} buttons={mixer.Buttons.Name}");
             // G7 alone can acquire something during input binding. An earlier
             // pad error must not dispose an independently paired phone/external source.
