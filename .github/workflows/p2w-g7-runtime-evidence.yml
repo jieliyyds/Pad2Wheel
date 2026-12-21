@@ -57,7 +57,7 @@ jobs:
           @'
           using System.Diagnostics;
           using System.IO;
-          using System.Linq.Expressions;
+          using Expression = System.Linq.Expressions.Expression;
           using System.Reflection;
           using System.Runtime.Loader;
           using System.Windows;
@@ -180,7 +180,7 @@ jobs:
                               mutex.ReleaseMutex();
                           }
                           var reportWindow=(Window)ui.GetMethod("VerifyInputReportWindow",I).Invoke(win,new object[]{null});
-                          var text=LogicalTreeHelper.GetChildren(reportWindow.Content).OfType<TextBox>().Single();
+                          var text=LogicalTreeHelper.GetChildren((DependencyObject)reportWindow.Content).OfType<TextBox>().Single();
                           Require(text.Text.Contains("GameInputNoMatch"),"Main window could not render matching current diagnostic");
                           reportWindow.Close();
                           Require(win.IsVisible && !closed,"Closing diagnostics incorrectly closed the main window");
