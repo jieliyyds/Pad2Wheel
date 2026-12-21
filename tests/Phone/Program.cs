@@ -15,7 +15,7 @@ namespace G7Pro
     // Never call Windows hardware or modify a real installation in these tests.
 
     internal static class ServiceAccess { internal static void Run(params string[] args) => throw new NotSupportedException(); }
-    internal static class Diagnostics { internal static void Write(string text, Exception error = null) { } }
+    internal static class Diagnostics { internal static void Write(string text, Exception error = null, string root = null) { } }
 
     internal static partial class Verification
     {
@@ -65,6 +65,7 @@ namespace G7Pro
             }
             if (args is ["--update-check"]) {await TestUpdateCheck(); return;}
             if (args is ["--game-axes"]) {TestChanges(); return;}
+            if (args is ["--g7-input"]) { TestG7Input(); return; }
             if (args is ["--lifecycle"]) { await TestLifecycle(); return; }
             TestPorts();
             List<string> proof = [];
@@ -76,6 +77,7 @@ namespace G7Pro
             TestChanges();
             await TestUpdateCheck();
             TestProviderContract();
+            TestG7Input();
             TestRace();
             TestMotion(proof);
             TestShutdown(proof);

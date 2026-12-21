@@ -1,0 +1,117 @@
+name: G7 Pro V2 internal Windows acceptance
+on:
+  push:
+    branches: [fix/p2w-g7-v2]
+permissions:
+  contents: read
+jobs:
+  internal-windows:
+    if: github.ref == 'refs/heads/fix/p2w-g7-v2'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: be5191749505c277ec1dce8cab577bd8ce6bb0ae
+          path: baseline-v1.3.1
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          global-json-file: global.json
+      - name: Build complete G7-only test ZIP
+        shell: pwsh
+        run: |
+          if ((dotnet --version) -ne '10.0.405') { throw 'Unexpected SDK' }
+          ./desktop-v1/Publish-Windows.ps1
+      - name: Verify exact unpacked ZIP and compare inherited full-suite fixture failures
+        id: suites
+        shell: pwsh
+        run: |
+          function Unpack([string]$dir) {
+            $archives = @(Get-ChildItem -LiteralPath $dir -Filter '*.zip')
+            if ($archives.Count -ne 1) { throw "Expected one portable ZIP in $dir" }
+            $expected = ([IO.File]::ReadAllText($archives[0].FullName+'.sha256').Trim() -split '\s+')[0]
+            if ((Get-FileHash -LiteralPath $archives[0].FullName).Hash -ne $expected) { throw 'ZIP hash mismatch' }
+            $dest = Join-Path $env:RUNNER_TEMP ('g7v2-' + [guid]::NewGuid())
+            Expand-Archive -LiteralPath $archives[0].FullName -DestinationPath $dest
+            if (!(Test-Path -LiteralPath (Join-Path $dest Pad2Wheel.exe))) { throw 'App missing from archive' }
+            if (Test-Path -LiteralPath (Join-Path $dest SDL3.dll)) { throw 'An unrelated device provider is present' }
+            Write-Host "Verified archive SHA-256: $expected"
+            return $dest
+          }
+          function Suite([string]$app,[string]$arg,[string]$result) {
+            New-Item -ItemType Directory -Path $result -Force | Out-Null
+            $exe = Join-Path $app 'Pad2Wheel.exe'
+            $p = Start-Process -FilePath $exe -ArgumentList @($arg,('"' + $result + '"')) -WorkingDirectory $app -PassThru
+            if (!$p.WaitForExit(180000)) { $p.Kill(); throw "Timed out: $arg" }
+            return $p.ExitCode
+          }
+          function WScriptFixtureError([string]$folder) {
+            $report = Join-Path $folder '本机验收.txt'
+            if (!(Test-Path -LiteralPath $report -PathType Leaf)) { return $false }
+            $text = Get-Content -Raw -LiteralPath $report
+            return $text -match 'System\.ArgumentException: Value does not fall within the expected range' -and
+              $text -match 'at G7Pro\.Verification\.CreateShortcut\(' -and
+              $text -match 'at G7Pro\.Verification\.TestGameEditor\('
+          }
+          $app = Unpack (Join-Path $PWD 'artifacts')
+          $proof = Join-Path $env:RUNNER_TEMP ('g7-proof-' + [guid]::NewGuid())
+          foreach ($gate in '--verify-g7-input','--verify-input-report','--verify-guide') {
+            $out = Join-Path $proof ($gate.TrimStart('-'))
+            if ((Suite $app $gate $out) -ne 0) {
+              Get-ChildItem -LiteralPath $out -Recurse -Filter '*.txt' | ForEach-Object { Get-Content -LiteralPath $_.FullName -Tail 16 }
+              throw "Required targeted gate failed: $gate"
+            }
+            Write-Host "PASS $gate"
+          }
+          $full = Join-Path $proof 'v2-full'
+          $status = Suite $app '--verify' $full
+          if ($status -eq 0) {
+            Write-Host 'PASS existing full verification'
+            Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'full=passed'
+            return
+          }
+          if (!(WScriptFixtureError $full)) {
+            Get-ChildItem -LiteralPath $full -Filter '*.txt' | ForEach-Object { Get-Content -LiteralPath $_.FullName -Tail 18 }
+            throw 'V2 full verification failed with a new or unclassified error'
+          }
+          $baseline = Join-Path $PWD 'baseline-v1.3.1'
+          Push-Location $baseline
+          try { ./desktop-v1/Publish-Windows.ps1 }
+          finally { Pop-Location }
+          $baseApp = Unpack (Join-Path $baseline 'artifacts')
+          $baseResult = Join-Path $proof 'v1.3.1-full'
+          $baseStatus = Suite $baseApp '--verify' $baseResult
+          if ($baseStatus -eq 0 -or !(WScriptFixtureError $baseResult)) {
+            Get-ChildItem -LiteralPath $baseResult -Filter '*.txt' | ForEach-Object { Get-Content -LiteralPath $_.FullName -Tail 18 }
+            throw 'Baseline did not reproduce the same shortcut-fixture stop'
+          }
+          Write-Host 'The standard V2 and pinned main suites hit the identical WScript Unicode shortcut fixture.'
+          $alternate = Join-Path $proof 'v2-ascii-shortcut-fixture'
+          if ((Suite $app '--verify-ascii-shortcut-fixture' $alternate) -ne 0) {
+            Get-ChildItem -LiteralPath $alternate -Filter '*.txt' | ForEach-Object { Get-Content -LiteralPath $_.FullName -Tail 20 }
+            throw 'Alternate downstream verification also failed'
+          }
+          Write-Host 'TARGETED GATES PASS; STANDARD FULL SUITE BLOCKED; ALTERNATE ASCII FIXTURE SUITE PASS.'
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'full=inherited-block-alternate-passed'
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Required exact ZIP G7/input-report/guide gates passed. Standard verification did not pass: the WScript Unicode shortcut fixture stopped both V2 and untouched v1.3.1. Downstream assertions passed with an explicitly ASCII-only shortcut fixture; production shortcut behavior was not modified. No hardware was attached.'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: steps.suites.outputs.full == 'passed' || steps.suites.outputs.full == 'inherited-block-alternate-passed'
+        with:
+          name: Pad2Wheel-G7-V2-internal-evidence-win-x64
+          path: |
+            artifacts/*.zip
+            artifacts/*.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - name: Mark standard full verification blocked (internal evidence only)
+        if: steps.suites.outputs.full == 'inherited-block-alternate-passed'
+        shell: pwsh
+        run: throw 'Standard full suite blocked by inherited fixture. Targeted and explicitly alternate fixture passes recorded; package is internal evidence only.'

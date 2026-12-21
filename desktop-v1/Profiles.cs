@@ -127,6 +127,29 @@ internal sealed class Profiles
         if (games.All(game => game.Id != Settings.Selected)) Settings = Settings with { Selected = Forza.Id };
     }
 
+    private string InputAttemptPath => Path.Combine(root, "last-input-attempt.json");
+
+    internal InputAttempt ReadInputAttempt()
+    {
+        try
+        {
+            if (!File.Exists(InputAttemptPath)) return null;
+            RequireSafeDirectory();
+            var value = InputReport.Read(Read(InputAttemptPath));
+            return InputReport.Valid(value) ? value : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or System.Security.SecurityException)
+        { return null; }
+    }
+
+    internal void WriteInputAttempt(InputAttempt attempt)
+    {
+        if (!InputReport.Valid(attempt)) return;
+        try { Write(InputAttemptPath, InputReport.Store(attempt)); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        { /* The on-screen diagnosis still works. Do not interfere with the control loop. */ }
+    }
+
     private static string Read(string path)
     {
         var file = new FileInfo(path);

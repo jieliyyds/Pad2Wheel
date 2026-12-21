@@ -25,7 +25,8 @@ internal sealed record StopReport(bool Neutral, bool Service, bool Released, str
         $"释放虚拟方向盘　{(Released ? "已完成" : "待检查")}";
 }
 
-internal sealed class Engine
+internal sealed class Engine(InputReport inputReport = null, Action preflightFixture = null,
+    Func<ChannelSetup,bool,(IMotionSource Motion,InputMixer Mixer)> channelsFixture = null, string diagnosticRoot = null)
 {
     internal readonly RaceHub Race = new();
     private readonly ConcurrentQueue<string> requests = new();
@@ -52,11 +53,14 @@ internal sealed class Engine
     internal void Start(bool wireless, ChannelSetup setup = null)
     {
         if (Busy) return;
+        setup ??= ChannelSetup.Default;
         if (ReleasingExternal)
         {
+            inputReport?.Block(InputReport.Route(setup), InputFault.BusyClosing);
             Publish(new("外设仍在关闭。请稍等，确认设备释放后再启动。", PreviousDrive: drivingHistory.Previous));
             return;
         }
+        inputReport?.Begin(InputReport.Route(setup));
         remote.Cancel();
         while (requests.TryDequeue(out _)) { }
         cancellation?.Dispose();
@@ -65,10 +69,11 @@ internal sealed class Engine
         Publish(new("正在准备体感服务…", Running: true, PreviousDrive: drivingHistory.Previous));
         worker = Task.Run(() =>
         {
-            try { return Run(wireless, setup ?? ChannelSetup.Default, token); }
+            try { return Run(wireless, setup, token); }
             catch (Exception error)
             {
-                Diagnostics.Write("control worker could not run", error);
+                inputReport?.Finish(InputPhase.ControlLock, InputReport.Classify(error, InputPhase.ControlLock));
+                ControlTrace("control worker could not run", error);
                 string message = Friendly(error);
                 Publish(new(message, PreviousDrive: drivingHistory.Previous));
                 return new StopReport(false, false, false, message);
@@ -83,6 +88,8 @@ internal sealed class Engine
         return worker;
     }
 
+    private void ControlTrace(string stage, Exception error = null) => Diagnostics.Write(stage, error, diagnosticRoot);
+
     private void Publish(Telemetry snapshot) => Volatile.Write(ref state, snapshot);
 
     private StopReport Run(bool wireless, ChannelSetup setup, CancellationToken token)
@@ -93,6 +100,7 @@ internal sealed class Engine
         catch (AbandonedMutexException) { held = true; }
         if (!held)
         {
+            inputReport?.Finish(InputPhase.ControlLock, InputFault.OtherInstance);
             Publish(new("请先退出已有的方向盘试跑版。", PreviousDrive: drivingHistory.Previous));
             return new(true, true, true, "");
         }
@@ -102,20 +110,36 @@ internal sealed class Engine
         ExtensionBus external = null;
         string result = "";
         StopReport shutdown = null;
+        var inputPhase = InputPhase.VJoyPreflight;
+        var inputFault = InputFault.None;
         try
         {
             token.ThrowIfCancellationRequested();
-            Diagnostics.Write("checking vJoy");
-            using (var probe = DesktopVJoy.Instance.Open(false)) { }
-            var (source, mixer) = Channels.Create(setup, wireless);
-            Diagnostics.Write($"vJoy checked, binding inputs: steering={source.Name} pedals={mixer.Pedals.Name} buttons={mixer.Buttons.Name}");
+            inputReport?.At(InputPhase.VJoyPreflight);
+            ControlTrace("checking vJoy");
+            if (preflightFixture != null) preflightFixture();
+            else using (var probe = DesktopVJoy.Instance.Open(false)) { }
+            inputReport?.CheckedVJoy();
+            inputPhase = InputPhase.ChannelBinding;
+            var (source, mixer) = channelsFixture?.Invoke(setup, wireless) ?? Channels.Create(setup, wireless);
+            ControlTrace($"vJoy checked, binding inputs: steering={source.Name} pedals={mixer.Pedals.Name} buttons={mixer.Buttons.Name}");
+            // G7 alone can acquire something during input binding. An earlier
+            // pad error must not dispose an independently paired phone/external source.
+            if (source is G7ProMotionSource) motion = source;
             external = mixer.Bus;
             external?.Open(token);
             mixer.Pedals.Open();
             mixer.Buttons.Open();
+            if (source is G7ProMotionSource g7)
+                inputReport?.G7Controls(g7.UsesAlternatePad ? G7ControlsRoute.GameInput109C :
+                    mixer.GripSlot >= 0 ? G7ControlsRoute.XInput : G7ControlsRoute.NotConfirmed);
             token.ThrowIfCancellationRequested();
             motion = source;
+            inputPhase = InputPhase.MotionOpen;
+            inputReport?.At(inputPhase);
             motion.Open(token);
+            inputReport?.OpenedMotion();
+            inputPhase = InputPhase.InputRunning;
 
             var phone = motion as PhoneInput;
             var absolute = source as AbsoluteSource;
@@ -166,7 +190,8 @@ internal sealed class Engine
                 bool newSample = samples.Count != 0;
                 if (!drained)
                 {
-                    Diagnostics.Write(phone == null ? "motion overflow or buffer discontinuity" : "phone session changed, manual center required");
+                    inputReport?.Pause(InputFault.MotionPaused);
+                    ControlTrace(phone == null ? "motion overflow or buffer discontinuity" : "phone session changed, manual center required");
                     if (phone != null) session.PhoneInterrupted();
                     else session.Lost("体感数据积压，方向盘已回中。");
                 }
@@ -184,8 +209,9 @@ internal sealed class Engine
                 }
                 if (fresh != wasFresh)
                 {
+                    if (!fresh) inputReport?.Pause(ambiguous || !connected ? InputFault.InputsPaused : InputFault.MotionPaused);
                     double age = session.Latest.At == 0 ? -1 : Frame.Seconds(now, session.Latest.At) * 1000;
-                    Diagnostics.Write($"input ready={fresh} motionAgeMs={age:F0} pad={connected} ambiguous={ambiguous} stage={session.Stage}");
+                    ControlTrace($"input ready={fresh} motionAgeMs={age:F0} pad={connected} ambiguous={ambiguous} stage={session.Stage}");
                     wasFresh = fresh;
                 }
                 while (requests.TryDequeue(out string request))
@@ -230,7 +256,7 @@ internal sealed class Engine
                         Neutral(output);
                         output.Dispose();
                         output = null;
-                        Diagnostics.Write("vJoy device released");
+                        ControlTrace("vJoy device released");
                     }
                     previouslySent = false;
                     outputMs = -1;
@@ -240,13 +266,15 @@ internal sealed class Engine
                     double turn = tuning.Output(session.Angle);
                     if (output is null)
                     {
-                        Diagnostics.Write("acquiring vJoy device");
+                        inputPhase = InputPhase.VJoyAcquire;
+                        ControlTrace("acquiring vJoy device");
                         output = DesktopVJoy.Instance.Open(true);
-                        Diagnostics.Write("vJoy device acquired");
+                        ControlTrace("vJoy device acquired");
                     }
                     if (!previouslySent || newSample || turn != previousTurn ||
                         pad.Brake != previousPad.Brake || pad.Throttle != previousPad.Throttle || pad.Buttons != previousPad.Buttons)
                     {
+                        inputPhase = InputPhase.VJoyOutput;
                         output.Send(turn, pad);
                         observedAt = Stopwatch.GetTimestamp();
                         wrote = true;
@@ -257,6 +285,7 @@ internal sealed class Engine
                         previouslySent = true;
                     }
                 }
+                inputPhase = InputPhase.InputRunning;
                 // The report observes the existing gate and completed writes, never controls them.
                 // Close the old segment even when another eligible game starts in this cycle.
                 if (priorCenter != session.CenterEpoch) ended ??= DriveEnd.Gate;
@@ -273,7 +302,13 @@ internal sealed class Engine
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception error) { Diagnostics.Write("control stopped after error", error); result = Friendly(error); }
+        catch (Exception error)
+        {
+            inputFault = InputReport.Classify(error, inputPhase);
+            if (inputFault == InputFault.VJoyWrite) inputPhase = InputPhase.VJoyOutput;
+            ControlTrace("control stopped after error", error);
+            result = Friendly(error);
+        }
         finally
         {
             long endedAt = Stopwatch.GetTimestamp();
@@ -294,13 +329,16 @@ internal sealed class Engine
                 }
                 catch (Exception error)
                 {
-                    Diagnostics.Write("external handle close not confirmed", error);
+                    ControlTrace("external handle close not confirmed", error);
                     shutdown = shutdown with { Detail = Join(shutdown.Detail, "外设连接尚未确认关闭。请检查设备。") };
                 }
             }
             exclusion.ReleaseMutex();
             drivingHistory.End(endedAt, result.Length == 0 ? DriveEnd.Stopped : DriveEnd.Error);
-            Diagnostics.Write($"control stopped neutral={shutdown.Neutral} service={shutdown.Service} released={shutdown.Released}");
+            ControlTrace($"control stopped neutral={shutdown.Neutral} service={shutdown.Service} released={shutdown.Released}");
+            if (inputFault != InputFault.None) inputReport?.Finish(inputPhase, inputFault);
+            else inputReport?.Finish(InputPhase.Shutdown,
+                shutdown.Neutral && shutdown.Service && shutdown.Released && shutdown.Detail.Length == 0 ? InputFault.None : InputFault.Cleanup);
         }
         Publish(new(shutdown.Detail.Length == 0 ? "体感服务已停止。" : shutdown.Detail, PreviousDrive: drivingHistory.Previous));
         return shutdown;

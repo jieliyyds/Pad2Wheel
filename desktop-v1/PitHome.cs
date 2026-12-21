@@ -204,6 +204,8 @@ internal sealed partial class MainWindow
         Add(stage, Text($"Ctrl + Alt + {store.Settings.Hotkey}", 14, colors.Muted, true), 657, 577, 128, 27);
         homeCenter = PitAction(stage, "一键回中", () => engine.Request("center"), 797, 565, 139, 46, true);
         Add(stage, limitsInfo, 30, 647, 582, 29);
+        var report = PitAction(stage, "查看并导出诊断", ShowInputReport, 640, 636, 180, 40);
+        Identify(report, "input-diagnostic-preview");
         var diagnose = PitAction(stage, "波形与链路诊断  ›", () => { detailsOpen = true; Rebuild(); }, 831, 636, 187, 40);
         diagnose.Background = diagnose.BorderBrush = Brushes.Transparent;
         diagnose.Foreground = colors.Muted;

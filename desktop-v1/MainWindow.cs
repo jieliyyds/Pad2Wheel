@@ -18,7 +18,8 @@ namespace G7Pro;
 internal sealed partial class MainWindow : Window
 {
     private readonly Profiles store;
-    private readonly Engine engine = new();
+    private readonly Engine engine;
+    private readonly InputReport inputReport;
     private readonly DispatcherTimer timer;
     private Colorset colors;
     private Canvas canvas;
@@ -54,13 +55,15 @@ internal sealed partial class MainWindow : Window
     {
         verifying = forVerification;
         store = profiles;
+        inputReport = new(profiles);
+        engine = new(inputReport);
         isolation = new InputIsolation(store.Root);
         selected = store.Games.FirstOrDefault(g => g.Id == store.Settings.Selected)?.Id ?? "fh4";
         Width = Math.Min(1600, SystemParameters.WorkArea.Width);
         Height = Math.Min(900, SystemParameters.WorkArea.Height);
         MinWidth = Math.Min(900, SystemParameters.WorkArea.Width);
         MinHeight = Math.Min(570, SystemParameters.WorkArea.Height);
-        Title = "Pad2Wheel · 多源虚拟方向盘";
+        Title = "Pad2Wheel · G7 Pro 私测 V2";
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.CanResize;
@@ -568,33 +571,46 @@ internal sealed partial class MainWindow : Window
 
     internal void BeginHardware(bool offerDashboard = false)
     {
-        if (isolationBusy) { Banner("正在切换防抢输入，请稍候。"); return; }
-        if (changingHost || clearing) return;
-        if (!portPreviewClosed.IsCompleted) { Banner("外设预览仍在关闭。请稍等，再启动底座。"); return; }
-        if (!Map.CanStart) { Navigate("devices"); Banner("请先指定转向来源。"); return; }
+        var inputRoute = InputReport.Route(Map.Steering);
+        void Block(InputFault reason) => inputReport.Block(inputRoute, reason);
+        void StartInput(PhoneInput phone)
+        {
+            try { engine.Start(true, Map.Bind(phone)); }
+            catch (Exception error)
+            {
+                Block(InputReport.Classify(error, InputPhase.StartGate));
+                throw;
+            }
+        }
+        if (isolationBusy) { Block(InputFault.BusyClosing); Banner("正在切换防抢输入，请稍候。"); return; }
+        if (changingHost || clearing) { Block(InputFault.BusyClosing); return; }
+        if (!portPreviewClosed.IsCompleted) { Block(InputFault.BusyClosing); Banner("外设预览仍在关闭。请稍等，再启动底座。"); return; }
+        if (!Map.CanStart) { Block(InputFault.ChooseSource); Navigate("devices"); Banner("请先指定转向来源。"); return; }
         if (phoneSteering)
         {
             if (phoneHost?.Connected != true)
             {
+                Block(InputFault.WaitingForPair);
                 OpenPhonePanel();
                 if (selectedLan != null && phoneHost == null) _ = StartPhone();
                 return;
             }
-            engine.Start(true, Map.Bind(phoneHost.Input));
+            StartInput(phoneHost.Input);
             return;
         }
         void StartAndOfferDashboard()
         {
-            engine.Start(true, Map.Bind(null));
+            StartInput(null);
             if (offerDashboard && Map.Dashboard == Source.Phone && phoneHost?.Connected != true)
                 OpenPhonePanel();
         }
         if (Map.Steering == Source.External) { StartAndOfferDashboard(); return; }
         if (!ServiceAccess.Admin)
         {
-            if(draft?.Dirty==true) { Banner("提权会重启软件，请先保存或放弃设备草稿。"); return; }
+            if(draft?.Dirty==true) { Block(InputFault.ChooseSource); Banner("提权会重启软件，请先保存或放弃设备草稿。"); return; }
+            Block(InputFault.WaitingAdmin);
             try { ServiceAccess.RelaunchElevated("--start"); closing = true; Close(); }
-            catch (Exception error) { Banner(Engine.Friendly(error)); }
+            catch (Exception error) { Block(InputFault.AdminRejected); Banner(Engine.Friendly(error)); }
             return;
         }
         StartAndOfferDashboard();
@@ -765,6 +781,9 @@ internal sealed partial class MainWindow : Window
         if (s.Recenter && s.Fresh && phoneSteering && !s.Ambiguous && s.ExternalIssue == null)
             note = (s.Preview.HasValue ? "" : "基准已失效。") +
                 (Map.UsesPad ? "摆正手机、静止半秒，松开按键和扳机。" : "摆正手机、静止半秒，松开已分配的输入。");
+        if (!s.Running && inputReport.Current is { Result: InputResult.Failed } failed &&
+            failed.Fault != InputFault.Unknown)
+            note = InputReport.FaultText(failed.Fault) + "  可点「查看并导出诊断」。";
         if (s.Live && s.ExternalIssue==null && !s.Ambiguous) note = "vJoy 设备 1 正在输出 · " + (store.Games.FirstOrDefault(g=>g.Id==s.Game)?.Name ?? s.Game);
         Set(liveNote, note, s.ResumePending || s.Recenter && !s.Fresh ? colors.Warm : colors.Muted);
         liveNote.ToolTip = note;

@@ -13,7 +13,9 @@ namespace G7Pro;
 
 internal static partial class Verification
 {
-    internal static int Run(string folder, params string[] fixtures)
+    internal static int Run(string folder, params string[] fixtures) => RunCore(folder,false,fixtures);
+    internal static int RunAsciiShortcutFixture(string folder) => RunCore(folder,true,[]);
+    private static int RunCore(string folder,bool asciiShortcutFixture,string[] fixtures)
     {
         Directory.CreateDirectory(folder);
         string result = Path.Combine(folder, "本机验收.txt");
@@ -37,7 +39,8 @@ internal static partial class Verification
             var window = new MainWindow(demo, forVerification: true);
             var health = new Telemetry("已回中", 4, true, true, true, -450, 166, 64, 61.2, 61.2,
                 "fh4", "forzahorizon4.exe", Stopwatch.GetTimestamp());
-            TestGameEditor(window, demo, health, folder, checks);
+            if (asciiShortcutFixture) checks.Add("验收补跑：仅快捷方式创建夹具采用 ASCII；正式 Unicode 验收判定不变。");
+            TestGameEditor(window, demo, health, folder, checks, asciiShortcutFixture);
             var full = (Canvas)window.VerifyPage("home", health);
             Render((FrameworkElement)window.Content, folder, "V1.2-实装-首页-满舵.png");
             TextBlock angle = full.Children.OfType<CutPanel>()
@@ -88,7 +91,9 @@ internal static partial class Verification
             var env = EnvironmentCheck.Run();
             checks.Add($"本机只读自检：{env.Axes}，{env.Hats}，{env.Racing}。");
 
-            File.WriteAllLines(result, checks.Prepend("通过：Windows x64 本机验收"));
+            File.WriteAllLines(result, checks.Prepend(asciiShortcutFixture
+                ? "通过：Windows x64 本机补跑（仅快捷方式夹具采用 ASCII）"
+                : "通过：Windows x64 本机验收"));
             return 0;
         }
         catch (Exception error)
@@ -98,15 +103,17 @@ internal static partial class Verification
         }
     }
 
-    private static void TestGameEditor(MainWindow window, Profiles profiles, Telemetry health, string folder, List<string> checks)
+    private static void TestGameEditor(MainWindow window, Profiles profiles, Telemetry health, string folder,
+        List<string> checks,bool asciiShortcutFixture)
     {
-        string file = Path.Combine(profiles.Root, "测试 游戏.exe");
+        string filename = asciiShortcutFixture ? "test game.exe" : "测试 游戏.exe";
+        string file = Path.Combine(profiles.Root, filename);
         Directory.CreateDirectory(profiles.Root);
         File.WriteAllText(file, "程序测试夹具");
-        string lnk = Path.Combine(profiles.Root, "游戏快捷方式.lnk");
+        string lnk = Path.Combine(profiles.Root, asciiShortcutFixture ? "game shortcut.lnk" : "游戏快捷方式.lnk");
         CreateShortcut(lnk, file);
         Require(GameExecutable.SelectFileOrShortcut(lnk) == file, "真实 Windows 快捷方式指向游戏程序");
-        string badLink = Path.Combine(profiles.Root, "无效快捷方式.lnk");
+        string badLink = Path.Combine(profiles.Root, asciiShortcutFixture ? "invalid shortcut.lnk" : "无效快捷方式.lnk");
         CreateShortcut(badLink, Path.Combine(profiles.Root, "missing.exe"));
         RequireThrows(() => GameExecutable.SelectFileOrShortcut(badLink), "无效快捷方式可提示其它选择方式");
         RequireThrows(() => GameExecutable.SelectFileOrShortcut(Path.Combine(profiles.Root, "Steam.url")), "Steam 链接给出替代提示");
@@ -121,7 +128,7 @@ internal static partial class Verification
         running.ItemsSource = new[] { new GameExecutable.RunningProgram("测试窗口", file) };
         running.SelectedIndex = 0;
         Require(add.IsEnabled && form.Children.OfType<TextBox>().Any(input => input.Text == "测试窗口") &&
-            form.Children.OfType<TextBox>().Any(input => input.Text == "测试 游戏.exe"), "选中窗口自动填标题和程序名");
+            form.Children.OfType<TextBox>().Any(input => input.Text == filename), "选中窗口自动填标题和程序名");
         form.Children.OfType<ComboBox>().Single().SelectedIndex = 1;
         Require(form.Children.OfType<CheckBox>().Single().IsChecked == false,"新增游戏不自动加入白名单");
         form.Children.OfType<CheckBox>().Single().IsChecked = true;
