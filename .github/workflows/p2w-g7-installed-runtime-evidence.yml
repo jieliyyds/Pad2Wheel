@@ -51,7 +51,7 @@ jobs:
           Invoke-WebRequest -Uri $flat -OutFile $pkg
           $expected = [Convert]::ToHexString([Convert]::FromBase64String([string]$catalog.packageHash))
           if ((Get-FileHash -LiteralPath $pkg -Algorithm SHA512).Hash -ne $expected) { throw 'Nupkg checksum did not match the official catalog' }
-          dotnet nuget verify $pkg --signatures
+          dotnet nuget verify $pkg --all
           if ($LASTEXITCODE -ne 0) { throw 'Official NuGet signing verification failed; no install' }
           Write-Host "NUGET_SHA512=$expected"
 
@@ -99,7 +99,7 @@ jobs:
             try { $template = Property $sum 'Property' @(7) } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($sum) }
             if ($template -notmatch '(?i)^x64;') { throw 'MSI is not identified as x64; no install' }
             $properties = @{}
-            foreach ($row in (Rows $db 'SELECT ~Property~, ~Value~ FROM ~Property~' 2)) {
+            foreach ($row in @(Rows $db 'SELECT ~Property~, ~Value~ FROM ~Property~' 2)) {
               $properties[$row[0]]=$row[1]
             }
             if ($properties.ProductName -notmatch 'GameInput' -or $properties.Manufacturer -ne 'Microsoft Corporation' -or
@@ -109,11 +109,11 @@ jobs:
             }
             $tables=@(Rows $db 'SELECT ~Name~ FROM ~_Tables~' 1 | ForEach-Object { $_[0] })
             if ('MsiDriverPackages' -in $tables) { throw 'Unexpected MSI driver table; no install' }
-            foreach ($f in (Rows $db 'SELECT ~FileName~ FROM ~File~' 1)) {
+            foreach ($f in @(Rows $db 'SELECT ~FileName~ FROM ~File~' 1)) {
               if ($f[0] -match '(?i)\.(sys|inf)(?:\||$)') { throw 'Unexpected kernel driver file in MSI; no install' }
             }
             if ('ServiceInstall' -in $tables) {
-              foreach ($service in (Rows $db 'SELECT ~ServiceType~ FROM ~ServiceInstall~' 1)) {
+              foreach ($service in @(Rows $db 'SELECT ~ServiceType~ FROM ~ServiceInstall~' 1)) {
                 if (([int]$service[0] -band 3) -ne 0) { throw 'Kernel or filesystem driver service listed; no install' }
               }
             }
@@ -186,7 +186,8 @@ jobs:
             if ([IO.Path]::GetFileName($loaded) -ne 'GameInputRedist.dll') { throw 'The candidate did not use the official installed redist' }
             $dllSign = Get-AuthenticodeSignature -LiteralPath $loaded
             $fileVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($loaded).FileVersion
-            if ($dllSign.Status -ne 'Valid' -or $dllSign.SignerCertificate.Subject -notmatch '(?:^|,\s*)CN=Microsoft Corporation(?:,|$)' -or
+            if ($dllSign.Status -ne 'Valid' -or ($dllSign.SignerCertificate.Subject -notmatch '(?:^|,\s*)CN=Microsoft (Corporation|Windows)(?:,|$)' -or
+                $dllSign.SignerCertificate.Subject -notmatch '(?:^|,\s*)O=Microsoft Corporation(?:,|$)') -or
                 $fileVersion -notmatch '^3\.5\.283(?:\.0)?(?:\s|$)') { throw 'Loaded redist signer/file version unexpected' }
             $iid = [Guid]'20EFC1C7-5D9A-43BA-B26F-B807FA48609C'
             $qi = [IntPtr]::Zero
