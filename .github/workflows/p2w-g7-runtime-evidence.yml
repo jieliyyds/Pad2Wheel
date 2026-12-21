@@ -192,6 +192,10 @@ jobs:
               }
           }
           '@ | Set-Content -LiteralPath (Join-Path $probe 'Program.cs') -Encoding UTF8
-          if ((dotnet --version) -ne '10.0.405') { throw 'Unexpected test SDK' }
-          dotnet run --project (Join-Path $probe 'Harness.csproj') -- (Join-Path $root 'app') (Join-Path $root 'isolated-profile')
-          if ($LASTEXITCODE -ne 0) { throw 'Original WPF binding-failure test did not pass' }
+          '{"sdk":{"version":"10.0.405","rollForward":"disable"}}' | Set-Content -LiteralPath (Join-Path $probe 'global.json') -Encoding UTF8
+          Push-Location $probe
+          try {
+            if ((dotnet --version) -ne '10.0.405') { throw 'Unexpected test SDK' }
+            dotnet run --project './Harness.csproj' -- (Join-Path $root 'app') (Join-Path $root 'isolated-profile')
+            if ($LASTEXITCODE -ne 0) { throw 'Original WPF binding-failure test did not pass' }
+          } finally { Pop-Location }
