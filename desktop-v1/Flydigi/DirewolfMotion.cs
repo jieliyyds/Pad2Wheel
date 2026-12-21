@@ -129,23 +129,45 @@ internal sealed class FlydigiDirewolf4MotionSource : IMotionSource
                 if(n<events.Length) break;
             }
         }
-        if(!good){ ready.Clear(); pairingNs=0; gotRate=gotGravity=false; }
+        if(!good) { ready.Clear(); ResetPairing(); }
         return good;
     }
-    bool AppendEvent(SdlEvent e,long now) {
-        if(e.Stamp==0 || e.Stamp < lastPairNs || !float.IsFinite(e.X) || !float.IsFinite(e.Y) || !float.IsFinite(e.Z)) return false;
+
+    void ResetPairing()
+    {
+        pairingNs=0;
+        gotRate=gotGravity=false;
+    }
+
+    bool RejectSensor()
+    {
+        ResetPairing();
+        return false;
+    }
+
+    bool AppendEvent(SdlEvent e,long now)
+    {
+        if(e.Stamp==0 || e.Stamp < lastPairNs || e.Stamp < pairingNs ||
+            !float.IsFinite(e.X) || !float.IsFinite(e.Y) || !float.IsFinite(e.Z)) return RejectSensor();
         if(e.Stamp==lastPairNs) return true;
-        if(e.Stamp!=pairingNs) { pairingNs=e.Stamp; gotRate=gotGravity=false; }
+
+        // Pinned upstream synthesizes sensor_timestamp from SDL_GetTicksNS; gyro/accel from a packet share it.
+        // Check each half before caching it. A late/invalid second half invalidates the first one too.
+        double delta=e.Stamp>=epochNs ? (double)(e.Stamp-epochNs) : -(double)(epochNs-e.Stamp);
+        long ticks=epoch+(long)(delta*(Stopwatch.Frequency/1e9));
+        double age=Frame.Seconds(now,ticks);
+        if(age >= Steering.Timeout || age < -0.002 || (lastReceived!=0 && ticks<=lastReceived)) return RejectSensor();
+
+        if(e.Stamp!=pairingNs) { ResetPairing(); pairingNs=e.Stamp; }
         Vec v=new(e.X,e.Y,e.Z);
         if(e.Sensor==Gyro) { rate=v; gotRate=true; } else { gravity=v; gotGravity=true; }
         if(!gotRate || !gotGravity) return true;
-        // Pinned upstream synthesizes sensor_timestamp from SDL_GetTicksNS; gyro/accel from a packet share it.
-        double delta=e.Stamp>=epochNs ? (double)(e.Stamp-epochNs) : -(double)(epochNs-e.Stamp);
-        long ticks=epoch+(long)(delta*(Stopwatch.Frequency/1e9));
 
-        double age=Frame.Seconds(now,ticks);
-        if(age >= Steering.Timeout || age < -0.002 || (lastReceived!=0 && ticks<=lastReceived)) return false;
-        lastPairNs=e.Stamp; lastReceived=ticks; ready.Add(ConvertFrame(ticks,rate,gravity)); return true;
+        lastPairNs=e.Stamp;
+        lastReceived=ticks;
+        ready.Add(ConvertFrame(ticks,rate,gravity));
+        ResetPairing();
+        return true;
     }
     bool Online => pad!=0 && S.Connected(pad)!=0 && lastReceived!=0 && Frame.Seconds(Stopwatch.GetTimestamp(),lastReceived) < Steering.Timeout;
     sealed class Pedals(FlydigiDirewolf4MotionSource p) : IPedalSource {
@@ -210,10 +232,17 @@ internal sealed class FlydigiDirewolf4MotionSource : IMotionSource
         Assert(steering.Centered && steering.Angle < -55 && steering.Angle > -65 && steering.Output(360)<-0.29,"reverse");
         Assert(!p.AppendEvent(new SdlEvent {Stamp=p.lastPairNs-1,Sensor=Gyro},p.lastReceived),"out-of-order rejected");
         ulong bad=p.lastPairNs+10_000_000;
-        Assert(!p.AppendEvent(new SdlEvent {Stamp=bad,Sensor=Gyro,X=float.NaN},p.lastReceived),"nonfinite rejected");
-        long future=p.lastReceived+Stopwatch.Frequency;
-        Assert(p.AppendEvent(new SdlEvent {Stamp=bad,Sensor=Gyro},future) &&
-          !p.AppendEvent(new SdlEvent {Stamp=bad,Sensor=Accel,Y=9.8f},future),"stale packets rejected");
+        long freshAt=p.lastReceived+Stopwatch.Frequency/100;
+        long staleAt=freshAt+Stopwatch.Frequency;
+        var gyro=new SdlEvent {Stamp=bad,Sensor=Gyro};
+        var accel=new SdlEvent {Stamp=bad,Sensor=Accel,Y=9.8f};
+        p.ready.Clear();
+        Assert(!p.AppendEvent(gyro,staleAt) && p.ready.Count==0,"stale first half rejected");
+        Assert(p.AppendEvent(gyro,freshAt) && p.ready.Count==0 &&
+          !p.AppendEvent(accel,staleAt) && p.ready.Count==0,"stale second half discards buffered first half");
+        Assert(p.AppendEvent(accel,freshAt) && p.ready.Count==0,"discarded half cannot be replayed");
+        gyro.X=float.NaN;
+        Assert(!p.AppendEvent(gyro,freshAt),"nonfinite rejected");
         var end=Step(-60,0); steering.Update(new Frame(end.At+Stopwatch.Frequency, end.Gyro,end.Accel));
         Assert(!steering.Centered && steering.Output(360)==0,"loss neutralizes output");
         Assert(!p.Triggers.Read(0).Connected && !p.Keys.Read(0).Connected,"no device -> no phantom controls");
