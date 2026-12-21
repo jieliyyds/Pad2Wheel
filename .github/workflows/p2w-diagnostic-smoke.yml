@@ -30,7 +30,7 @@ jobs:
           $null = Run-Diag '--smoke' 'SDL_SKIPPED_NO_APP'
           Copy-Item (Get-Process -Id $PID).Path (Join-Path $temp Pad2Wheel.exe)
           $without = Run-Diag '--smoke' 'SDL_NOT_PRESENT'
-          if ($without -notmatch 'VJOY_LOGIC_OK' -or $without -notmatch 'VJOY_STATUS_UNAVAILABLE_NO_DEFAULT_DLL') { throw 'Expected no-driver read-only vJoy result' }
+          if ($without -notmatch 'VJOY_LOGIC_OK' -or $without -notmatch 'SDL_DEVICE_FILTER_OK' -or $without -notmatch 'VJOY_STATUS_UNAVAILABLE_NO_DEFAULT_DLL') { throw 'Expected no-driver read-only vJoy result' }
           foreach ($slot in 0..3) {
             if (!$without.Contains("XINPUT_SLOT_${slot}=1167")) { throw "Expected disconnected XInput slot $slot" }
           }

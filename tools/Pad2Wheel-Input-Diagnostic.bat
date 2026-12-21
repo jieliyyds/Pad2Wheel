@@ -7,7 +7,7 @@ if "%~1"=="--smoke" set "P2W_DIAG_MODE=smoke"
 if "%~1"=="--save-smoke" set "P2W_DIAG_MODE=save-smoke"
 set "P2W_PS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 if exist "%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe" set "P2W_PS=%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
-"%P2W_PS%" -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; try { $s=[IO.File]::ReadAllText($env:P2W_DIAG_SELF); $a=$s -split '(?m)^# === P2W-DIAG SCRIPT ===\r?$',2; if($a.Count -ne 2){exit 1}; & ([ScriptBlock]::Create($a[1])); exit 0 } catch { Write-Output 'P2W-DIAG could not run. No settings were changed.'; exit 1 }"
+"%P2W_PS%" -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; try { $s=[IO.File]::ReadAllText($env:P2W_DIAG_SELF); $a=$s -split '(?m)^# === P2W-DIAG SCRIPT ===\r?$',2; if($a.Count -ne 2){exit 1}; & ([ScriptBlock]::Create($a[1])); exit 0 } catch { if($env:GITHUB_ACTIONS -eq 'true' -and $env:P2W_DIAG_MODE){ Write-Host $_.Exception.ToString() }; Write-Output 'P2W-DIAG could not run. No settings were changed.'; exit 1 }"
 set "P2W_STATUS=%errorlevel%"
 if not defined P2W_DIAG_MODE pause
 exit /b %P2W_STATUS%
@@ -117,7 +117,7 @@ namespace P2WLabReadOnly {
             if (p == IntPtr.Zero) throw new EntryPointNotFoundException();
             return (T)(object)Marshal.GetDelegateForFunctionPointer(p, typeof(T));
         }
-        [StructLayout(LayoutKind.Explicit, Size=16)] struct XState { [FieldOffset(0)] uint packet; }
+        [StructLayout(LayoutKind.Sequential, Size=16)] struct XState { }
         [UnmanagedFunctionPointer(CallingConvention.Winapi)] delegate uint XGet(uint slot, out XState state);
         public static string[] XInput() {
             var result=new List<string>();
@@ -204,6 +204,16 @@ namespace P2WLabReadOnly {
         static bool TargetIds(ushort v, ushort p) {
             return v == 0x04b4 && p == 0x2412 || v == 0x37d7 && (p == 0x2401 || p == 0x2501 || p == 0x2502);
         }
+        static bool RelevantDevice(ushort v, ushort p, string label) {
+            return Has(label,"Flydigi") || TargetIds(v,p) || v==0x3537;
+        }
+        public static bool VerifySdlPrivacy() {
+            return !RelevantDevice(0x045e,0x028e,PublicLabel("Xbox serial ABC123"))
+                && !RelevantDevice(0x1234,0x9999,PublicLabel("someone"))
+                && RelevantDevice(0x3537,0x6701,PublicLabel("GameSir"))
+                && RelevantDevice(0x04b4,0x2412,PublicLabel("unknown"))
+                && RelevantDevice(0x37d7,0x7890,PublicLabel("Flydigi Direwolf 4"));
+        }
         public static string[] Run(string dll) {
             var report = new List<string> { "P2W-DW4 receiver check r1" };
             // Load only the exact provided original SDL, with no PATH/CWD for dependencies.
@@ -250,7 +260,7 @@ namespace P2WLabReadOnly {
                     report.Add("SDL gamepad enumeration unavailable");
                     return report.ToArray();
                 }
-                int exact=0, wireless=0, both=0;
+                int exact=0, wireless=0, both=0, other=0;
                 try {
                     report.Add("SDL gamepads=" + count);
                     for(int i=0;i<count && i<16;i++) {
@@ -258,6 +268,7 @@ namespace P2WLabReadOnly {
                         ushort v=vendor(id), p=product(id);
                         // Only canonical model/family labels; never dump arbitrary names or identifiers.
                         string label=PublicLabel(Marshal.PtrToStringAnsi(name(id)) ?? "");
+                        if(!RelevantDevice(v,p,label)) { other++; continue; }
                         bool matches=TargetIds(v,p) && label=="Flydigi Direwolf 4";
                         if(matches) exact++;
                         var line=String.Format("#{0} {1} VID={2:X4} PID={3:X4} id-match={4} target={5}",
@@ -275,6 +286,7 @@ namespace P2WLabReadOnly {
                         } finally { close(pad); }
                     }
                     if(count>16) report.Add("More than 16 gamepads; unplug others and retry.");
+                    report.Add("Unrelated SDL gamepads omitted="+other);
                     report.Add("Exact match="+exact+"; exact wireless="+wireless+"; exact wireless with both sensors="+both);
                     report.Add("Sensor capabilities only; no motion sampling or vJoy output.");
                 } finally { free(ids); }
@@ -291,7 +303,8 @@ namespace P2WLabReadOnly {
 '@
     }
     if (-not [P2WLabReadOnly.IceWolf4]::VerifyChecks()) { throw 'vJoy gate self-check failed' }
-    if ($mode -eq 'smoke') { $report.Add('VJOY_LOGIC_OK') }
+    if (-not [P2WLabReadOnly.IceWolf4]::VerifySdlPrivacy()) { throw 'Device filter self-check failed' }
+    if ($mode -eq 'smoke') { $report.Add('VJOY_LOGIC_OK'); $report.Add('SDL_DEVICE_FILTER_OK') }
     try {
         $vReady=$false
         foreach ($line in [P2WLabReadOnly.IceWolf4]::VJoy([ref]$vReady)) { $report.Add($line) }
