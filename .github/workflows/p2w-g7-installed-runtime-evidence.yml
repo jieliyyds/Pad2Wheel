@@ -23,11 +23,11 @@ jobs:
           $root = Join-Path $env:RUNNER_TEMP 'g7-installed-runtime-lab'
           if (Test-Path -LiteralPath $root) { throw 'Expected a new isolated runner directory' }
           New-Item -ItemType Directory -Path $root | Out-Null
-          gh run download 50803004482 --repo jieliyyds/Pad2Wheel --name Pad2Wheel-G7-V2-internal-evidence-win-x64 --dir $root
+          gh run download 50812104363 --repo jieliyyds/Pad2Wheel --name Pad2Wheel-G7-V2-internal-evidence-win-x64 --dir $root
           if ($LASTEXITCODE -ne 0) { throw 'Could not get exact internal evidence archive' }
           Remove-Item Env:GH_TOKEN
-          $zip = Join-Path $root 'Pad2Wheel-G7-V2-internal-win-x64-20261221-124222-0a8ea091.zip'
-          if ((Get-FileHash -LiteralPath $zip).Hash -ne '922E6C66C8C8BE86C6477BD65E3DCF1C80D9BD8D920E475BB8B0FCB89003D6EE') {
+          $zip = Join-Path $root 'Pad2Wheel-G7-V2-internal-win-x64-20261221-133337-2c49465d.zip'
+          if ((Get-FileHash -LiteralPath $zip).Hash -ne 'FCD83D6D4C2EC813FBBCCF607C4721A71FE30A8EAD952215B7E8C0E686DA5D45') {
             throw 'Exact previously reviewed package checksum did not match'
           }
           Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $root app)
@@ -172,7 +172,7 @@ jobs:
           Write-Host 'VALIDATED_MSI=x64 GameInput 3.5.283; no explicit kernel driver files/table/services'
           [IO.File]::WriteAllText((Join-Path $root 'verified-product-code.txt'),$product)
 
-      - name: Temporarily install and exercise the exact app native loader and empty enumeration
+      - name: Temporarily install and exercise exact production asynchronous no-match and cancellation
         shell: pwsh
         run: |
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'A hosted disposable runner is required' }
@@ -228,36 +228,6 @@ jobs:
                   var s=new StringBuilder(32768);
                   return GetModuleFileNameW(h,s,(uint)s.Capacity)==0 ? null : s.ToString();
               }
-              // Public IGameInput v3 ABI (RegisterDeviceCallback/StopCallback/UnregisterCallback):
-              // https://github.com/microsoftconnect/GameInput/blob/main/include/v3/GameInput.h
-              [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-              delegate void Visit(ulong token,IntPtr context,IntPtr device,ulong time,uint current,uint previous);
-              [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-              delegate int Register(IntPtr self,IntPtr device,uint kinds,uint status,uint enumeration,IntPtr context,Visit visit,out ulong token);
-              [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-              delegate void Stop(IntPtr self,ulong token);
-              [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-              delegate byte ReleaseCallback(IntPtr self,ulong token);
-              static IntPtr Entry(IntPtr self,int slot) => Marshal.ReadIntPtr(Marshal.ReadIntPtr(self),IntPtr.Size*slot);
-              public static int EmptyGamepadEnumeration(IntPtr v3) {
-                  int seen=0;
-                  Visit callback=(token,context,device,time,current,previous)=>System.Threading.Interlocked.Increment(ref seen);
-                  var register=Marshal.GetDelegateForFunctionPointer<Register>(Entry(v3,8));
-                  var stop=Marshal.GetDelegateForFunctionPointer<Stop>(Entry(v3,11));
-                  var release=Marshal.GetDelegateForFunctionPointer<ReleaseCallback>(Entry(v3,12));
-                  ulong cookie=0;
-                  try {
-                      int hr=register(v3,IntPtr.Zero,0x00040000,1,2,IntPtr.Zero,callback,out cookie);
-                      if(hr<0 || cookie==0) throw new InvalidOperationException("V3 blocking gamepad enumeration HRESULT 0x"+hr.ToString("X8"));
-                  } finally {
-                      if(cookie!=0) {
-                          stop(v3,cookie);
-                          if(release(v3,cookie)==0) throw new InvalidOperationException("V3 callback was not unregistered");
-                      }
-                      GC.KeepAlive(callback);
-                  }
-                  return seen;
-              }
             }
           '@
             $loaded = [G7LoadedModule]::Path($mod)
@@ -271,29 +241,62 @@ jobs:
             $qi = [IntPtr]::Zero
             $hr = [Runtime.InteropServices.Marshal]::QueryInterface($native,[ref]$iid,[ref]$qi)
             if ($hr -ne 0 -or $qi -eq [IntPtr]::Zero) { throw 'IGameInput v3 QueryInterface failed' }
-            try {
-              for ($attempt=1;$attempt -le 3;$attempt++) {
-                $count=[G7LoadedModule]::EmptyGamepadEnumeration($qi)
-                if ($count -ne 0) { throw 'Hosted runner unexpectedly enumerated a connected gamepad' }
-                Write-Host ('NATIVE_V3_EMPTY_ENUMERATION_'+$attempt+'=0 callbacks; callback stopped and unregistered')
+            [void][Runtime.InteropServices.Marshal]::Release($qi)
+            Write-Host ("EXACT_PACKAGE_NATIVE_LOADER=Microsoft GameInputRedist " + $fileVersion + "; IGameInput v3 initialized")
+
+            # Call the exact executable's production discovery/cleanup method on the real v3
+            # pointer. Its public application route still requires the physical receiver first.
+            $discover = $probe.GetMethod("Discover",$flags)
+            if ($null -eq $discover) { throw "Exact package has no shared production discovery method" }
+            function TestEmptyDiscovery([string]$stage) {
+              $watch = [Diagnostics.Stopwatch]::StartNew()
+              try {
+                [void]$discover.Invoke($null,@($native,[Threading.CancellationToken]::None))
+                throw "A physical receiver was selected on a hardware-free runner"
+              } catch {
+                $cause=$_.Exception
+                while ($null -ne $cause.InnerException) { $cause=$cause.InnerException }
+                if ($cause.GetType().FullName -ne "G7Probe.UserIssue" -or $cause.Message -notmatch "^Xbox 接口没有找到手柄，GameInput 也没有找到可与体感配对的 G7 Pro 2\.4G 接收器。$") { throw }
               }
-            } finally { [void][Runtime.InteropServices.Marshal]::Release($qi) }
+              $ms=$watch.ElapsedMilliseconds
+              if ($ms -lt 750 -or $ms -gt 8000) { throw ("Unexpected uncancelled discovery time: " + $ms) }
+              Write-Host ("PRODUCTION_EMPTY_ASYNC_" + $stage + "=" + $ms + "ms; registered, stopped and unregistered; no match")
+            }
+            TestEmptyDiscovery "BEFORE"
+            # The official v3 limit is 64 registrations on one GameInput instance.
+            # Exercise early stop 66 times on the same live instance, then retry the full window.
+            for ($i=0; $i -lt 66; $i++) {
+              $cancel = [Threading.CancellationTokenSource]::new()
+              try {
+                $watch=[Diagnostics.Stopwatch]::StartNew()
+                $cancel.CancelAfter(140)
+                try {
+                  [void]$discover.Invoke($null,@($native,$cancel.Token))
+                  throw "A receiver was selected during cancellation"
+                } catch {
+                  $cause=$_.Exception
+                  while ($null -ne $cause.InnerException) { $cause=$cause.InnerException }
+                  if ($cause -isnot [OperationCanceledException] -or !$cancel.IsCancellationRequested) { throw }
+                }
+                if ($watch.ElapsedMilliseconds -gt 900) { throw "Discovery did not stop before the normal observation interval" }
+              } finally { $cancel.Dispose() }
+            }
+            Write-Host "PRODUCTION_CANCEL_ASYNC=66 cancellations on one live v3 instance; no exhausted callback registrations"
+            TestEmptyDiscovery "AFTER"
             [void][Runtime.InteropServices.Marshal]::Release($native)
             $native = [IntPtr]::Zero
-            Write-Host ('EXACT_PACKAGE_NATIVE_LOADER=Microsoft GameInputRedist '+$fileVersion+'; IGameInput v3 initialized, queried and released')
 
-            # The real product must remain gated by a physical 109C. We do not fake a
-            # receiver; the independent native empty enumeration above uses its v3 pointer.
-            $open = $probe.GetMethod('Open',$flags)
+            # Verify the real product entrance retains the physical 109C gate.
+            $open = $probe.GetMethod("Open",$flags)
             try {
-              $live=$open.Invoke($null,@())
+              $live=$open.Invoke($null,@([Threading.CancellationToken]::None))
               if ($null -ne $live) { ([IDisposable]$live).Dispose() }
-              throw 'Unexpected physical G7 result on a hardware-free runner'
+              throw "Unexpected physical G7 result on a hardware-free runner"
             } catch {
               $cause=$_.Exception
               while ($null -ne $cause.InnerException) { $cause=$cause.InnerException }
-              if ($cause.GetType().FullName -ne 'G7Probe.XboxInputAbsent') { throw }
-              Write-Host 'EXACT_PACKAGE_HARDWARE_GATE=correctly refused; no physical 109C'
+              if ($cause.GetType().FullName -ne "G7Probe.XboxInputAbsent") { throw }
+              Write-Host "EXACT_PACKAGE_HARDWARE_GATE=correctly refused; no physical 109C"
             }
             Write-Host 'No target attached; no vJoy, grip playback, firmware, G7 motion service, or game output started.'
           } finally {
