@@ -132,7 +132,11 @@ namespace P2WLabReadOnly {
             } finally { FreeLibrary(mod); }
             return result.ToArray();
         }
-        public static bool DllPinned(string v) {
+        public static bool DllPinned(string file) {
+            string v;
+            using(var hash=System.Security.Cryptography.SHA256.Create())
+            using(var data=File.OpenRead(file))
+                v=BitConverter.ToString(hash.ComputeHash(data)).Replace("-","");
             return String.Equals(v,"8696294431be61b2e91ccfc3dda9378f50415f10a961c21dfa25b1a580566dbf",StringComparison.OrdinalIgnoreCase);
         }
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate bool VEnabled();
@@ -316,7 +320,7 @@ namespace P2WLabReadOnly {
     $dll = Join-Path $root 'SDL3.dll'
     if (!$hasApp) { $report.Add('SDL_SKIPPED_NO_APP') }
     elseif (!(Test-Path -LiteralPath $dll -PathType Leaf)) { $report.Add('SDL_NOT_PRESENT (normal for G7-only stable build)') }
-    elseif (![P2WLabReadOnly.IceWolf4]::DllPinned((Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash)) {
+    elseif (![P2WLabReadOnly.IceWolf4]::DllPinned($dll)) {
         $report.Add('SDL_SKIPPED_UNKNOWN_HASH')
     } else {
         foreach ($line in [P2WLabReadOnly.IceWolf4]::Run($dll)) { $report.Add($line) }
@@ -327,7 +331,10 @@ if ($mode -ne 'smoke') {
     # Optional live enumeration: only known gamepad vendors, VID/PID/interface,
     # never InstanceId, raw names, serial suffix, parent path, or unrelated USB devices.
     try {
-        $seen = @(Get-PnpDevice -PresentOnly | ForEach-Object {
+        $pnp = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\Modules\PnpDevice\PnpDevice.psd1'
+        if (!(Test-Path -LiteralPath $pnp -PathType Leaf)) { throw 'PnP module unavailable' }
+        Import-Module -Name $pnp -ErrorAction Stop
+        $seen = @(PnpDevice\Get-PnpDevice -PresentOnly | ForEach-Object {
             if ($_.InstanceId -match '^(?:USB|HID)\\VID_(3537|04B4|37D7)&PID_([0-9A-F]{4})(?:&MI_([0-9A-F]{2}))?(?:&|\\|$)') {
                 $v=$Matches[1].ToUpperInvariant(); $p=$Matches[2].ToUpperInvariant()
                 $mi=if($Matches[3]){$Matches[3].ToUpperInvariant()}else{'--'}
