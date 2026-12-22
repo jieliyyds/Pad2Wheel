@@ -34,6 +34,15 @@ internal static partial class Verification
                 blockedBeforeStart.Contains("kinds=0x00040000") && blockedBeforeStart.Contains("GameInputMissingGamepad") &&
                 !blockedBeforeStart.Contains("fixture-secret-serial") && !blockedBeforeStart.Contains("raw fixture message"),
                 "Pre-start diagnostic records current candidate metadata without exporting raw paths/serials");
+            recorder.CapturePreflight(new HomeInputScan(
+                [new HomeReceiver(0x109C,"private-fixture")],[],true,null,false,"private-raw-detail",
+                new(2,2,0,[new(0,0,0xF,GameInputEndpointResult.UnprovenTopology),
+                    new(0x045E,0x02FF,0xF,GameInputEndpointResult.GenericMappingUnavailable,
+                        new([16,-1],[7,8],[]))],0),InputFault.GameInputGenericMapping));
+            string genericPreview=recorder.Preview(InputRunRoute.G7,null);
+            Check(genericPreview.Contains("045E:02FF") && genericPreview.Contains("axes=[16,-1]") &&
+                genericPreview.Contains("GameInputGenericMapping") && !genericPreview.Contains("private-fixture") &&
+                !genericPreview.Contains("private-raw-detail"),"Generic input mapping failure reveals only static labels, not private device or live input data");
             recorder.Block(InputRunRoute.Phone, InputFault.WaitingForPair);
             Check(recorder.Current is { Result:InputResult.Blocked, Phase:InputPhase.StartGate, Fault:InputFault.WaitingForPair }
                 && lab.ReadInputAttempt() == recorder.Current, "Blocked click has a real stage and can be reopened");

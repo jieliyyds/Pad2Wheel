@@ -8,8 +8,8 @@ namespace G7Pro;
 
 // Only entered after all XInput slots returned DEVICE_NOT_CONNECTED, in the G7
 // 2.4G profile. Uses an installed official GameInput v3 runtime; never writes a driver.
-internal enum GameInputEndpointResult { ProvenGamepad, MissingGamepad, UnprovenTopology }
-internal sealed record GameInputEndpoint(ushort Vendor, ushort Product, uint Kinds, GameInputEndpointResult Result);
+internal enum GameInputEndpointResult { ProvenGamepad, MissingGamepad, UnprovenTopology, ProvenGeneric, GenericMappingUnavailable, GenericCaptureRequired }
+internal sealed record GameInputEndpoint(ushort Vendor, ushort Product, uint Kinds, GameInputEndpointResult Result, GenericControllerLabels Labels = null);
 internal sealed record GameInputProbeSummary(int Callbacks, int Connected, int MetadataRejected, GameInputEndpoint[] Endpoints, int Proven);
 
 internal sealed unsafe class G7GameInput : IDisposable
@@ -18,22 +18,34 @@ internal sealed unsafe class G7GameInput : IDisposable
     private const uint Connected = 1, AsyncEnumeration = 1, Background = 0x40;
 
     // v3's Controller combines only controller axes, buttons, and switches.
-    // This mask discovers candidates; live reads remain Gamepad-only.
+    // This mask discovers candidates; generic reads require complete labeled physical proof.
     private const uint DiscoveryKinds = Gamepad | Controller;
     private static readonly Guid InterfaceId = new("20EFC1C7-5D9A-43BA-B26F-B807FA48609C");
     private static readonly object RuntimeLock = new();
     private static nint runtime;
     private nint input, device;
+    private readonly GameInputGenericLayout generic;
+    private readonly string captureSignature;
+    internal bool NeedsCapture => generic?.NeedsCapture==true;
+    internal void RememberCapture(int[] codes,int neutral)
+    {
+        if(!NeedsCapture || captureSignature==null)
+            throw new UserIssue("当前设备不需要按键识别。");
+        G7CaptureStorage.Save(Diagnostics.Root,Fingerprint,captureSignature,codes,neutral);
+    }
+    private static GameInputGenericLayout CaptureFor(string fingerprint,string signature) =>
+        G7CaptureStorage.Load(Diagnostics.Root,fingerprint,signature);
     internal string Fingerprint { get; }
 
-    private G7GameInput(nint source, nint target, string fingerprint)
+    private G7GameInput(nint source, nint target, string fingerprint, GameInputGenericLayout generic,string captureSignature=null)
     {
+        this.generic = generic; this.captureSignature=captureSignature;
         input = source;
         device = target;
         Fingerprint = fingerprint;
     }
 
-    internal static G7GameInput Open(CancellationToken cancel, Action<GameInputProbeSummary> observe = null)
+    internal static G7GameInput Open(CancellationToken cancel, Action<GameInputProbeSummary> observe = null, bool allowUnmapped=false)
     {
         cancel.ThrowIfCancellationRequested();
         if (!Environment.Is64BitProcess)
@@ -55,12 +67,29 @@ internal sealed unsafe class G7GameInput : IDisposable
             try
             {
                 ((delegate* unmanaged[Stdcall]<nint, uint, void>)Method(api, 16))(api, Background);
-                target = new G7GameInput(api, match.Device, TargetIdentity.Fingerprint(match.PhysicalRoot));
+                // Re-read metadata on the acquired device; don't trust discovery-time buffers.
+                DeviceInfo* info = null;
+                if (((delegate* unmanaged[Stdcall]<nint, DeviceInfo**, int>)Method(match.Device,3))(match.Device,&info)<0 || info==null ||
+                    !string.Equals(DeviceTopology.GameSirReceiver(Marshal.PtrToStringUTF8(info->Path)),match.PhysicalRoot,StringComparison.OrdinalIgnoreCase))
+                    throw InputReport.Issue(InputFault.GameInputTopologyRejected,"识别后接收器发生变化。");
+                var labels=(info->Supported & Gamepad)==0 ? ReadGenericLabels(info):null;
+                var generic = (info->Supported & Gamepad)==0 ? GameInputGenericLayout.Bind(labels) : null;
+                string fingerprint=TargetIdentity.Fingerprint(match.PhysicalRoot);
+                string signature=null;
+                if(generic==null && Exact109C(info->Vendor,info->Product,info->Supported,labels))
+                {
+                    signature=CaptureSignature(info);
+                    generic=CaptureFor(fingerprint,signature);
+                    if(generic==null && allowUnmapped) generic=GameInputGenericLayout.Probe109C(labels);
+                }
+                if ((info->Supported & Gamepad)==0 && generic==null)
+                    throw InputReport.Issue(InputFault.GameInputGenericMapping,"未确认通用手柄的按键映射。请在连接设备中完成首次按键识别。");
+                target = new G7GameInput(api, match.Device, fingerprint,generic,signature);
                 api = 0; // the new session now owns both references
                 for (int attempt = 0; attempt < 8; attempt++)
                 {
                     cancel.ThrowIfCancellationRequested();
-                    if (target.TryRead(out _))
+                    if (target.TryRead(out var pad, requireCapturedNeutral:true) && (generic==null || (pad.Brake<=12 && pad.Throttle<=12)))
                     {
                         G7GameInput ready = target;
                         target = null;
@@ -69,6 +98,7 @@ internal sealed unsafe class G7GameInput : IDisposable
                     if (attempt < 7 && cancel.WaitHandle.WaitOne(150))
                         cancel.ThrowIfCancellationRequested();
                 }
+                if(generic!=null)throw InputReport.Issue(InputFault.GameInputNotReady,"通用手柄尚未回到已识别的中位。请松开所有按键和扳机；如仍不行，可在全局设置重新识别 G7 按键。");
                 throw new UserIssue("找到了 G7 Pro 接收器，但 GameInput 尚未返回有效的按键和油刹。");
             }
             finally
@@ -88,7 +118,7 @@ internal sealed unsafe class G7GameInput : IDisposable
     private static G7Discovery.Match Discover(nint api, CancellationToken cancel, Action<GameInputProbeSummary> observe)
     {
         using var discovery = new G7Discovery(Marshal.AddRef, Marshal.Release);
-        int callbacks = 0, connectedCallbacks = 0, metadataRejected = 0, typeRejected = 0, topologyRejected = 0, provenMissingGamepad = 0;
+        int callbacks = 0, connectedCallbacks = 0, metadataRejected = 0, typeRejected = 0, topologyRejected = 0, provenMissingGamepad = 0, genericMappingRejected = 0;
         var endpoints = new HashSet<GameInputEndpoint>();
         DeviceCallback visit = (_, _, dev, _, current, _) =>
         {
@@ -113,11 +143,25 @@ internal sealed unsafe class G7GameInput : IDisposable
                 // GameInput PnP path to its real 109C ancestor before allowing any input.
                 string candidate = DeviceTopology.GameSirReceiver(Marshal.PtrToStringUTF8(info->Path));
                 var result = ClassifyEndpoint(info->Supported, candidate);
+                GenericControllerLabels labels = null;
+                if(result==GameInputEndpointResult.MissingGamepad && (info->Supported & 6)==6)
+                {
+                    labels=ReadGenericLabels(info);
+                    result=ClassifyEndpoint(info->Supported,candidate,labels,true);
+                    if(result==GameInputEndpointResult.GenericMappingUnavailable &&
+                        Exact109C(info->Vendor,info->Product,info->Supported,labels))
+                        result=CaptureFor(TargetIdentity.Fingerprint(candidate),CaptureSignature(info))!=null?GameInputEndpointResult.ProvenGeneric:GameInputEndpointResult.GenericCaptureRequired;
+                }
                 lock (endpoints)
-                    if (endpoints.Count < 16) endpoints.Add(new(info->Vendor, info->Product, info->Supported, result));
+                    if (endpoints.Count < 16) endpoints.Add(new(info->Vendor, info->Product, info->Supported, result,labels));
                 if (result == GameInputEndpointResult.UnprovenTopology)
                 {
                     Interlocked.Increment(ref topologyRejected);
+                    return;
+                }
+                if (result == GameInputEndpointResult.GenericMappingUnavailable)
+                {
+                    Interlocked.Increment(ref genericMappingRejected);
                     return;
                 }
                 if (result == GameInputEndpointResult.MissingGamepad)
@@ -139,22 +183,56 @@ internal sealed unsafe class G7GameInput : IDisposable
             lock (endpoints)
                 observe?.Invoke(new(callbacks, connectedCallbacks, metadataRejected,
                     endpoints.OrderBy(e => e.Vendor).ThenBy(e => e.Product).ThenBy(e => e.Kinds).ThenBy(e => e.Result).ToArray(), discovery.Count));
-            Diagnostics.Write($"G7 GameInput discovery: callbacks={callbacks} connected_callbacks={connectedCallbacks} metadata_rejected={metadataRejected} type_rejected={typeRejected} topology_rejected={topologyRejected} distinct_proven={discovery.Count}");
+            Diagnostics.Write($"G7 GameInput discovery: callbacks={callbacks} connected_callbacks={connectedCallbacks} metadata_rejected={metadataRejected} type_rejected={typeRejected} topology_rejected={topologyRejected} generic_mapping_rejected={genericMappingRejected} distinct_proven={discovery.Count}");
         }
-        return discovery.Take(cancel, () => NoDiscoveryMatch(connectedCallbacks, topologyRejected, provenMissingGamepad));
+        return discovery.Take(cancel, () => NoDiscoveryMatch(connectedCallbacks, topologyRejected, provenMissingGamepad,genericMappingRejected));
     }
 
     // The structured report carries only a fixed diagnosis, never the path or
     // identity, and old versions/CI logs retain the original localized error.
-    private static UserIssue NoDiscoveryMatch(int connected, int topologyRejected, int provenMissingGamepad) =>
+    private static UserIssue NoDiscoveryMatch(int connected, int topologyRejected, int provenMissingGamepad, int genericMappingRejected=0) =>
         InputReport.Issue(connected == 0 ? InputFault.GameInputNoConnectedCallback :
+            genericMappingRejected != 0 ? InputFault.GameInputGenericMapping :
             provenMissingGamepad != 0 ? InputFault.GameInputMissingGamepad :
             topologyRejected != 0 ? InputFault.GameInputTopologyRejected : InputFault.GameInputNoMatch,
             "Xbox 接口没有找到手柄，GameInput 也没有找到可与体感配对的 G7 Pro 2.4G 接收器。");
 
-    private static GameInputEndpointResult ClassifyEndpoint(uint supported, string physicalRoot) =>
-        !TargetIdentity.OwnPhysicalDevice(physicalRoot, 0x109C) ? GameInputEndpointResult.UnprovenTopology :
-        (supported & Gamepad) == 0 ? GameInputEndpointResult.MissingGamepad : GameInputEndpointResult.ProvenGamepad;
+    private static string CaptureSignature(DeviceInfo* info) =>
+        G7CaptureStorage.MakeSignature(info->Revision,info->UsagePage,info->UsageId,
+            TargetIdentity.Fingerprint(Marshal.PtrToStringUTF8(info->Path)));
+
+    private static bool Exact109C(ushort vendor,ushort product,uint kinds,GenericControllerLabels labels) =>
+        vendor==0x045E && product==0x02FF && kinds==0xF && GameInputGenericLayout.ExactUnlabelled(labels);
+
+    private static GameInputEndpointResult ClassifyEndpoint(uint supported, string physicalRoot,
+        GenericControllerLabels labels=null, bool genericInspected=false)
+    {
+        if(!TargetIdentity.OwnPhysicalDevice(physicalRoot,0x109C))return GameInputEndpointResult.UnprovenTopology;
+        if((supported & Gamepad)!=0)return GameInputEndpointResult.ProvenGamepad;
+        if((supported & 6)==6 && genericInspected)
+            return GameInputGenericLayout.Bind(labels)!=null ? GameInputEndpointResult.ProvenGeneric : GameInputEndpointResult.GenericMappingUnavailable;
+        return GameInputEndpointResult.MissingGamepad;
+    }
+
+    internal static bool VerifyGenericEvidence()
+    {
+        const string receiver=@"USB\VID_3537&PID_109C\fixture";
+        var labels=new GenericControllerLabels([19,16],
+            [7,8,9,10,15,18,5,4,17,20,11,12,13,14],[]);
+        // Reconstruct the reported 045E:02FF 0xF with hypothetical valid
+        // label evidence. An unrelated 0000 endpoint can NEVER qualify.
+        var actual=new GenericControllerLabels(new int[6],new int[16],[new(-1,new int[8])]);
+        return Exact109C(0x045E,0x02FF,0xF,actual) &&
+            !Exact109C(0,0,0xF,actual) && !Exact109C(0x045E,0x02FF,0xE,actual) &&
+            !Exact109C(0x045E,0x02FF,0xF,actual with{Buttons=new int[15]}) &&
+            ClassifyEndpoint(0xF,receiver,labels,true)==GameInputEndpointResult.ProvenGeneric &&
+            ClassifyEndpoint(0xF,null,labels,true)==GameInputEndpointResult.UnprovenTopology &&
+            ClassifyEndpoint(0xF,@"USB\VID_3537&PID_1004\fixture",labels,true)==GameInputEndpointResult.UnprovenTopology &&
+            ClassifyEndpoint(0xF,receiver,null,true)==GameInputEndpointResult.GenericMappingUnavailable &&
+            ClassifyEndpoint(0xF,receiver,labels with{Axes=[16,-1]},true)==GameInputEndpointResult.GenericMappingUnavailable &&
+            ClassifyEndpoint(4,receiver,labels,true)==GameInputEndpointResult.MissingGamepad &&
+            ClassifyEndpoint(Gamepad,receiver,null,true)==GameInputEndpointResult.ProvenGamepad;
+    }
 
     private static void ObserveCallbacks(nint api, DeviceCallback visit, CancellationToken cancel)
     {
@@ -290,7 +368,7 @@ internal sealed unsafe class G7GameInput : IDisposable
             return references == 0;
         }
 
-        return TwoCandidates(null, Gamepad, false, false) &&
+        return GameInputGenericLayout.Verify() && G7CaptureStorage.Verify() && VerifyGenericEvidence() && TwoCandidates(null, Gamepad, false, false) &&
             TwoCandidates(verifiedParent, fixtureControllerAxis, false, false) &&
             TwoCandidates(verifiedParent, Gamepad, true, false) &&
             TwoCandidates(verifiedParent, Gamepad, false, true) &&
@@ -307,22 +385,79 @@ internal sealed unsafe class G7GameInput : IDisposable
             Exercise(0x02FF, fixtureControllerAxis, verifiedParent, InputFault.GameInputMissingGamepad, advertisedVendor:0x045E);
     }
 
-    internal bool TryRead(out Pad pad)
+    internal bool TryRead(out Pad pad,bool requireCapturedNeutral=false)
     {
         pad = default;
         if (device == 0 || (((delegate* unmanaged[Stdcall]<nint, uint>)Method(device, 5))(device) & Connected) == 0)
             return false;
         nint reading = 0;
-        if (((delegate* unmanaged[Stdcall]<nint, uint, nint, nint*, int>)Method(input, 4))(input, Gamepad, device, &reading) < 0 ||
+        if (((delegate* unmanaged[Stdcall]<nint, uint, nint, nint*, int>)Method(input, 4))(input, generic==null ? Gamepad : Controller, device, &reading) < 0 ||
             reading == 0) return false;
         try
         {
+            if(generic!=null)return ReadGeneric(reading,out pad,requireCapturedNeutral);
             GamepadState state = default;
             if (((delegate* unmanaged[Stdcall]<nint, GamepadState*, byte>)Method(reading, 18))(reading, &state) == 0)
                 return false;
             return Decode(state.Buttons, state.LeftTrigger, state.RightTrigger, out pad);
         }
         finally { Marshal.Release(reading); }
+    }
+
+    internal bool TryCaptureSample(out byte[] buttons,out int state)
+    {
+        buttons=null;state=-1;
+        if(!NeedsCapture || device==0 || (((delegate* unmanaged[Stdcall]<nint,uint>)Method(device,5))(device)&Connected)==0)return false;
+        nint reading=0;
+        if(((delegate* unmanaged[Stdcall]<nint,uint,nint,nint*,int>)Method(input,4))(input,Controller,device,&reading)<0||reading==0)return false;
+        try
+        {
+            float[] a=new float[6];byte[] b=new byte[16];int[] c=new int[1];
+            if(!ReadGenericArrays(reading,a,b,c) || !float.IsFinite(a[4])||!float.IsFinite(a[5])||
+                a[4] is <0 or >.05f || a[5] is <0 or >.05f || c[0] is <0 or >8)return false;
+            buttons=b;state=c[0];return true;
+        }
+        finally{Marshal.Release(reading);}
+    }
+
+    private bool ReadGeneric(nint reading, out Pad pad,bool requireCapturedNeutral)
+    {
+        pad=default;
+        Span<float> av=stackalloc float[generic.AxisCount];
+        Span<byte> bv=stackalloc byte[generic.ButtonCount];
+        Span<int> sv=stackalloc int[generic.SwitchCount];
+        return ReadGenericArrays(reading,av,bv,sv)&&generic.Read(av,bv,sv,out pad,requireCapturedNeutral);
+    }
+    private bool ReadGenericArrays(nint reading,Span<float> av,Span<byte> bv,Span<int> sv)
+    {
+        uint axes=((delegate* unmanaged[Stdcall]<nint,uint>)Method(reading,6))(reading);
+        uint buttons=((delegate* unmanaged[Stdcall]<nint,uint>)Method(reading,8))(reading);
+        uint switches=((delegate* unmanaged[Stdcall]<nint,uint>)Method(reading,10))(reading);
+        if(axes!=av.Length||buttons!=bv.Length||switches!=sv.Length)return false;
+        fixed(float* a=av) fixed(byte* b=bv) fixed(int* c=sv)
+        {
+            return ((delegate* unmanaged[Stdcall]<nint,uint,float*,uint>)Method(reading,7))(reading,axes,a)==axes &&
+                ((delegate* unmanaged[Stdcall]<nint,uint,byte*,uint>)Method(reading,9))(reading,buttons,b)==buttons &&
+                (switches==0 || ((delegate* unmanaged[Stdcall]<nint,uint,int*,uint>)Method(reading,11))(reading,switches,c)==switches);
+        }
+    }
+
+    private static GenericControllerLabels ReadGenericLabels(DeviceInfo* info)
+    {
+        var c=info->ControllerInfo;
+        if(c==null || c->AxisCount>64 || c->ButtonCount>128 || c->SwitchCount>16)return null;
+        var axis=c->AxisLabels==null ? Enumerable.Repeat(-1,(int)c->AxisCount).ToArray() :
+            new ReadOnlySpan<int>(c->AxisLabels,(int)c->AxisCount).ToArray();
+        var buttons=c->ButtonLabels==null ? Enumerable.Repeat(-1,(int)c->ButtonCount).ToArray() :
+            new ReadOnlySpan<int>(c->ButtonLabels,(int)c->ButtonCount).ToArray();
+        var switches=new GenericSwitchLabels[c->SwitchCount];
+        for(int i=0;i<switches.Length;i++)
+        {
+            if(c->SwitchInfo==null){switches[i]=new(-1,Enumerable.Repeat(-1,8).ToArray());continue;}
+            var sw=c->SwitchInfo+i;
+            switches[i]=new(sw->Kind,new ReadOnlySpan<int>(sw->Labels,8).ToArray());
+        }
+        return new(axis,buttons,switches);
     }
 
     // Output assignments remain exactly the same as the shared XInput Pad layout.
@@ -349,6 +484,11 @@ internal sealed unsafe class G7GameInput : IDisposable
 
     internal static bool ExpectedX64Layout() => !Environment.Is64BitProcess ||
         (Marshal.OffsetOf<DeviceInfo>(nameof(DeviceInfo.Path)).ToInt32() == 136 &&
+         Marshal.OffsetOf<DeviceInfo>(nameof(DeviceInfo.ControllerInfo)).ToInt32() == 168 &&
+         Marshal.OffsetOf<ControllerInfo>(nameof(ControllerInfo.AxisLabels)).ToInt32() == 8 &&
+         Marshal.OffsetOf<ControllerInfo>(nameof(ControllerInfo.ButtonLabels)).ToInt32() == 24 &&
+         Marshal.OffsetOf<ControllerInfo>(nameof(ControllerInfo.SwitchInfo)).ToInt32() == 40 &&
+         sizeof(SwitchInfo) == 36 &&
          Marshal.SizeOf<GamepadState>() == 28);
 
     private static nint CreateRuntime()
@@ -418,6 +558,25 @@ internal sealed unsafe class G7GameInput : IDisposable
         private Guid ContainerId;
         private nint DisplayName;
         internal nint Path;
+        private nint KeyboardInfo, MouseInfo, SensorsInfo;
+        internal ControllerInfo* ControllerInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ControllerInfo
+    {
+        internal uint AxisCount;
+        internal int* AxisLabels;
+        internal uint ButtonCount;
+        internal int* ButtonLabels;
+        internal uint SwitchCount;
+        internal SwitchInfo* SwitchInfo;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SwitchInfo
+    {
+        internal fixed int Labels[8];
+        internal int Kind;
     }
 
     [StructLayout(LayoutKind.Sequential)]

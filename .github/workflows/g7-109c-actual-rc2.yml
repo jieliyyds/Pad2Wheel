@@ -1,0 +1,99 @@
+name: Isolated G7 109C actual mapping RC2 build and tests
+on:
+  push:
+    branches: ['lab/g7-109c-actual-rc2']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-private-candidate:
+    if: github.ref == 'refs/heads/lab/g7-109c-actual-rc2'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.405'
+      - name: Verify exact isolated source and build through official packaging scripts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exact = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $exact -ne $env:GITHUB_SHA) { throw 'Checkout identity mismatch' }
+          git merge-base --is-ancestor b806e46225f14ef44495b944d70370d7800446fb HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Not based on v1.3.2' }
+          git diff --exit-code HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Unexpected source modification' }
+          $version = '1.3.2+g7-109c-actual-rc2.' + $exact.Substring(0, 12)
+          & .\desktop-v1\Publish-Windows.ps1 -PrivateInformationalVersion $version
+          if ($LASTEXITCODE -ne 0) { throw 'Official build failed' }
+          $zips = @(Get-ChildItem -LiteralPath artifacts -Filter '*.zip' -File)
+          if ($zips.Count -ne 1) { throw "Expected exactly one official ZIP, got $($zips.Count)" }
+          $zip = $zips[0]
+          $hash = (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash
+          $checksum = (Get-Content -LiteralPath ($zip.FullName + '.sha256') -Raw).Trim()
+          if ($checksum -notmatch ('^' + $hash + '\s+' + [regex]::Escape($zip.Name) + '$')) { throw 'ZIP checksum mismatch' }
+          $extract = Join-Path $env:RUNNER_TEMP 'p2w-109c-rc2-extracted'
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $extract
+          $assembly = Join-Path $extract 'Pad2Wheel.dll'
+          $actual = [Diagnostics.FileVersionInfo]::GetVersionInfo($assembly).ProductVersion
+          if ($actual -ne $version) { throw "Package version mismatch; expected $version, got $actual" }
+          if (!(Test-Path -LiteralPath (Join-Path $extract 'G7Pro.Motion.exe'))) { throw 'Missing motion helper' }
+          # Keep test output separate from the package. Do not start driving or install drivers.
+          $results = Join-Path $env:RUNNER_TEMP 'p2w-109c-rc2-verification'
+          New-Item -ItemType Directory -Path $results | Out-Null
+          $tree = (git rev-parse 'HEAD^{tree}').Trim()
+          [ordered]@{
+            source_commit=$exact; source_tree=$tree; source_ref=$env:GITHUB_REF; baseline_commit='b806e46225f14ef44495b944d70370d7800446fb';
+            informational_version=$actual; artifact_name=$zip.Name; artifact_sha256=$hash;
+            desktop_sha256=(Get-FileHash -LiteralPath $assembly -Algorithm SHA256).Hash;
+            motion_helper_sha256=(Get-FileHash -LiteralPath (Join-Path $extract 'G7Pro.Motion.exe') -Algorithm SHA256).Hash;
+            hardware_verified=$false; publication=$false; runner=$env:RUNNER_OS;
+          } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path artifacts 'source-identity.json') -Encoding utf8
+          "P2W_RC_ZIP=$($zip.FullName)" >> $env:GITHUB_ENV
+          "P2W_RC_SHA=$hash" >> $env:GITHUB_ENV
+          "P2W_RC_EXTRACT=$extract" >> $env:GITHUB_ENV
+          "P2W_RC_RESULTS=$results" >> $env:GITHUB_ENV
+      - name: Run shipped synthetic input and WPF report tests from extracted exact ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Invoke-P2WTest([string]$mode,[string]$resultFile) {
+            $exe=Join-Path $env:P2W_RC_EXTRACT 'Pad2Wheel.exe'
+            $process=Start-Process -FilePath $exe -ArgumentList @($mode, ('"{0}"' -f $env:P2W_RC_RESULTS)) -PassThru
+            if (!$process.WaitForExit(120000)) { $process.Kill(); throw "$mode timed out" }
+            $report=Join-Path $env:P2W_RC_RESULTS $resultFile
+            if (!(Test-Path -LiteralPath $report)) { throw "$mode did not produce report" }
+            Get-Content -LiteralPath $report
+            if ($process.ExitCode -ne 0) { throw "$mode failed ($($process.ExitCode))" }
+            if ((Get-Content -LiteralPath $report -Raw) -notmatch '(?m)^PASS') { throw "$mode did not report PASS" }
+          }
+          Invoke-P2WTest '--verify-g7-input' 'g7-input-smoke.txt'
+          Invoke-P2WTest '--verify-input-report' 'input-report-smoke.txt'
+          $final=(Get-FileHash -LiteralPath $env:P2W_RC_ZIP -Algorithm SHA256).Hash
+          if ($final -ne $env:P2W_RC_SHA) { throw 'Archive changed during tests' }
+          $manifest=Get-Content -LiteralPath artifacts/source-identity.json -Raw | ConvertFrom-Json
+          $manifest | Add-Member -NotePropertyName automatic_tests -NotePropertyValue @('G7 discovery, captured mapping and persistence','WPF diagnostic export and privacy') -Force
+          $manifest | ConvertTo-Json | Set-Content -LiteralPath artifacts/source-identity.json -Encoding utf8
+      - name: Upload exact tested candidate, not a release
+        uses: actions/upload-artifact@v4
+        with:
+          name: Pad2Wheel-109C-actual-RC2-tested-zip
+          path: |
+            artifacts/*.zip
+            artifacts/*.zip.sha256
+            artifacts/source-identity.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload isolated verification reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Pad2Wheel-109C-actual-RC2-verification
+          path: ${{ runner.temp }}/p2w-109c-rc2-verification/*.txt
+          if-no-files-found: ignore
+          retention-days: 7
