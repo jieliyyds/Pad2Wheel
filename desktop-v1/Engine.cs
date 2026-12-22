@@ -152,7 +152,7 @@ internal sealed class Engine(InputReport inputReport = null, Action preflightFix
             Func<string> foregroundExecutable = foreground.Executable;
             var inputRate = new Rate();
             var outputRate = new Rate();
-            string activeId = "";
+            string activeId = "", activeProcess = "";
             long checkAt = 0;
             bool previouslySent = false;
             long lastControlTick = 0;
@@ -243,13 +243,13 @@ internal sealed class Engine(InputReport inputReport = null, Action preflightFix
                 var rules = Volatile.Read(ref routing);
                 var profile = rules.Match(name, foregroundExecutable);
                 string nextId = profile?.Id ?? "";
-                if (!string.Equals(activeId, nextId, StringComparison.Ordinal))
+                if (Routing.TargetChanged(activeId,activeProcess,nextId,name))
                 {
                     Neutral(output);
                     session.ResetGate();
                     external?.Reset();
                     previouslySent = false;
-                    activeId = nextId;
+                    activeId = nextId; activeProcess=profile==null?"":name;
                     ended ??= DriveEnd.Foreground;
                 }
                 // Tuning changes may be previewed immediately but must not step the

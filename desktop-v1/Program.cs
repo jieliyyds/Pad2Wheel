@@ -11,6 +11,7 @@ internal static class Program
     {
         var app = new Application();
         // Separate, read-only walkthrough; no real user profile, hotkey, pairing or driving.
+        if (args is ["--verify-game-catalog-ui",var catalogResults]) return Verification.VerifyGameCatalogUi(catalogResults);
         if (args is ["--verify-g7-input",var g7Results]) return Verification.VerifyG7Input(g7Results);
         if (args is ["--verify-ascii-shortcut-fixture",var asciiResults]) return Verification.RunAsciiShortcutFixture(asciiResults);
         if (args is ["--verify-input-report",var inputResults]) return Verification.VerifyInputReport(inputResults);

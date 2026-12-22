@@ -12,16 +12,21 @@ internal static partial class GameExecutable
     private static partial Regex LibraryEntries();
 
     internal static bool IsMatch(GameProfile game, string path) => !string.IsNullOrEmpty(path) &&
-        LocalPath(path) && string.Equals(Path.GetFileName(path), game.Process, StringComparison.OrdinalIgnoreCase);
+        LocalPath(path) && GameCatalog.Matches(game,Path.GetFileName(path));
 
     internal static bool ValidFileName(string file) => file.Length is > 4 and <= 255 &&
-        file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && file.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
+        file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && file.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 &&
+        !file.Any(c=>c<32 || "\\/:*?\"<>|".Contains(c));
 
-    internal static bool IsManagedLaunch(string name) =>
-        string.Equals(name, "Pad2Wheel.exe", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(name, "G7Pro.exe", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(name, "G7Pro.Motion.exe", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(name, "Pad2Wheel.Matrix.exe", StringComparison.OrdinalIgnoreCase);
+    private static readonly HashSet<string> NeverOutput = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Pad2Wheel.exe","G7Pro.exe","G7Pro.Motion.exe","Pad2Wheel.Matrix.exe",
+        "steam.exe","steamwebhelper.exe","EpicGamesLauncher.exe","EADesktop.exe","Origin.exe",
+        "UbisoftConnect.exe","upc.exe","EAAntiCheat.GameServiceLauncher.exe","EAAntiCheat.Installer.exe",
+        "start_protected_game.exe","EasyAntiCheat.exe","EasyAntiCheat_EOS.exe"
+    };
+    internal static bool IsManagedLaunch(string name)=>name!=null && NeverOutput.Contains(name);
+    internal static bool NeedsExplicitPath(string name)=>GameCatalog.Same(name,"game.exe") || GameCatalog.Same(name,"launcher.exe");
 
     internal static string SelectFile(string file)
     {
@@ -96,7 +101,8 @@ internal static partial class GameExecutable
 
     internal static string Discover(GameProfile game, IEnumerable<string> steamRoots = null)
     {
-        if (string.IsNullOrEmpty(game.Process)) return null;
+        var names=GameCatalog.ProcessNames(game);
+        if(names.Length==0)return null;
         string[] roots = (steamRoots ?? DefaultRoots()).ToArray();
         var candidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string library in roots.Concat(roots.SelectMany(ReadLibraries)).Distinct(StringComparer.OrdinalIgnoreCase))
@@ -105,10 +111,14 @@ internal static partial class GameExecutable
             string common = Path.Combine(library, "steamapps", "common");
             foreach (string folder in Folders(common))
             {
-                foreach (string location in new[] { "", @"bin\win_x64", @"bin\win64", "bin", @"Binaries\Win64" })
-                    Add(Path.Combine(folder, location, game.Process));
-                foreach (string project in Folders(folder))
-                    Add(Path.Combine(project, "Binaries", "Win64", game.Process));
+                foreach(string name in names)
+                {
+                    foreach (string location in new[] { "", @"bin\win_x64", @"bin\win64", "bin", "Bin64", "Win64",
+                        @"Game\x64", @"Game\x64dxvk", @"Binaries\Win64" })
+                        Add(Path.Combine(folder, location, name));
+                    foreach (string project in Folders(folder))
+                        Add(Path.Combine(project, "Binaries", "Win64", name));
+                }
                 if (candidates.Count > 1) return null;
             }
         }

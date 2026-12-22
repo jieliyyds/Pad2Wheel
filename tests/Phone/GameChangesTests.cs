@@ -14,6 +14,102 @@ internal static partial class Verification
         public void Apps(string[] values) => throw new Exception("unexpected apps");
         public void Dispose() { }
     }
+    private static void TestGameCatalog()
+    {
+        var root=Path.Combine(Path.GetTempPath(),"P2W-catalog-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var empty=new Profiles(root);
+            Require(empty.Games.Count==2+GameCatalog.Entries.Count && empty.Games[0]==Profiles.Forza &&
+                empty.Games[1]==Profiles.Truck && empty.Games.All(g=>g.Allowed),"legacy presets and all catalog defaults");
+            Require(!Directory.EnumerateFiles(root).Any(),"defaults do not write user files");
+            var all=GameCatalog.Entries.SelectMany(e=>e.Processes).ToArray();
+            Require(all.Distinct(StringComparer.OrdinalIgnoreCase).Count()==all.Length &&
+                all.All(p=>GameExecutable.ValidFileName(p)&&!GameExecutable.IsManagedLaunch(p)),"unique exact safe process names");
+            var route=new Routing(empty.Games.ToArray(),true,"fh4");
+            foreach(var entry in GameCatalog.Entries)
+                foreach(var process in entry.Processes)
+                    Require(route.Match(process.ToUpperInvariant())?.Id==entry.Profile.Id &&
+                        route.Match("x"+process)==null,"all exact known aliases match one preset only");
+            foreach(var process in new[]{"steam.exe","EAAntiCheat.GameServiceLauncher.exe","start_protected_game.exe",
+                "launcher.exe","game.exe","BeamNG.drive.exe","CarX Street Launcher.exe","iRacingUI.exe","Content Manager.exe",
+                "rFactor2 Dedicated.exe","acShowroom.exe","unknown.exe","","acs.exe.bak"})
+                Require(route.Match(process)==null,"non-game and unlisted foreground cannot output");
+            // Generic names are never defaults, and an old user-confirmed exact path is not broken.
+            foreach(string generic in new[]{"game.exe","launcher.exe"})
+            {
+                string exact=Path.Combine(root,generic);
+                var oldGeneric=Profiles.Forza with{Id=Guid.NewGuid().ToString("N"),Name="Existing generic",Process=generic,Executable=exact};
+                var genericRouting=new Routing([oldGeneric],true,oldGeneric.Id);
+                Require(genericRouting.Match(generic,()=>exact)==oldGeneric && genericRouting.Match(generic,()=>exact+".wrong")==null && genericRouting.Match(generic)==null,
+                    "explicit generic-name path retained; no same-name substitution");
+                Require(new Routing([oldGeneric with{Executable=null}],true,oldGeneric.Id).Match(generic,()=>exact)==null,"unqualified generic filename cannot output");
+                if(OperatingSystem.IsWindows())
+                {
+                    File.WriteAllText(Path.Combine(root,"game-"+oldGeneric.Id+".json"),Profiles.Json(oldGeneric));
+                    var retained=new Profiles(root).Games.Single(g=>g.Id==oldGeneric.Id);
+                    Require(retained==oldGeneric && new Routing([retained],true,retained.Id).Match(generic,()=>exact)==retained,"legacy generic exact path survives migration");
+                }
+            }
+            var ac=empty.Games.Single(g=>g.Id=="ac");
+            var manual=route with{Auto=false,Selected=ac.Id};
+            Require(manual.Match("acs.exe")?.Id==ac.Id && manual.Match("AssettoCorsa.exe")?.Id==ac.Id &&
+                manual.Match("ForzaHorizon5.exe")==null,"one selected logical game accepts exact aliases only");
+            Require(Routing.TargetChanged(ac.Id,"AssettoCorsa.exe",ac.Id,"acs.exe") &&
+                !Routing.TargetChanged(ac.Id,"ACS.EXE",ac.Id,"acs.exe") &&
+                Routing.TargetChanged(ac.Id,"acs.exe","",""),"alias handoff resets output gate");
+            string pinned=OperatingSystem.IsWindows()?@"C:\Games\Assetto Corsa\acs.exe":"/games/Assetto Corsa/acs.exe";
+            var bound=ac with{Executable=pinned};
+            var pathRules=new Routing([bound],true,ac.Id);
+            Require(pathRules.Match("acs.exe",()=>pinned)==bound &&
+                pathRules.Match("acs.exe",()=>pinned+".other")==null && pathRules.Match("acs.exe")==null &&
+                pathRules.Match("AssettoCorsa.exe",()=>pinned)==null,"saved path pin cannot route other aliases or folders");
+            var collision=Profiles.Forza with{Id=Guid.NewGuid().ToString("N"),Process="acs_x86.exe"};
+            Require(new Routing([ac,collision],true,ac.Id).Match("acs_x86.exe")==null &&
+                    new Routing([ac,collision with{Allowed=false}],true,ac.Id).Match("acs_x86.exe")==null,"ambiguous process rejects output");
+            bool duplicate=false;
+            try{empty.Save(collision);}catch(InvalidOperationException){duplicate=true;}
+            Require(duplicate,"duplicate alias cannot be saved");
+            empty.Save(ac with{Allowed=false,Range=540,Deadzone=2.5});
+            var reloaded=new Profiles(root);var tuned=reloaded.Games.Single(g=>g.Id==ac.Id);
+            Require(!tuned.Allowed&&tuned.Range==540&&tuned.Deadzone==2.5&&
+                new Routing(reloaded.Games.ToArray(),true,"fh4").Match("AssettoCorsa.exe")==null,
+                "disable applies to all aliases and survives restart");
+            // Simulate v1.3.3 custom user records and removed backups.
+            string existing=Path.Combine(root,"existing");Directory.CreateDirectory(existing);
+            var old=Profiles.Forza with{Id=Guid.NewGuid().ToString("N"),Name="我的FH5",Process="ForzaHorizon5.exe",
+                Allowed=false,Range=720,Curve="soft",Guide="fh5"};
+            if(OperatingSystem.IsWindows())old=old with{Executable=@"C:\Games\FH5\ForzaHorizon5.exe"};
+            File.WriteAllText(Path.Combine(existing,"game-"+old.Id+".json"),Profiles.Json(old));
+            var removed=Profiles.Forza with{Id=Guid.NewGuid().ToString("N"),Name="旧F1",Process="F1_2020.exe"};
+            File.WriteAllText(Path.Combine(existing,"removed-"+removed.Id+"-"+Guid.NewGuid().ToString("N")+".json"),Profiles.Json(removed));
+            var other=old with{Id=Guid.NewGuid().ToString("N"),Name="自定义AC",Process="acs_x86.exe",Guide=null,Executable=null,Allowed=true};
+            File.WriteAllText(Path.Combine(existing,"game-"+other.Id+".json"),Profiles.Json(other));
+            var migrated=new Profiles(existing);
+            Require(migrated.Games.Contains(old)&&migrated.Games.Contains(other)&&
+                !migrated.Games.Any(g=>g.Id is "fh5" or "f12020" or "ac")&&migrated.Skipped==0,
+                "existing disabled/path/guide and custom alias win; removed alias suppresses preset");
+            route=new Routing(migrated.Games.ToArray(),true,"fh4");
+            Require(route.Match("ForzaHorizon5.exe")==null && route.Match("F1_2020_dx12.exe")==null &&
+                route.Match("acs.exe")==null&&route.Match("acs_x86.exe")==other,"no broadened legacy custom or removed profile");
+            migrated.RemoveCustom(other,()=>{});
+            Require(!new Profiles(existing).Games.Any(g=>g.Id=="ac"),"deleting a preexisting custom suppresses the replacement catalog preset");
+            string corrupt=Path.Combine(existing,"game-acc.json");File.WriteAllText(corrupt,"{bad");
+            Require(!new Profiles(existing).Games.Any(g=>g.Id=="acc"),"invalid persisted preset is not auto-enabled");
+            Require(GameCatalog.Search(ac,"ACS.X")==false && GameCatalog.Search(ac,"acs_x86")&&
+                GameCatalog.Search(ac,"神力科莎")&&!GameCatalog.Search(ac,"F1 25"),"search handles names and process aliases");
+            // No HidHide call can reach the driver when a different alias is running.
+            var block=new InputIsolation(Path.Combine(root,"isolation"),()=>throw new Exception("driver must not open"));
+            bool stopped=false;
+            try{block.Change(ac,null,true,running:name=>name=="AssettoCorsa.exe");}
+            catch(InvalidOperationException){stopped=true;}
+            Require(stopped,"running alias blocks isolation edits before driver access");
+            Console.WriteLine($"PASS: {empty.Games.Count} built-in presets / {all.Length+2} exact game processes; manual/auto, duplicate, old custom and deletion migrations, disabled/path guards, alias transitions, launcher denial, and no real driver calls.");
+        }
+        finally{Directory.Delete(root,true);}
+    }
+
     private static void TestChanges()
     {
         var dir = Path.Combine(Path.GetTempPath(),"P2W-game-"+Guid.NewGuid().ToString("N"));

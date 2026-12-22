@@ -153,7 +153,7 @@ internal sealed class InputIsolation(string root, Func<IHideRules> open = null)
         if (string.IsNullOrEmpty(game.Process)) throw new InvalidOperationException("请先给游戏配置填写主程序文件名。");
         running ??= GameConfig.Running;
         requireStopped?.Invoke();
-        RequireClosed([game.Process], running);
+        RequireClosed(GameCatalog.ProcessNames(game), running);
         using var driver = (open ?? HidHide.Open)();
         var (saved, actual) = Recover(driver, running, game.Process);
         if (saved is null)
@@ -169,7 +169,7 @@ internal sealed class InputIsolation(string root, Func<IHideRules> open = null)
         if (enable)
         {
             if (!GameExecutable.IsMatch(game, gameExe))
-                throw new InvalidOperationException("请选择这一款游戏的主程序 " + game.Process + "。");
+                throw new InvalidOperationException("请选择这一款游戏的主程序 " + GameCatalog.Names(game) + "。");
             if (!saved.Paused)
             {
                 devices ??= GetReceiver();
@@ -186,7 +186,7 @@ internal sealed class InputIsolation(string root, Func<IHideRules> open = null)
         bool paused = saved.Paused && games.Count > 0;
         var next = paused || games.Count == 0 ? saved.Original : ActiveRules(games, receiver);
         requireStopped?.Invoke();
-        RequireClosed(saved.Games.Select(g => g.File).Concat(games.Select(g => g.File)).Append(game.Process), running);
+        RequireClosed(saved.Games.SelectMany(RuleProcesses).Concat(games.SelectMany(RuleProcesses)).Concat(GameCatalog.ProcessNames(game)), running);
         Commit(driver, saved, saved with { Current = next, Games = games.ToArray(), Paused = paused, Receiver = receiver });
         if (paused) return (enable ? "已加入防抢名单。" : "已从防抢名单移除。") + "恢复防抢总闸后，新设置会生效。";
         return (enable ? "已为这款游戏开启防抢输入。" : "已关闭这款游戏的防抢输入。") + Reopen;
@@ -202,7 +202,7 @@ internal sealed class InputIsolation(string root, Func<IHideRules> open = null)
         if (saved is null || saved.Games.Length == 0) return "未配置游戏防抢。";
         if (saved.Paused == pause) return pause ? "防抢总闸已暂停。" : "防抢总闸已恢复。";
 
-        RequireClosed(saved.Games.Select(g => g.File), running);
+        RequireClosed(saved.Games.SelectMany(RuleProcesses), running);
         string[] receiver = saved.Receiver ?? saved.Current.Devices;
         var games = saved.Games;
         if (!pause)
@@ -214,7 +214,7 @@ internal sealed class InputIsolation(string root, Func<IHideRules> open = null)
                 throw new InvalidOperationException("防抢名单中有重复的主程序，请在相应游戏页重新选择。");
         }
         requireStopped?.Invoke();
-        RequireClosed(games.Select(g => g.File), running);
+        RequireClosed(games.SelectMany(RuleProcesses), running);
         Commit(driver, saved, saved with { Current = pause ? saved.Original : ActiveRules(games, receiver),
             Games = games, Paused = pause, Receiver = receiver });
         return (pause ? "防抢总闸已暂停，已保留游戏名单。" : "已恢复防抢总闸。") + Reopen;
@@ -248,7 +248,7 @@ internal sealed class InputIsolation(string root, Func<IHideRules> open = null)
         var saved = Load();
         if (saved?.Pending is { } pending)
         {
-            var affected = saved.Games.Select(g => g.File).Append(process);
+            var affected = saved.Games.SelectMany(RuleProcesses).Append(process);
             if (pending.Active) affected = affected.Concat(pending.Apps);
             RequireClosed(affected, running);
             if (!Steps(saved.Current, pending).SelectMany(state => Steps(state, saved.Current)).Any(rule => rule.Same(actual)))
@@ -346,6 +346,9 @@ internal sealed class InputIsolation(string root, Func<IHideRules> open = null)
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }
+
+    private static IEnumerable<string> RuleProcesses(GameRule rule) =>
+        GameCatalog.Find(rule.Id) is { } entry ? entry.Processes.Append(rule.File) : [rule.File];
 
     private static void RequireClosed(IEnumerable<string> games, Func<string, bool> running)
     {

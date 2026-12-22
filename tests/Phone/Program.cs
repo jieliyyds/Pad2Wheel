@@ -78,6 +78,7 @@ namespace G7Pro
             }
             if (args is ["--update-check"]) {await TestUpdateCheck(); return;}
             if (args is ["--game-axes"]) {TestChanges(); return;}
+            if (args is ["--game-catalog"]) {TestGameCatalog(); return;}
             if (args is ["--g7-input"]) { TestG7Input(); return; }
             if (args is ["--lifecycle"]) { await TestLifecycle(); return; }
             TestPorts();
@@ -88,6 +89,7 @@ namespace G7Pro
             TestEffects();
             TestDrivingReport();
             TestChanges();
+            TestGameCatalog();
             await TestUpdateCheck();
             TestProviderContract();
             TestG7Input();

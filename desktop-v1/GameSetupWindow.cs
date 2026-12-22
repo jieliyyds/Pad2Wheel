@@ -174,7 +174,7 @@ internal sealed partial class MainWindow
         {
             var game = Find(id);
             var saved = isolation.Saved(id);
-            if (GameConfig.Running(game.Process)) return "请退出这款游戏，再切换防抢输入或选择程序。";
+            if (GameCatalog.ProcessNames(game).Any(GameConfig.Running)) return "请退出这款游戏，再切换防抢输入或选择程序。";
             string file = saved.File ?? game.Executable;
             if (!reselect && saved.Configured)
             {
@@ -189,14 +189,14 @@ internal sealed partial class MainWindow
             {
                 var picker = new OpenFileDialog
                 {
-                    FileName = game.Process, Filter = $"游戏主程序|{game.Process}", CheckFileExists = true,
+                    FileName = game.Process, Filter = $"游戏主程序|{string.Join(";",GameCatalog.ProcessNames(game))}", CheckFileExists = true,
                     InitialDirectory = GameExecutable.IsMatch(game, file) ? Path.GetDirectoryName(file) : ""
                 };
                 if (picker.ShowDialog(this) != true) return null;
                 file = picker.FileName;
             }
             if (!GameExecutable.IsMatch(game, file))
-                return "请选择这款游戏的主程序 " + game.Process + "。";
+                return "请选择这款游戏的主程序 " + GameCatalog.Names(game) + "。";
             if (reselect && !saved.Configured)
             {
                 SaveExecutable(id, file);

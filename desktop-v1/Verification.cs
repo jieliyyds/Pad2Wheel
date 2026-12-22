@@ -13,6 +13,61 @@ namespace G7Pro;
 
 internal static partial class Verification
 {
+    // Build and exercise the production WPF chooser without a live engine, driver,
+    // registry inspection, global hotkey, or real user configuration.
+    internal static int VerifyGameCatalogUi(string folder)
+    {
+        Directory.CreateDirectory(folder);
+        string result=Path.Combine(folder,"game-catalog-ui.txt");
+        string scratch=Path.Combine(folder,"catalog-ui-"+Guid.NewGuid().ToString("N"));
+        MainWindow window=null;
+        Window dialog=null;
+        try
+        {
+            Application.Current.ShutdownMode=ShutdownMode.OnExplicitShutdown;
+            var store=new Profiles(scratch);
+            var acc=store.Games.Single(g=>g.Id=="acc");
+            store.Save(acc with{Allowed=false});
+            store=new Profiles(scratch);
+            window=new MainWindow(store,forVerification:true);
+            dialog=window.GameChooser();
+            var body=(Canvas)dialog.Content;
+            var search=body.Children.OfType<TextBox>().Single(x=>AutomationProperties.GetName(x)=="搜索游戏或程序名");
+            var rows=(StackPanel)body.Children.OfType<ScrollViewer>().Single().Content;
+            Button[] Choices()=>rows.Children.OfType<Button>().ToArray();
+            string Label(Button b)=>((StackPanel)b.Content).Children.OfType<TextBlock>().First().Text;
+            string Status(Button b)=>((StackPanel)b.Content).Children.OfType<TextBlock>().Last().Text;
+            dialog.Show();
+            body.UpdateLayout();
+            Require(Choices().Length==44 && Choices().Length==store.Games.Count,"44 production game rows");
+            search.Text="ACC";
+            Require(Choices().Length==1 && Label(Choices()[0])==acc.Name && Status(Choices()[0]).Contains("已关闭") &&
+                Status(Choices()[0]).Contains("未实测"),"ACC search and persisted disabled/unverified label");
+            search.Text="AC2-Win64-Shipping.exe";
+            Require(Choices().Length==1 && Label(Choices()[0])==acc.Name,"actual executable alias search");
+            search.Text="nothing-matches-zz";
+            Require(Choices().Length==0 && rows.Children.OfType<TextBlock>().Single().Text.Contains("未找到"),"empty search result");
+            search.Text="";
+            Require(Choices().Length==44,"clearing query restores 44 rows");
+            search.Text="acs_x86.exe";
+            Require(Choices().Length==1 && Label(Choices()[0])==store.Games.Single(g=>g.Id=="ac").Name,"AC alias finds one game");
+            bool closed=false;
+            dialog.Closed+=(_,_)=>closed=true;
+            Choices()[0].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Require(closed && window.VerifyCurrentPage=="ac","actual button click navigates to logical game page");
+            Require(!new Profiles(scratch).Games.Single(g=>g.Id=="acc").Allowed,"choosing a game never enables a disabled preset");
+            File.WriteAllText(result,"PASS: production WPF chooser (44 rows), title and alias search, disabled/unverified labels, empty and clear, click navigation, unchanged permission. Temporary configuration only.");
+            return 0;
+        }
+        catch(Exception error){File.WriteAllText(result,"FAIL: "+error);return 1;}
+        finally
+        {
+            if(dialog?.IsVisible==true)dialog.Close();
+            window?.Close();
+            if(Directory.Exists(scratch))Directory.Delete(scratch,true);
+        }
+    }
+
     internal static int Run(string folder, params string[] fixtures) => RunCore(folder,false,fixtures);
     internal static int RunAsciiShortcutFixture(string folder) => RunCore(folder,true,[]);
     private static int RunCore(string folder,bool asciiShortcutFixture,string[] fixtures)
@@ -169,7 +224,7 @@ internal static partial class Verification
         RenderGameDialog(removeDialog, folder, "V1.3-深色-删除配置");
         removeForm.Children.OfType<Button>().Single(button => Equals(button.Content, "删除配置"))
             .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        Require(new Profiles(profiles.Root).Games.Count == 2, "删除按钮移除自建游戏，重开保留内置游戏");
+        Require(new Profiles(profiles.Root).Games.Count == 2+GameCatalog.Entries.Count, "删除按钮移除自建游戏，重开保留内置游戏");
         bool theme = profiles.Settings.Light;
         profiles.Save(profiles.Settings with { Light = true });
         window.VerifyPage("home", health);
@@ -231,7 +286,7 @@ internal static partial class Verification
         bool blocked = false;
         try { settings.Save(extra with { Process = @"C:\Other\Game.exe" }); }
         catch (InvalidOperationException) { blocked = true; }
-        Require(blocked && reload.Games.Count == 3, "拒绝路径作为白名单进程名");
+        Require(blocked && reload.Games.Count == 3+GameCatalog.Entries.Count, "拒绝路径作为白名单进程名");
         var rules = new Routing([Profiles.Forza, Profiles.Truck, extra], true, extra.Id);
         Require(rules.Match("FORZAHORIZON4.EXE")?.Id == "fh4" && rules.Match("") is null &&
             rules.Match("unlisted.exe") is null && (rules with { Auto = false }).Match("forzahorizon4.exe") is null &&

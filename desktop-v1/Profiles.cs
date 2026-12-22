@@ -26,6 +26,92 @@ internal sealed record GameProfile(string Id, string Name, string Process, bool 
     }
 }
 
+// Published Windows game process names from configuration/depot evidence.
+// See docs/GAME-PRESETS.md. These are routing presets, not game compatibility claims.
+internal static class GameCatalog
+{
+    internal sealed record Entry(GameProfile Profile, string[] Processes);
+    private static Entry Create(string id,string name,int range,string guide,params string[] processes) =>
+        new(new GameProfile(id,name,processes[0],true,range,1.5,"linear",false,0,false,Guide:guide),processes);
+    private static readonly Entry[] entries =
+    [
+        Create("ac","神力科莎 · Assetto Corsa",900,null,"acs.exe","acs_x86.exe","AssettoCorsa.exe"),
+        Create("acc","神力科莎竞技版 · ACC",900,null,"AC2-Win64-Shipping.exe","acc.exe"),
+        Create("acevo","神力科莎 EVO",900,null,"AssettoCorsaEVO.exe"),
+        Create("fh5","地平线 5 · Forza Horizon 5",540,"fh5","ForzaHorizon5.exe"),
+        Create("fh6","地平线 6 · Forza Horizon 6",540,null,"forzahorizon6.exe"),
+        Create("fm2023","极限竞速 · Forza Motorsport 2023",540,null,"forza_steamworks_release_final.exe"),
+        Create("ats","美国卡车模拟 · ATS",900,null,"amtrucks.exe"),
+        Create("f125","F1 25",360,null,"F1_25.exe"),
+        Create("f124","F1 24",360,null,"F1_24.exe"),
+        Create("f123","F1 23",360,null,"F1_23.exe"),
+        Create("f122","F1 22",360,null,"F1_22.exe"),
+        Create("f12021","F1 2021",360,null,"F1_2021_dx12.exe"),
+        Create("f12020","F1 2020",360,null,"F1_2020_dx12.exe","F1_2020.exe"),
+        Create("dirt2","DiRT Rally 2.0",540,null,"dirtrally2.exe"),
+        Create("dirtrally","DiRT Rally",540,null,"drt.exe"),
+        Create("dirt4","DiRT 4",540,null,"dirt4.exe"),
+        Create("dirt5","DIRT 5",540,null,"DIRT5.exe"),
+        Create("eawrc","EA SPORTS WRC",540,null,"WRC.exe"),
+        Create("wrc9","WRC 9",540,null,"WRC9.exe"),
+        Create("wrc10","WRC 10",540,null,"WRC10.exe"),
+        Create("wrcg","WRC Generations",540,null,"WRCG.exe"),
+        Create("beamng","BeamNG.drive",900,"beam","BeamNG.drive.x64.exe"),
+        Create("iracing","iRacing",900,null,"iRacingSim64DX11.exe"),
+        Create("rfactor2","rFactor 2",900,null,"rFactor2.exe"),
+        Create("ams2","Automobilista 2",900,null,"AMS2AVX.exe","AMS2.exe"),
+        Create("raceroom","RaceRoom Racing Experience",900,null,"RRRE64.exe"),
+        Create("carxdrift","CarX Drift Racing Online",900,null,"Drift Racing Online.exe"),
+        Create("carxdrift2","CarX Drift Racing Online 2",900,null,"CarX Drift Racing Online 2.exe"),
+        Create("carxstreet","CarX Street",900,null,"CarX Street.exe"),
+        Create("gridlegends","GRID Legends",540,null,"GridLegends.exe"),
+        Create("pcars2","Project CARS 2",900,null,"pCARS2.exe"),
+        Create("lmu","Le Mans Ultimate",900,null,"Le Mans Ultimate.exe"),
+        Create("nfsunbound","极品飞车 · Unbound (22)",540,null,"NeedForSpeedUnbound.exe"),
+        Create("nfsheat","极品飞车 · Heat (21)",540,null,"NeedForSpeedHeat.exe"),
+        Create("nfspayback","极品飞车 · Payback (20)",540,null,"NeedForSpeedPayback.exe"),
+        Create("nfs2015","极品飞车 · Need for Speed (2015)",540,null,"NFS16.exe"),
+        Create("nfsmw2012","极品飞车 · Most Wanted (2012)",540,null,"NFS13.exe"),
+        Create("nfsrivals","极品飞车 · Rivals (18)",540,null,"NFS14.exe","NFS14_x86.exe"),
+        Create("nfshotpursuitr","极品飞车 · Hot Pursuit Remastered",540,null,"NFS11Remastered.exe"),
+        Create("nfshotpursuit","极品飞车 · Hot Pursuit (2010)",540,null,"NFS11.exe"),
+        Create("nfsshift","极品飞车 · SHIFT",540,null,"Shift.exe"),
+        Create("nfsshift2","极品飞车 · SHIFT 2",540,null,"SHIFT2U.exe")
+    ];
+    private static readonly Dictionary<string,Entry> byId = entries.ToDictionary(e=>e.Profile.Id,StringComparer.Ordinal);
+    internal static IReadOnlyList<Entry> Entries => entries;
+    internal static Entry Find(string id) => id!=null && byId.TryGetValue(id,out var entry)?entry:null;
+    internal static bool IsExpanded(string id)=>Find(id)!=null;
+    internal static bool IsBuiltIn(string id)=>id is "fh4" or "ets2" || IsExpanded(id);
+    internal static bool ValidIdentity(GameProfile game) =>
+        IsExpanded(game.Id) && Same(Find(game.Id).Profile.Process,game.Process) && Find(game.Id).Profile.Guide==game.Guide;
+    internal static string[] ProcessNames(GameProfile game) =>
+        game?.Process is not { Length:>0 } ? [] : ValidIdentity(game)?Find(game.Id).Processes:[game.Process];
+    internal static bool Same(string a,string b)=>string.Equals(a,b,StringComparison.OrdinalIgnoreCase);
+    internal static bool Matches(GameProfile game,string name)
+    {
+        if (string.IsNullOrEmpty(name) || game?.Process is not {Length:>0}) return false;
+        var entry=Find(game.Id);
+        if(entry==null)return Same(game.Process,name);
+        // A malformed expanded preset never falls back to arbitrary user data.
+        if(!ValidIdentity(game))return false;
+        foreach(string process in entry.Processes)if(Same(process,name))return true;
+        return false;
+    }
+    internal static bool Conflicts(GameProfile a,GameProfile b) =>
+        ProcessNames(a).Any(name=>Matches(b,name));
+    internal static string Names(GameProfile game)=>string.Join(" / ",ProcessNames(game));
+    internal static string Status(GameProfile game)=>game.Id switch
+    {
+        "fh4"=>"内置 · Steam 版曾实测",
+        "ets2"=>"内置 · 待实测",
+        _=>IsExpanded(game.Id)?"内置识别 · 未实测":"自定义 · 由你验证"
+    };
+    internal static bool Search(GameProfile game,string query) =>
+        string.IsNullOrWhiteSpace(query) || game.Name.Contains(query.Trim(),StringComparison.OrdinalIgnoreCase) ||
+        ProcessNames(game).Any(p=>p.Contains(query.Trim(),StringComparison.OrdinalIgnoreCase));
+}
+
 internal sealed record Preferences(bool Light = false, bool Freeze = true, bool AutoSwitch = true,
     string Hotkey = "C", string Selected = "fh4", bool GripFeedback = true, string Livery = PitPalette.Red, string Effect = EffectLook.Classic);
 
@@ -125,7 +211,11 @@ internal sealed class Profiles
         games.AddRange([Forza, Truck]);
         if (Directory.Exists(root))
         {
-            foreach (string path in Directory.EnumerateFiles(root, "game-*.json").Order())
+            // Old persisted custom entries take priority over new built-in defaults,
+            // including disabled ones; never broaden their chosen path or aliases.
+            foreach (string path in Directory.EnumerateFiles(root, "game-*.json")
+                .OrderBy(path=>GameCatalog.IsExpanded(Path.GetFileNameWithoutExtension(path)[5..])?1:0)
+                .ThenBy(path=>path,StringComparer.Ordinal))
             {
                 try
                 {
@@ -140,6 +230,42 @@ internal sealed class Profiles
                 }
                 catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException) { Skipped++; }
             }
+        }
+        // Do not resurrect a custom game the user deliberately removed in a
+        // previous version. Its archived record supplies the former process.
+        // A deliberately saved current profile takes precedence over history.
+        var removed=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if(Directory.Exists(root))
+        {
+            try
+            {
+                RequireSafeDirectory();
+                foreach(string path in Directory.EnumerateFiles(root,"removed-*.json"))
+                {
+                    try
+                    {
+                        var entry=JsonSerializer.Deserialize<StoredProfile>(Read(path));
+                        if(entry?.Schema==Schema && Valid(entry.Profile) && IsCustom(entry.Profile.Id) &&
+                           Path.GetFileName(path).StartsWith("removed-"+entry.Profile.Id+"-",StringComparison.Ordinal) &&
+                           entry.Profile.Process.Length>0) removed.Add(entry.Profile.Process);
+                    }
+                    catch(Exception error) when(error is IOException or JsonException or UnauthorizedAccessException) { }
+                }
+            }
+            catch(Exception error) when(error is IOException or UnauthorizedAccessException)
+            {
+                // Cannot verify prior deletions: fail closed for newly introduced defaults.
+                foreach(var entry in GameCatalog.Entries)foreach(var name in entry.Processes)removed.Add(name);
+            }
+        }
+        foreach(var entry in GameCatalog.Entries)
+        {
+            var profile=entry.Profile;
+            // An invalid/conflicting existing record must not be replaced by
+            // an automatically enabled default on this upgrade.
+            if(File.Exists(GamePath(profile.Id)) || games.Any(g=>g.Id==profile.Id || SameProcess(g,profile)) ||
+               entry.Processes.Any(removed.Contains))continue;
+            games.Add(profile);
         }
         try
         {
@@ -204,15 +330,17 @@ internal sealed class Profiles
 
     private string GamePath(string id) => Path.Combine(root, $"game-{id}.json");
     private static bool SameProcess(GameProfile a, GameProfile b) =>
-        a.Process.Length > 0 && string.Equals(a.Process, b.Process, StringComparison.OrdinalIgnoreCase);
+        GameCatalog.Conflicts(a,b);
 
     internal static bool IsCustom(string id) => Guid.TryParseExact(id, "N", out _);
 
     internal static bool ValidKey(string key) => key?.Length == 1 && key[0] is >= 'A' and <= 'Z';
 
     private static bool Valid(GameProfile game) =>
-        game is not null && (game.Id is "fh4" or "ets2" || IsCustom(game.Id)) &&
-        (game.Guide == null || IsCustom(game.Id) && (game.Guide is "fh5" or "beam") && (!game.Allowed || game.Executable != null)) &&
+        game is not null && (GameCatalog.IsBuiltIn(game.Id) || IsCustom(game.Id)) &&
+        (!GameCatalog.IsExpanded(game.Id) || GameCatalog.ValidIdentity(game)) &&
+        (game.Guide == null || GameCatalog.IsExpanded(game.Id) && GameCatalog.ValidIdentity(game) ||
+         IsCustom(game.Id) && (game.Guide is "fh5" or "beam") && (!game.Allowed || game.Executable != null)) &&
         game.Name?.Trim().Length is >= 1 and <= 48 && game.Process is not null &&
         (game.Id != "fh4" || game.Process.Equals(Forza.Process, StringComparison.OrdinalIgnoreCase)) &&
         (game.Id != "ets2" || game.Process.Equals(Truck.Process, StringComparison.OrdinalIgnoreCase)) &&
@@ -291,13 +419,28 @@ internal sealed class Profiles
 
 internal sealed record Routing(GameProfile[] Games, bool Auto, string Selected, bool GripFeedback = true)
 {
+    internal static bool TargetChanged(string activeId,string activeProcess,string nextId,string nextProcess) =>
+        !string.Equals(activeId,nextId,StringComparison.Ordinal) ||
+        !string.IsNullOrEmpty(nextId) && !GameCatalog.Same(activeProcess,nextProcess);
     internal bool WantsGrip(GameProfile game) => game is { Allowed: true } && (game.GripFeedback ?? GripFeedback);
     internal GameProfile Match(string name, Func<string> executable = null)
     {
         if (string.IsNullOrEmpty(name) || GameExecutable.IsManagedLaunch(name)) return null;
-        return Array.Find(Games, game => game.Allowed && (Auto || game.Id == Selected) &&
-            string.Equals(name, game.Process, StringComparison.OrdinalIgnoreCase) &&
-            (game.Executable is null || !Profiles.IsCustom(game.Id) ||
-                string.Equals(game.Executable, executable?.Invoke(), StringComparison.OrdinalIgnoreCase)));
+        // Unique exact filename ownership even if a malformed caller supplies
+        // duplicate profiles. Never fall through from a disabled owner to another.
+        GameProfile match=null;
+        foreach(var game in Games)
+        {
+            if(!GameCatalog.Matches(game,name))continue;
+            if(match!=null)return null;
+            match=game;
+        }
+        if(match is not {Allowed:true} || !Auto && match.Id!=Selected)return null;
+        if(GameExecutable.NeedsExplicitPath(name) &&
+            (!Profiles.IsCustom(match.Id) || string.IsNullOrEmpty(match.Executable) || !Path.IsPathFullyQualified(match.Executable)))return null;
+        // Keep established FH4/ETS2 semantics; custom and expanded presets with
+        // an explicitly selected path continue to require that exact foreground file.
+        return match.Executable is null || match.Id is "fh4" or "ets2" ||
+            GameCatalog.Same(Path.GetFileName(match.Executable),name) && GameCatalog.Same(match.Executable,executable?.Invoke()) ? match:null;
     }
 }

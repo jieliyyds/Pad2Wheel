@@ -173,22 +173,40 @@ internal sealed partial class MainWindow : Window
         if (WindowState == WindowState.Normal) FitWorkingArea();
     }
 
-    private void ChooseGame()
+    private void ChooseGame() => GameChooser().ShowDialog();
+
+    internal string VerifyCurrentPage => page;
+
+    internal Window GameChooser()
     {
         var dialog=Dialog("选择游戏",544,487);
         var body=(Canvas)dialog.Content;
+        var search=Input("","搜索游戏或程序名",90);
+        Add(body,search,24,70,496,35);
         var stack=new StackPanel();
-        foreach(var game in store.Games)
+        void Filter()
         {
-            var item=Action(game.Name,()=>{dialog.Close();Navigate(game.Id);},page==game.Id,nav:true,tip:game.Name);
-            item.Height=46;
-            item.Margin=new Thickness(0,0,0,6);
-            item.Content=Text(Short(game.Name,30),16,item.Foreground,strong:true);
-            stack.Children.Add(item);
+            stack.Children.Clear();
+            foreach(var game in store.Games.Where(g=>GameCatalog.Search(g,search.Text)))
+            {
+                string status=GameCatalog.Status(game)+(game.Allowed?" · 已启用":" · 已关闭");
+                string tip=GameCatalog.Names(game)+"\n"+status;
+                if(game.Executable!=null)tip+="\n已选路径："+game.Executable;
+                var item=Action(game.Name,()=>{dialog.Close();Navigate(game.Id);},page==game.Id,nav:true,tip:tip);
+                item.Height=55;item.Margin=new Thickness(0,0,0,6);
+                var content=new StackPanel();
+                content.Children.Add(Text(Short(game.Name,35),16,item.Foreground,strong:true));
+                content.Children.Add(Text(status,12,item.Foreground));
+                item.Content=content;
+                stack.Children.Add(item);
+            }
+            if(stack.Children.Count==0)stack.Children.Add(Text("未找到匹配游戏，可添加自定义。",14,colors.Muted));
         }
-        Add(body,Scroller(stack),24,72,496,328);
+        search.TextChanged+=(_,_)=>Filter();
+        Filter();
+        Add(body,Scroller(stack),24,115,496,285);
         PitAction(body,"＋ 添加新游戏",()=>{dialog.Close();AddGame();},340,420,180);
-        dialog.ShowDialog();
+        return dialog;
     }
 
     private void Navigate(string target)
@@ -246,7 +264,7 @@ internal sealed partial class MainWindow : Window
         bool forza = game.Id == "fh4";
         bool truck = game.Id == "ets2";
         PitTitle("03",Short(game.Name,22), forza ? "Steam 版  /  ForzaHorizon4.exe" : truck
-            ? "eurotrucks2.exe  /  待目标机首次绑定验收" : game.Process.Length > 0 ? game.Process : "请在游戏配置里选择主程序");
+            ? "eurotrucks2.exe  /  待目标机首次绑定验收" : game.Process.Length > 0 ? GameCatalog.Status(game)+"  /  "+game.Process : "请在游戏配置里选择主程序");
         sessionCaption.Width=465;
         var chooser=PitAction(canvas,"游戏列表  ▾",ChooseGame,696,35,142,43);
         Identify(chooser,"choose-game");
@@ -259,6 +277,17 @@ internal sealed partial class MainWindow : Window
             remove.MouseLeave += (_, _) => { remove.Foreground = colors.Ink; remove.BorderBrush = colors.Edge; };
             Add(canvas, remove, 1234, 35, 125, 43);
         }
+        if (GameCatalog.IsExpanded(game.Id) && game.Executable!=null)
+            Add(canvas, Action("恢复按名称识别", () =>
+            {
+                if(engine.Busy || isolationBusy){Banner("请先安全停止，再调整游戏程序路径。");return;}
+                try
+                {
+                    if(isolation.SavedFor(game.Id)){Banner("请先关闭本游戏的防抢，再清除主程序路径。");return;}
+                    SaveGame(Find(game.Id) with {Executable=null});
+                }
+                catch(Exception error){Banner(ConfigError(error));}
+            },tip:"清除已选路径，恢复内置的明确进程名称匹配。"),1040,35,182,43);
         Add(canvas, Action("导出 JSON 配置", () => Export(game)), 1371, 35, 187, 43);
         Canvas environment = Panel(canvas, 42, 112, 1516, 89);
         (string title, string value)[] statuses =
@@ -267,7 +296,7 @@ internal sealed partial class MainWindow : Window
             ("虚拟方向盘", diagnostics),
             ("方向帽与力回馈", hats),
             ("赛车控制器标记", racing),
-            ("白名单", game.Allowed ? "已列入名单" : "未加入")
+            ("白名单", game.Allowed ? GameCatalog.Status(game)+" · 已启用" : "已关闭")
         ];
         for (int i = 0; i < statuses.Length; i++)
         {
