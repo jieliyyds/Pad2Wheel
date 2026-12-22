@@ -1,0 +1,120 @@
+name: Publish the verified Pad2Wheel v1.3.3 archive once
+on:
+  push:
+    branches: ['release-publish/v1.3.3']
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: pad2wheel-release-v1.3.3
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'jieliyyds/Pad2Wheel' && github.ref == 'refs/heads/release-publish/v1.3.3' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: jieliyyds/Pad2Wheel
+      TAG: v1.3.3
+      COMMIT: dc590cf76b1f853fb50ff49c6d499a65828ded1e
+      TREE: 731665ffe66bad550ac77960f133f2cf3a8356bd
+      RUN: '51004864433'
+      ARTIFACT_ID: '17523664942'
+      ARTIFACT_NAME: Pad2Wheel-Windows-release-candidate
+      ARCHIVE: Pad2Wheel-v1.3.3-win-x64.zip
+      EXPECTED_SHA: b5e421bd8e4a6398bca40d595dccbf53bb4dd3f4fc80261cc34f60426967da51
+    steps:
+      - name: Download only the previously verified artifact and inspect identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$REPO"
+          gh api "$api/actions/runs/$RUN" | jq -e --arg c "$COMMIT" '
+            .head_sha == $c and .status == "completed" and .conclusion == "success"' >/dev/null
+          gh api "$api/actions/artifacts/$ARTIFACT_ID" | jq -e --arg n "$ARTIFACT_NAME" --arg c "$COMMIT" --argjson r "$RUN" --argjson id "$ARTIFACT_ID" '
+            .id == $id and .name == $n and .expired == false and
+            .workflow_run.id == $r and .workflow_run.head_sha == $c' >/dev/null
+          gh api "$api/actions/runs/$RUN/artifacts" --paginate | jq -s -e --arg n "$ARTIFACT_NAME" --argjson id "$ARTIFACT_ID" '
+            [.[].artifacts[] | select(.name == $n)] | length == 1 and .[0].id == $id' >/dev/null
+          mkdir -p "$RUNNER_TEMP/p2w-artifact"
+          gh run download "$RUN" --repo "$REPO" --name "$ARTIFACT_NAME" --dir "$RUNNER_TEMP/p2w-artifact"
+          cd "$RUNNER_TEMP/p2w-artifact"
+          test -f "$ARCHIVE"
+          test -f "$ARCHIVE.sha256"
+          test -f source-identity.json
+          jq -e --arg c "$COMMIT" --arg t "$TREE" --arg s "$EXPECTED_SHA" --arg n "$ARCHIVE" '
+            .source_commit == $c and .source_tree == $t and
+            (.artifact_sha256 | ascii_downcase) == $s and .artifact_name == $n and
+            (.informational_version == "1.3.3" or .informational_version == ("1.3.3+"+$c)) and
+            .publication == false and (.automatic_tests | length >= 2)' source-identity.json >/dev/null
+          actual="$(sha256sum -- "$ARCHIVE" | cut -d ' ' -f 1)"
+          [[ "$actual" == "$EXPECTED_SHA" ]]
+          # Validate checksum text with exact basename, then its digest independently.
+          python3 - <<'PY'
+          import os, pathlib, re
+          archive=os.environ['ARCHIVE']; expected=os.environ['EXPECTED_SHA']
+          checksum=pathlib.Path(archive+'.sha256').read_text(encoding='utf-8-sig').splitlines()
+          assert len(checksum)==1, 'Unexpected checksum line count'
+          m=re.fullmatch(r'([0-9a-fA-F]{64})[ \t]+\*?'+re.escape(archive),checksum[0])
+          assert m and m.group(1).lower()==expected, 'Checksum text mismatch'
+          PY
+          unzip -tq "$ARCHIVE"
+          printf 'Verified original archive SHA256: %s\n' "$actual"
+      - name: Confirm main, refuse existing release or tag, and publish exact archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$REPO"
+          cd "$RUNNER_TEMP/p2w-artifact"
+          [[ "$(sha256sum -- "$ARCHIVE" | cut -d ' ' -f 1)" == "$EXPECTED_SHA" ]]
+          [[ "$(gh api "$api/git/ref/heads/main" --jq .object.sha)" == "$COMMIT" ]]
+          [[ "$(gh api "$api/git/commits/$COMMIT" --jq .tree.sha)" == "$TREE" ]]
+          # Fail closed for auth/network/server errors, not just already-existing resources.
+          absent() {
+            local result
+            if result="$(gh api "repos/$REPO/$1" 2>&1)"; then
+              printf 'Refusing to overwrite existing %s\n' "$1" >&2
+              return 1
+            fi
+            if ! grep -Eq 'HTTP 404([[:space:])]|$)' <<<"$result"; then
+              printf 'Cannot verify absence of %s: %s\n' "$1" "$result" >&2
+              return 1
+            fi
+          }
+          absent "git/ref/tags/$TAG"
+          absent "releases/tags/$TAG"
+          cat > "$RUNNER_TEMP/p2w-v133-release-notes.md" <<'NOTES'
+          ## v1.3.3
+          
+          - 修复黑色 GameSir G7 Pro（2.4G 接收器 3537:109C）在 Windows 中仅暴露通用控制器输入时无法连接的问题。已取得该款真实玩家的连接成功反馈；首次按键识别完成后保存在本机。
+          - 保留同一物理设备身份校验、重复设备保护及断线停止逻辑，不会把普通 Xbox 手柄误绑定到 G7 Pro 体感。
+          - 1.3.2 原有 1004/XInput 路线通过自动回归，本次最终正式包尚未重新进行 1004 真机测试。
+          - 神力科莎游戏内输出仍在排查游戏白名单相关问题，暂不宣称已验证所有游戏、输出或全部手柄功能。
+          
+          完整解压 ZIP 后运行 Pad2Wheel.exe；可继续使用现有配置。无需重新安装驱动。遇到问题可导出输入诊断。
+          NOTES
+          # Atomically reserve this exact tag. POST creates only; never update/force an existing ref.
+          # If another publisher wins the race, this command fails and the workflow stops.
+          gh api --method POST "$api/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$COMMIT" --jq .object.sha | grep -Fx "$COMMIT"
+          [[ "$(gh api "$api/git/ref/tags/$TAG" --jq .object.sha)" == "$COMMIT" ]]
+          gh release create "$TAG" --repo "$REPO" --target "$COMMIT" --verify-tag --latest \
+            --title 'Pad2Wheel v1.3.3' --notes-file "$RUNNER_TEMP/p2w-v133-release-notes.md" \
+            "$ARCHIVE" "$ARCHIVE.sha256"
+      - name: Verify published release and download assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$REPO"
+          [[ "$(gh api "$api/git/ref/tags/$TAG" --jq .object.sha)" == "$COMMIT" ]]
+          gh api "$api/releases/tags/$TAG" > "$RUNNER_TEMP/p2w-v133-release.json"
+          jq -e --arg tag "$TAG" --arg a "$ARCHIVE" '
+            .tag_name == $tag and .draft == false and .prerelease == false and
+            ([.assets[].name] | sort) == ([$a,($a+".sha256")] | sort)' "$RUNNER_TEMP/p2w-v133-release.json" >/dev/null
+          [[ "$(gh api "$api/releases/latest" --jq .tag_name)" == "$TAG" ]]
+          mkdir -p "$RUNNER_TEMP/p2w-published"
+          gh release download "$TAG" --repo "$REPO" --pattern "$ARCHIVE" --pattern "$ARCHIVE.sha256" --dir "$RUNNER_TEMP/p2w-published"
+          cd "$RUNNER_TEMP/p2w-published"
+          [[ "$(sha256sum -- "$ARCHIVE" | cut -d ' ' -f 1)" == "$EXPECTED_SHA" ]]
+          cmp -- "$ARCHIVE.sha256" "$RUNNER_TEMP/p2w-artifact/$ARCHIVE.sha256"
+          jq -r .html_url "$RUNNER_TEMP/p2w-v133-release.json"
