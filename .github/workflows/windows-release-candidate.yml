@@ -1,0 +1,104 @@
+name: Build and verify Windows release candidate
+on:
+  push:
+    branches: ['release/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-release-candidate:
+    if: startsWith(github.ref, 'refs/heads/release/') || github.ref == 'refs/heads/main'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.405'
+      - name: Build exact commit and name official candidate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $commit = (git rev-parse HEAD).Trim()
+          $tree = (git rev-parse 'HEAD^{tree}').Trim()
+          if ($LASTEXITCODE -ne 0 -or $commit -ne $env:GITHUB_SHA) { throw 'Checkout identity mismatch' }
+          git diff --exit-code HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Unexpected dirty checkout' }
+          [xml]$project = Get-Content -Raw -LiteralPath .\desktop-v1\G7Pro.csproj
+          $versions = @($project.Project.PropertyGroup.Version | Where-Object { $_ })
+          if ($versions.Count -ne 1 -or $versions[0] -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a single stable version' }
+          $version = [string]$versions[0]
+          & .\desktop-v1\Publish-Windows.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Official packaging script failed' }
+          $zips = @(Get-ChildItem -LiteralPath artifacts -Filter '*.zip' -File)
+          if ($zips.Count -ne 1) { throw 'Expected one generated ZIP' }
+          $original = $zips[0]
+          $hash = (Get-FileHash -LiteralPath $original.FullName -Algorithm SHA256).Hash
+          $oldChecksum = $original.FullName + '.sha256'
+          $oldLine = (Get-Content -LiteralPath $oldChecksum -Raw).Trim()
+          if ($oldLine -ne "$hash  $($original.Name)") { throw 'Original package checksum mismatch' }
+          $newName = "Pad2Wheel-v$version-win-x64.zip"
+          $zipPath = Join-Path $original.DirectoryName $newName
+          Move-Item -LiteralPath $original.FullName -Destination $zipPath
+          Set-Content -LiteralPath ($zipPath + '.sha256') -Encoding ASCII -Value "$hash  $newName"
+          Remove-Item -LiteralPath $oldChecksum
+          if ((Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash -ne $hash) { throw 'Archive changed on rename' }
+          $extract = Join-Path $env:RUNNER_TEMP 'p2w-release-candidate'
+          Expand-Archive -LiteralPath $zipPath -DestinationPath $extract
+          $assembly = Join-Path $extract 'Pad2Wheel.dll'
+          $actual = [Diagnostics.FileVersionInfo]::GetVersionInfo($assembly).ProductVersion
+          if ($actual -ne $version -and $actual -ne "$version+$commit") { throw "Wrong release informational version: $actual" }
+          if (!(Test-Path -LiteralPath (Join-Path $extract 'G7Pro.Motion.exe'))) { throw 'Missing motion helper' }
+          $results = Join-Path $env:RUNNER_TEMP 'p2w-release-verification'
+          New-Item -ItemType Directory -Path $results | Out-Null
+          [ordered]@{
+            source_commit=$commit; source_tree=$tree; source_ref=$env:GITHUB_REF;
+            informational_version=$actual; artifact_name=$newName; artifact_sha256=$hash;
+            desktop_sha256=(Get-FileHash -LiteralPath $assembly -Algorithm SHA256).Hash;
+            motion_helper_sha256=(Get-FileHash -LiteralPath (Join-Path $extract 'G7Pro.Motion.exe') -Algorithm SHA256).Hash;
+            hardware_verified=$false; publication=$false; runner=$env:RUNNER_OS;
+          } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path artifacts 'source-identity.json') -Encoding utf8
+          "P2W_RELEASE_ZIP=$zipPath" >> $env:GITHUB_ENV
+          "P2W_RELEASE_SHA=$hash" >> $env:GITHUB_ENV
+          "P2W_RELEASE_EXTRACT=$extract" >> $env:GITHUB_ENV
+          "P2W_RELEASE_RESULTS=$results" >> $env:GITHUB_ENV
+      - name: Test the shipped extracted package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Invoke-P2WTest([string]$mode,[string]$resultFile) {
+            $exe = Join-Path $env:P2W_RELEASE_EXTRACT 'Pad2Wheel.exe'
+            $p = Start-Process -FilePath $exe -ArgumentList @($mode, ('"{0}"' -f $env:P2W_RELEASE_RESULTS)) -PassThru
+            if (!$p.WaitForExit(120000)) { $p.Kill(); throw "$mode timed out" }
+            $report = Join-Path $env:P2W_RELEASE_RESULTS $resultFile
+            if (!(Test-Path -LiteralPath $report)) { throw "$mode has no report" }
+            Get-Content -LiteralPath $report
+            if ($p.ExitCode -ne 0 -or (Get-Content -LiteralPath $report -Raw) -notmatch '(?m)^PASS') { throw "$mode failed" }
+          }
+          Invoke-P2WTest '--verify-g7-input' 'g7-input-smoke.txt'
+          Invoke-P2WTest '--verify-input-report' 'input-report-smoke.txt'
+          if ((Get-FileHash -LiteralPath $env:P2W_RELEASE_ZIP -Algorithm SHA256).Hash -ne $env:P2W_RELEASE_SHA) { throw 'Archive changed during tests' }
+          $manifest = Get-Content -LiteralPath artifacts/source-identity.json -Raw | ConvertFrom-Json
+          $manifest | Add-Member -NotePropertyName automatic_tests -NotePropertyValue @('G7 input and mapping persistence','WPF input report') -Force
+          $manifest | ConvertTo-Json | Set-Content -LiteralPath artifacts/source-identity.json -Encoding utf8
+      - name: Upload exact tested Windows ZIP (not public release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Pad2Wheel-Windows-release-candidate
+          path: |
+            artifacts/*.zip
+            artifacts/*.zip.sha256
+            artifacts/source-identity.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload verification reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Pad2Wheel-Windows-release-verification
+          path: ${{ runner.temp }}/p2w-release-verification/*.txt
+          if-no-files-found: ignore
+          retention-days: 14

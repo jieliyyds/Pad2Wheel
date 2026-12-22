@@ -16,7 +16,7 @@
     <Product>Pad2Wheel</Product>
     <AssemblyTitle>Pad2Wheel</AssemblyTitle>
     <Description>Pad2Wheel · 多源虚拟方向盘</Description>
-    <Version>1.3.2</Version>
+    <Version>1.3.3</Version>
     <PlatformTarget>x64</PlatformTarget>
     <DefaultItemExcludes>$(DefaultItemExcludes);Service/**;artifacts/**;release/**</DefaultItemExcludes>
   </PropertyGroup>

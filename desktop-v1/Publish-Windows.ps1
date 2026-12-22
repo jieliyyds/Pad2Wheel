@@ -1,4 +1,4 @@
-﻿param([switch]$WithMatrix)
+﻿param([switch]$WithMatrix, [ValidatePattern('^[0-9][0-9A-Za-z.+-]{1,95}$')][string]$PrivateInformationalVersion)
 $ErrorActionPreference = 'Stop'
 # Windows x64; no elevation, driver installers, config files or user-data directories.
 if ([Environment]::OSVersion.Platform -ne 'Win32NT' -or -not [Environment]::Is64BitOperatingSystem) { throw 'Requires Windows x64.' }
@@ -8,7 +8,12 @@ $out = Join-Path (Join-Path $repo 'artifacts') $id
 if ((Test-Path -LiteralPath $out) -or (Test-Path -LiteralPath ($out + '.zip'))) { throw 'Output already exists.' }
 & (Join-Path $PSScriptRoot 'Service\Build.ps1')
 if ($LASTEXITCODE -ne 0) { throw 'Motion service build failed.' }
-& dotnet publish (Join-Path $PSScriptRoot 'G7Pro.csproj') -c Release -r win-x64 --self-contained true -p:DebugType=None -p:DebugSymbols=false -o $out
+$versionArgs = @()
+if ($PrivateInformationalVersion) {
+    $versionArgs += "-p:InformationalVersion=$PrivateInformationalVersion"
+    $versionArgs += '-p:IncludeSourceRevisionInInformationalVersion=false'
+}
+& dotnet publish (Join-Path $PSScriptRoot 'G7Pro.csproj') -c Release -r win-x64 --self-contained true -p:DebugType=None -p:DebugSymbols=false -o $out @versionArgs
 if ($LASTEXITCODE -ne 0) { throw 'Desktop publish failed.' }
 foreach ($name in 'Pad2Wheel.exe','G7Pro.Motion.exe','Pad2Wheel.dll','Pad2Wheel.deps.json','Pad2Wheel.runtimeconfig.json','QRCoder.dll','coreclr.dll','PresentationFramework.dll') {
     if (-not (Test-Path -LiteralPath (Join-Path $out $name) -PathType Leaf)) { throw "Missing file: $name" }
@@ -37,7 +42,6 @@ foreach ($pack in $packs) {
     if (-not $found) { throw "Missing package notice: $pack" }
 }
 Copy-Item -LiteralPath (Join-Path $repo 'docs\WINDOWS-SETUP.md') -Destination $out
-Copy-Item -LiteralPath (Join-Path $repo 'docs\G7-V2-INTERNAL.md') -Destination $out
 Set-Content -LiteralPath (Join-Path $out 'Try-First-Run.cmd') -Encoding ASCII -Value '@echo off','start "" "%~dp0Pad2Wheel.exe" --try-first-run'
 if ($WithMatrix) {
     $matrix = Join-Path $out 'Matrix'

@@ -209,6 +209,7 @@ internal sealed partial class MainWindow
         {
             if(dead||busy)return;
             scan?.Cancel(); var request=new CancellationTokenSource();scan=request;
+            if (!verifying) inputReport.CapturePreflightFailure();
             loading=true;Draw();
             try
             {
@@ -216,6 +217,7 @@ internal sealed partial class MainWindow
                     verifying?Array.Empty<(string Name,string Desc)>():ReadHomeExternalInventory(saved)),request.Token);
                 if(dead||scan!=request)return;
                 external=ports;found=now;loading=false;
+                if (!verifying) inputReport.CapturePreflight(now);
                 var proposed=Offer(selected);
                 if(pending!=null)
                 {
@@ -229,7 +231,7 @@ internal sealed partial class MainWindow
                 if(auto && picked!=null && !reselect) {auto=false;_=Dispatcher.InvokeAsync(()=>Confirm());}
             }
             catch(OperationCanceledException){}
-            catch{if(!dead&&scan==request){loading=false;found=null;picked=null;message="设备读取未完成。请重新检测。";Draw();}}
+            catch{if(!dead&&scan==request){if (!verifying) inputReport.CapturePreflightFailure();loading=false;found=null;picked=null;message="设备读取未完成。请重新检测。";Draw();}}
             finally{if(scan==request)scan=null;request.Dispose();}
         }
         async void Confirm()
@@ -239,8 +241,10 @@ internal sealed partial class MainWindow
             busy=true;Draw();
             try
             {
+                if (!verifying) inputReport.CapturePreflightFailure();
                 var now=await Task.Run(()=>Probe(CancellationToken.None));
                 if(dead)return;
+                if (!verifying) inputReport.CapturePreflight(now);
                 if(plan==ConnectPlan.Saved)store.VerifyDevicesUnchanged(saved);
                 if(topology!=generation || ConnectionPlan.Resolve(plan,layout,now)!=expected)
                 {found=now;picked=null;reselect=true;message="输入已变化。请重新选择，没有启动。";return;}

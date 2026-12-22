@@ -503,12 +503,19 @@ internal sealed partial class MainWindow : Window
         Add(protection, Action("恢复全局默认设置", ResetPreferences), 23, 97, 177, 34);
         Add(protection, Action("彻底卸载体感服务", RemoveService), 216, 97, 177, 34);
         Add(protection, Action("安全停止并退出", Close), 409, 97, 177, 34);
+        if(G7CaptureStorage.Exists(Diagnostics.Root))
+            Add(protection, Action("重新识别 G7 按键", () =>
+            {
+                if(engine.Busy || changingHost || clearing){Banner("请先安全停止，重新识别尚未开始。");return;}
+                try{G7CaptureStorage.Clear(Diagnostics.Root);Rebuild();Banner("已清除本机 G7 按键识别。下次连接时重新识别。");}
+                catch(Exception error){Banner(Engine.Friendly(error));}
+            }),602,97,177,34);
         StretchPanel(protection,.33);
         AnchorY((FrameworkElement)protection.Parent,.67);
         Lower(protection,97,.25);
         AnchorY(master,.16);
         if (store.Skipped > 0)
-            Add(protection, Text($"已保留并跳过 {store.Skipped} 个无法识别的配置文件。", 14, colors.Warm), 631, 99, 461, 31);
+            Add(protection, Text($"已保留并跳过 {store.Skipped} 个无法识别的配置文件。", 14, colors.Warm), 798, 99, 300, 31);
         AddUpdates();
     }
 
@@ -615,6 +622,9 @@ internal sealed partial class MainWindow : Window
             catch (Exception error) { Block(InputFault.AdminRejected); Banner(Engine.Friendly(error)); }
             return;
         }
+        // Only the selected, elevated 109C route may request capture. No motion
+        // service or vJoy is opened until the mapping has been completed.
+        if(chosen is {Product:0x109C} && !Prepare109CControls(chosen))return;
         StartAndOfferDashboard();
     }
 

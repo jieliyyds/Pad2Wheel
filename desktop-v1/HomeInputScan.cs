@@ -10,7 +10,7 @@ internal sealed record HomeInputTicket(HomeInputKind Kind, string Root = null, u
 internal sealed record HomeInputRow(HomeInputKind Kind, string Title, string Status, HomeInputTicket Ticket = null);
 internal sealed record HomeReceiver(ushort Product, string Root);
 internal sealed record HomeInputScan(HomeReceiver[] Receivers, int[] Slots, bool Complete, string Proven109C,
-    bool HasAnotherXbox, string Detail = "")
+    bool HasAnotherXbox, string Detail = "", GameInputProbeSummary GameInputProbe = null, InputFault ProbeFault = InputFault.None)
 {
     internal static HomeInputScan Read(CancellationToken cancel, bool gameInput = true, bool xinput = true,
         Func<UserIssue, string> describeIssue = null)
@@ -20,24 +20,27 @@ internal sealed record HomeInputScan(HomeReceiver[] Receivers, int[] Slots, bool
         try { if (xinput) slots = Enumerable.Range(0, 4).Where(i => Pad.ReadSlot((uint)i).HasValue).ToArray(); }
         catch (UserIssue) { } // Optional Xbox path must not veto a proven 109C.
         string fingerprint = null, issue = "";
+        GameInputProbeSummary summary = null;
+        InputFault fault = InputFault.None;
         if (valid && gameInput && receivers.Count(r => r.Product == 0x109C) == 1)
         {
             try
             {
-                using var target = G7GameInput.Open(cancel);
+                using var target = G7GameInput.Open(cancel, report => summary = report, allowUnmapped:true);
                 fingerprint = target.Fingerprint;
             }
-            catch (UserIssue e) { issue = describeIssue?.Invoke(e) ?? e.Message; }
+            catch (UserIssue e) { fault = InputReport.Classify(e, InputPhase.ChannelBinding); issue = describeIssue?.Invoke(e) ?? e.Message; }
         }
-        return new(receivers, slots, valid, fingerprint, other, issue);
+        return new(receivers, slots, valid, fingerprint, other, issue, summary, fault);
     }
 
+    internal bool GenericCaptureNeeded => GameInputProbe?.Endpoints.Any(e=>e.Result==GameInputEndpointResult.GenericCaptureRequired)==true;
     internal HomeInputRow[] Rows(bool phoneMotion, bool phoneDashboard, bool advanced, bool savedPhoneWithPad = false)
     {
         var rows = new List<HomeInputRow>();
         var g7 = G7();
         rows.Add(new(HomeInputKind.G7, "G7 Pro",
-            g7?.Product == 0x109C ? "已找到 2.4G 接收器，已读取油刹和按键。启动后检查体感。" :
+            g7?.Product == 0x109C ? GenericCaptureNeeded ? "已找到兼容输入接口；首次启动需识别按键。" : "已找到 2.4G 接收器及可读输入接口。启动后检查体感。" :
             g7 != null ? "已找到 2.4G 接收器和单只手柄。启动后检查体感。" : G7Status(),
             g7));
         // A single generic XInput slot alone identifies no model. Do not claim it
@@ -71,7 +74,7 @@ internal sealed record HomeInputScan(HomeReceiver[] Receivers, int[] Slots, bool
         var g7 = G7();
         if (Receivers.Length > 0)
         {
-            var status = g7?.Product == 0x109C ? "已读取油门、刹车、按键；启动时检查体感。" :
+            var status = g7?.Product == 0x109C ? GenericCaptureNeeded ? "已找到兼容输入接口；首次启动需识别按键。" : "已找到可读输入接口；启动时检查体感。" :
                 g7 != null ? "接收器与手柄已对应；启动时检查体感。" : G7Status();
             for (int i = 0; i < Receivers.Length; i++)
             {

@@ -128,7 +128,22 @@ internal static partial class Verification
         }
         Require(retained.OrderBy(x => x).SequenceEqual(released.OrderBy(x => x)), "all acquired references are either transferred once or released once");
         Require(G7GameInput.VerifyDiscoveryKinds(),
-            "discovery mask, callback cleanup, precise empty/metadata/topology reports, and exact 109C Gamepad matching");
+            "discovery mask, callback cleanup, precise empty/metadata/topology reports, and physical 109C Gamepad matching, alias endpoint IDs, no arbitrary pairing");
+        // Exact production selector eligibility with injected, already validated scan proof;
+        // no hardware, UI automation, registry, or driver output required.
+        var candidate = new HomeReceiver(0x109C, fingerprint);
+        bool Select(HomeInputScan scan) =>
+            ConnectionPlan.Resolve(ConnectPlan.G7, DeviceMap.Default, scan) is not null;
+        Require(Select(new([candidate],[],true,fingerprint,false)) &&
+            !Select(new([candidate],[],true,null,false)) &&
+            !Select(new([candidate],[],true,TargetIdentity.Fingerprint(Instance(0x109C,"B")),false)) &&
+            !Select(new([candidate,new(0x109C, "other")],[],true,fingerprint,false)),
+            "109C picker opens only on the single verified physical proof");
+        var oldReceiver = new HomeReceiver(0x1004,"fixture");
+        Require(Select(new([oldReceiver],[0],true,null,false)) &&
+            !Select(new([oldReceiver],[0,1],true,null,false)) &&
+            !Select(new([oldReceiver],[0],true,null,true)),
+            "1004 picker keeps the original single-slot guard");
         Require(G7GameInput.ExpectedX64Layout(), "v3 public GameInput output and PnP structure widths");
         Require(G7GameInput.Decode(0x400 | 0x8 | 0x200, 1f, 0.5f, out var simultaneous) &&
             simultaneous.Throttle == 128 && simultaneous.Brake == 255 && simultaneous.Buttons == ((1u << 4) | (1u << 1) | (1u << 13)),
