@@ -10,6 +10,17 @@ internal static class Program
     private static int Main(string[] args)
     {
         var app = new Application();
+        if (args is ["--verify-flydigi-134",var labResults]) return Verification.VerifyFlydigi134(labResults);
+        if (args is ["--flydigi-lab"])
+        {
+            using var labLease=new NormalInstance();
+            if(!labLease.Acquire())
+            {
+                MessageBox.Show(NormalInstance.AlreadyRunning,"Pad2Wheel 飞智实验");
+                return 1;
+            }
+            return app.Run(new FlydigiLabWindow());
+        }
         // Separate, read-only walkthrough; no real user profile, hotkey, pairing or driving.
         if (args is ["--verify-game-catalog-ui",var catalogResults]) return Verification.VerifyGameCatalogUi(catalogResults);
         if (args is ["--verify-g7-input",var g7Results]) return Verification.VerifyG7Input(g7Results);

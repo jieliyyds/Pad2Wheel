@@ -1,9 +1,10 @@
-﻿param([switch]$WithMatrix, [ValidatePattern('^[0-9][0-9A-Za-z.+-]{1,95}$')][string]$PrivateInformationalVersion)
+﻿param([switch]$WithMatrix, [switch]$WithFlydigiLab, [ValidatePattern('^[0-9][0-9A-Za-z.+-]{1,95}$')][string]$PrivateInformationalVersion)
 $ErrorActionPreference = 'Stop'
 # Windows x64; no elevation, driver installers, config files or user-data directories.
 if ([Environment]::OSVersion.Platform -ne 'Win32NT' -or -not [Environment]::Is64BitOperatingSystem) { throw 'Requires Windows x64.' }
 $repo = Split-Path -Parent $PSScriptRoot
-$id = 'Pad2Wheel-G7-V2-internal-win-x64-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0,8)
+$stem = if ($WithFlydigiLab) { 'Pad2Wheel-1.3.4-Flydigi-Lab-win-x64-' } else { 'Pad2Wheel-G7-V2-internal-win-x64-' }
+$id = $stem + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0,8)
 $out = Join-Path (Join-Path $repo 'artifacts') $id
 if ((Test-Path -LiteralPath $out) -or (Test-Path -LiteralPath ($out + '.zip'))) { throw 'Output already exists.' }
 & (Join-Path $PSScriptRoot 'Service\Build.ps1')
@@ -50,6 +51,29 @@ if ($WithMatrix) {
     if (-not (Test-Path -LiteralPath (Join-Path $matrix 'Pad2Wheel.Matrix.exe') -PathType Leaf)) { throw 'Missing Matrix adapter.' }
     Copy-Item -LiteralPath (Join-Path $repo 'tools\MatrixBridge\Start-Matrix.cmd') -Destination $out
     Copy-Item -LiteralPath (Join-Path $repo 'docs\MATRIX-PREVIEW.md') -Destination $out
+}
+if ($WithFlydigiLab) {
+    $vendorZip = Join-Path (Join-Path $repo 'artifacts') ($id + '.SDL-download.zip')
+    $expected = '588b600ed82e64e32848b415d45f7f521f799a28a1c1964587e19c62db67b4bb'
+    try {
+        $src = 'https://github.com/libsdl-org/SDL/releases/download/preview-3.5.2/SDL3-3.5.2-win32-x64.zip'
+        Invoke-WebRequest -UseBasicParsing -Uri $src -OutFile $vendorZip
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $vendorZip).Hash -ne $expected) {
+            throw 'Pinned official SDL 3.5.2 ZIP does not match its expected SHA256.'
+        }
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $archive = [IO.Compression.ZipFile]::OpenRead($vendorZip)
+        try {
+            $files = @($archive.Entries | Where-Object { $_.Name -ceq 'SDL3.dll' })
+            if ($files.Count -ne 1) { throw 'Wrong SDL archive layout.' }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($files[0],(Join-Path $out 'SDL3.dll'))
+        } finally { $archive.Dispose() }
+        Copy-Item -LiteralPath (Join-Path $repo 'docs\SDL3-LICENSE.txt') -Destination $notices
+        Copy-Item -LiteralPath (Join-Path $repo 'docs\FLYDIGI-134-LAB.md') -Destination $out
+        Set-Content -LiteralPath (Join-Path $out 'Start-Flydigi-Lab.cmd') -Encoding ASCII -Value '@echo off','start "" "%~dp0Pad2Wheel.exe" --flydigi-lab'
+    } finally {
+        if (Test-Path -LiteralPath $vendorZip) { [IO.File]::Delete($vendorZip) }
+    }
 }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = $out + '.zip'

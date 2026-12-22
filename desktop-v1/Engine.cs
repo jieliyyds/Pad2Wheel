@@ -29,6 +29,9 @@ internal sealed record StopReport(bool Neutral, bool Service, bool Released, str
 internal sealed class Engine(InputReport inputReport = null, Action preflightFixture = null,
     Func<ChannelSetup,bool,(IMotionSource Motion,InputMixer Mixer)> channelsFixture = null, string diagnosticRoot = null)
 {
+    // Both the driver engine and the opt-in Flydigi probe protect native device use
+    // against concurrent acquisition by an older release or another Windows session.
+    internal const string ControlMutexName = @"Global\OpenBot.G7ProWheelM1.Control";
     internal readonly RaceHub Race = new();
     private readonly ConcurrentQueue<string> requests = new();
     private CancellationTokenSource cancellation;
@@ -97,7 +100,7 @@ internal sealed class Engine(InputReport inputReport = null, Action preflightFix
 
     private StopReport Run(bool wireless, ChannelSetup setup, CancellationToken token)
     {
-        using var exclusion = new Mutex(false, @"Global\OpenBot.G7ProWheelM1.Control");
+        using var exclusion = new Mutex(false, ControlMutexName);
         bool held;
         try { held = exclusion.WaitOne(0); }
         catch (AbandonedMutexException) { held = true; }

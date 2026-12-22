@@ -19,6 +19,10 @@ internal sealed record ChannelSetup(
     internal const string G7ProMotion = "g7pro-imu";
     internal const string XInputTriggers = "xinput-triggers";
     internal const string XInputButtons = "xinput-buttons";
+    internal const string FlydigiMotion = "flydigi-lab-native-imu";
+    internal const string FlydigiTriggers = "flydigi-lab-native-triggers";
+    internal const string FlydigiButtons = "flydigi-lab-native-buttons";
+    internal static readonly ChannelSetup FlydigiLab = new(FlydigiMotion,FlydigiTriggers,FlydigiButtons);
     internal static readonly ChannelSetup Default = new();
 }
 
@@ -107,6 +111,14 @@ internal static class Channels
         CancellationToken openCancellation = default)
     {
         setup ??= ChannelSetup.Default;
+        if (setup.Steering == ChannelSetup.FlydigiMotion)
+        {
+            // Do not stitch the motion stream to a separately-selected Xbox pad.
+            if (!wireless || setup != ChannelSetup.FlydigiLab)
+                throw new UserIssue("飞智实验只能使用同一只接收器的转向、扳机和按键；未启动。");
+            var source = new FlydigiMotionSource();
+            return (source,new InputMixer(source.Triggers,source.Keys));
+        }
         XInputPad pad = testPad;
         // Only the saved-plan flow sets this after fresh device proof and a successful
         // disk compare. The narrow single-preset gates below are unchanged.
