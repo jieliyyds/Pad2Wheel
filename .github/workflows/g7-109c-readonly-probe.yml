@@ -1,0 +1,67 @@
+name: G7 109C read-only diagnostic Windows smoke
+on:
+  push:
+    branches: ['lab/g7-109c-readonly-probe']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/lab/g7-109c-readonly-probe'
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.405'
+      - name: Build and verify standalone read-only diagnostic
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $project = "tools/g7-109c-readonly-probe/Probe.csproj"
+          dotnet build $project -c Release
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          dotnet publish $project -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -o out
+          if ($LASTEXITCODE -ne 0) { throw 'Publish failed' }
+          $exe = (Resolve-Path out/Pad2Wheel-G7-ReadOnly-Probe.exe).Path
+          & $exe --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Aggregate self-test failed' }
+          $start = [Diagnostics.ProcessStartInfo]::new()
+          $start.FileName = $exe
+          $start.UseShellExecute = $false
+          $start.RedirectStandardInput = $true
+          $start.RedirectStandardOutput = $true
+          $start.RedirectStandardError = $true
+          $start.StandardOutputEncoding = [Text.Encoding]::UTF8
+          $p = [Diagnostics.Process]::Start($start)
+          $p.StandardInput.WriteLine('')
+          $p.StandardInput.WriteLine('')
+          $p.StandardInput.Close()
+          $stdout = $p.StandardOutput.ReadToEndAsync()
+          $stderr = $p.StandardError.ReadToEndAsync()
+          if (!$p.WaitForExit(60000)) { $p.Kill(); throw 'No-device smoke timed out' }
+          Write-Host ($stdout.GetAwaiter().GetResult())
+          Write-Host ($stderr.GetAwaiter().GetResult())
+          if ($p.ExitCode -ne 0) { throw 'No-device startup failed' }
+          $reports = @(Get-ChildItem out -Filter 'G7-109C-诊断-*.txt')
+          if ($reports.Count -ne 1) { throw 'Expected one local report' }
+          $report = Get-Content -LiteralPath $reports[0].FullName -Raw
+          if (!$report.Contains('probe_stopped=未发现 109C 接收器。')) { throw 'Unexpected no-device report' }
+          Write-Host 'No-device ordinary-user path PASS'
+          Remove-Item -LiteralPath $reports[0].FullName
+          $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+          "$hash  Pad2Wheel-G7-ReadOnly-Probe.exe" | Set-Content out/Pad2Wheel-G7-ReadOnly-Probe.exe.sha256
+          [ordered]@{commit=$env:GITHUB_SHA; self_test=$true; windows_no_device=$true; hardware_test=$false; artifact_sha256=$hash} | ConvertTo-Json | Set-Content out/source-identity.json
+      - name: Store tested file without publishing a release
+        uses: actions/upload-artifact@v4
+        with:
+          name: G7-109C-ReadOnly-Probe-tested
+          path: |
+            out/Pad2Wheel-G7-ReadOnly-Probe.exe
+            out/Pad2Wheel-G7-ReadOnly-Probe.exe.sha256
+            out/source-identity.json
+          retention-days: 7
+          if-no-files-found: error
