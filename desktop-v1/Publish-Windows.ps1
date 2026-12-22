@@ -42,7 +42,6 @@ foreach ($pack in $packs) {
     if (-not $found) { throw "Missing package notice: $pack" }
 }
 Copy-Item -LiteralPath (Join-Path $repo 'docs\WINDOWS-SETUP.md') -Destination $out
-Copy-Item -LiteralPath (Join-Path $repo 'docs\G7-V2-INTERNAL.md') -Destination $out
 Set-Content -LiteralPath (Join-Path $out 'Try-First-Run.cmd') -Encoding ASCII -Value '@echo off','start "" "%~dp0Pad2Wheel.exe" --try-first-run'
 if ($WithMatrix) {
     $matrix = Join-Path $out 'Matrix'
