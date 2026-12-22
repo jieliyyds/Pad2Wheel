@@ -17,7 +17,7 @@ internal enum InputFault
     XInputAbsent, XInputMultiple, G7Receiver, G7Mode, G7MotionUnavailable,
     GameInputUnavailable, GameInputNoMatch, GameInputAmbiguous, GameInputNotReady, GameInputIdentityError,
     MotionPaused, InputsPaused, Cleanup,
-    GameInputNoConnectedCallback, GameInputTopologyRejected
+    GameInputNoConnectedCallback, GameInputTopologyRejected, GameInputMissingGamepad
 }
 internal sealed record InputAttempt(int Schema, string Build, InputRunRoute Route, InputPhase Phase,
     InputResult Result, InputFault Fault = InputFault.None, bool VJoyChecked = false,
@@ -32,6 +32,26 @@ internal sealed class InputReport(Profiles profiles)
     private readonly object sync = new();
     private readonly InputAttempt earlier = profiles?.ReadInputAttempt();
     private InputAttempt current;
+    // Only sanitized scalar values; never retain scanner tickets, paths or roots.
+    private string[] latestPreflight;
+    internal void CapturePreflightFailure()
+    { lock (sync) latestPreflight = ["本次首页检测未完成；未确认输入或输出。"]; }
+    internal void CapturePreflight(HomeInputScan scan)
+    {
+        var lines = new List<string> { "本次首页检测（不是启动/输出结果）：",
+            $"USB 枚举完成：{scan.Complete}；G7 候选：{scan.Receivers.Length}；XInput 可读槽位：{scan.Slots.Length}",
+            "G7 物理型号：" + string.Join(", ", scan.Receivers.Select(r => $"3537:{r.Product:X4}").Distinct()),
+            "G7 油刹按键确认：" + (scan.G7() != null ? "是" : "否") };
+        if (scan.ProbeFault != InputFault.None)
+            lines.Add($"GameInput 检测原因：{FaultText(scan.ProbeFault)} [{scan.ProbeFault}]");
+        if (scan.GameInputProbe is { } probe)
+        {
+            lines.Add($"GameInput 通知：{probe.Callbacks}；已连接：{probe.Connected}；无元数据：{probe.MetadataRejected}；已验证：{probe.Proven}");
+            foreach (var e in probe.Endpoints)
+                lines.Add($"GameInput 候选 VID:PID={e.Vendor:X4}:{e.Product:X4} kinds=0x{e.Kinds:X8}；{e.Result}");
+        }
+        lock (sync) latestPreflight = lines.ToArray();
+    }
 
     internal static readonly string Build = ValidBuild(
         Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion)
@@ -177,7 +197,8 @@ internal sealed class InputReport(Profiles profiles)
         InputFault.GameInputUnavailable => "XInput 未读到 G7，当前 Windows 的 GameInput v3 不可用。",
         InputFault.GameInputNoMatch => "XInput 未读到 G7，GameInput 也没有确认可配对的原装 G7 接收器。",
         InputFault.GameInputNoConnectedCallback => "GameInput 枚举期间未收到已连接的控制器通知；还没到物理接收器核对。",
-        InputFault.GameInputTopologyRejected => "GameInput 看到了 G7 接收器，但没能核对到同一只实体设备和对应驱动。",
+        InputFault.GameInputTopologyRejected => "GameInput 找到了输入候选，但未核对出 109C 实体接收器和对应驱动。",
+        InputFault.GameInputMissingGamepad => "已核对到 109C 实体接收器，但输入没有标准 Gamepad 能力，未映射油刹。",
         InputFault.GameInputAmbiguous => "GameInput 匹配到多只 G7，无法安全选定对象。",
         InputFault.GameInputIdentityError => "GameInput 无法核对接收器的物理连接。",
         InputFault.GameInputNotReady => "GameInput 已确认 G7 接收器，但未读到有效的按键和油刹。",
@@ -228,6 +249,7 @@ internal sealed class InputReport(Profiles profiles)
             "已保存转向来源：" + SourceText(assigned),
             ""
         };
+        lock (sync) if (latestPreflight != null) { lines.AddRange(latestPreflight); lines.Add(""); }
         InputAttempt attempt = now ?? (Valid(earlier) ? earlier : null);
         if (now == null) lines.Add("本次打开软件尚未启动；这里不会把其他文件夹的日志算作本次失败。");
         if (attempt != null)

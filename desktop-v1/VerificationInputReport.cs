@@ -24,6 +24,16 @@ internal static partial class Verification
             var lab = new Profiles(Path.Combine(folder, "diag-"+Guid.NewGuid().ToString("N")));
             var recorder = new InputReport(lab);
             Check(recorder.Preview(InputRunRoute.G7, null).Contains("本次打开软件尚未启动"), "No stale telemetry invented before clicking start");
+            recorder.CapturePreflight(new HomeInputScan(
+                [new HomeReceiver(0x109C, @"USB\VID_3537&PID_109C\fixture-secret-serial")], [], true, null, false,
+                "raw fixture message must not leak",
+                new(2,2,0,[new(0x045E,0x02FF,0x40000,GameInputEndpointResult.UnprovenTopology),
+                    new(0x3537,0x109C,2,GameInputEndpointResult.MissingGamepad)],0),InputFault.GameInputMissingGamepad));
+            var blockedBeforeStart=recorder.Preview(InputRunRoute.G7,null);
+            Check(blockedBeforeStart.Contains("本次首页检测") && blockedBeforeStart.Contains("045E:02FF") &&
+                blockedBeforeStart.Contains("kinds=0x00040000") && blockedBeforeStart.Contains("GameInputMissingGamepad") &&
+                !blockedBeforeStart.Contains("fixture-secret-serial") && !blockedBeforeStart.Contains("raw fixture message"),
+                "Pre-start diagnostic records current candidate metadata without exporting raw paths/serials");
             recorder.Block(InputRunRoute.Phone, InputFault.WaitingForPair);
             Check(recorder.Current is { Result:InputResult.Blocked, Phase:InputPhase.StartGate, Fault:InputFault.WaitingForPair }
                 && lab.ReadInputAttempt() == recorder.Current, "Blocked click has a real stage and can be reopened");

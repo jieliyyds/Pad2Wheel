@@ -10,7 +10,7 @@ internal sealed record HomeInputTicket(HomeInputKind Kind, string Root = null, u
 internal sealed record HomeInputRow(HomeInputKind Kind, string Title, string Status, HomeInputTicket Ticket = null);
 internal sealed record HomeReceiver(ushort Product, string Root);
 internal sealed record HomeInputScan(HomeReceiver[] Receivers, int[] Slots, bool Complete, string Proven109C,
-    bool HasAnotherXbox, string Detail = "")
+    bool HasAnotherXbox, string Detail = "", GameInputProbeSummary GameInputProbe = null, InputFault ProbeFault = InputFault.None)
 {
     internal static HomeInputScan Read(CancellationToken cancel, bool gameInput = true, bool xinput = true,
         Func<UserIssue, string> describeIssue = null)
@@ -20,16 +20,18 @@ internal sealed record HomeInputScan(HomeReceiver[] Receivers, int[] Slots, bool
         try { if (xinput) slots = Enumerable.Range(0, 4).Where(i => Pad.ReadSlot((uint)i).HasValue).ToArray(); }
         catch (UserIssue) { } // Optional Xbox path must not veto a proven 109C.
         string fingerprint = null, issue = "";
+        GameInputProbeSummary summary = null;
+        InputFault fault = InputFault.None;
         if (valid && gameInput && receivers.Count(r => r.Product == 0x109C) == 1)
         {
             try
             {
-                using var target = G7GameInput.Open(cancel);
+                using var target = G7GameInput.Open(cancel, report => summary = report);
                 fingerprint = target.Fingerprint;
             }
-            catch (UserIssue e) { issue = describeIssue?.Invoke(e) ?? e.Message; }
+            catch (UserIssue e) { fault = InputReport.Classify(e, InputPhase.ChannelBinding); issue = describeIssue?.Invoke(e) ?? e.Message; }
         }
-        return new(receivers, slots, valid, fingerprint, other, issue);
+        return new(receivers, slots, valid, fingerprint, other, issue, summary, fault);
     }
 
     internal HomeInputRow[] Rows(bool phoneMotion, bool phoneDashboard, bool advanced, bool savedPhoneWithPad = false)
