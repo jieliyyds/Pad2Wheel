@@ -15,7 +15,7 @@ namespace G7Pro
     // Never call Windows hardware or modify a real installation in these tests.
 
     internal static class ServiceAccess { internal static void Run(params string[] args) => throw new NotSupportedException(); }
-    internal static class Diagnostics { internal static void Write(string text, Exception error = null, string root = null) { } }
+    internal static class Diagnostics { internal static string Root => throw new NotSupportedException(); internal static void Write(string text, Exception error = null, string root = null) { } }
 
     internal static partial class Verification
     {

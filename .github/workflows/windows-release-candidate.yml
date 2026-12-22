@@ -84,6 +84,14 @@ jobs:
           $manifest = Get-Content -LiteralPath artifacts/source-identity.json -Raw | ConvertFrom-Json
           $manifest | Add-Member -NotePropertyName automatic_tests -NotePropertyValue @('G7 input and mapping persistence','WPF input report') -Force
           $manifest | ConvertTo-Json | Set-Content -LiteralPath artifacts/source-identity.json -Encoding utf8
+      - name: Run source-level G7 input and update rules
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet run --project tests/Phone/PhoneTests.csproj -c Release -- --g7-input
+          if ($LASTEXITCODE -ne 0) { throw 'G7 input source tests failed' }
+          dotnet run --project tests/Phone/PhoneTests.csproj -c Release --no-build -- --update-check
+          if ($LASTEXITCODE -ne 0) { throw 'Update check source tests failed' }
       - name: Upload exact tested Windows ZIP (not public release)
         uses: actions/upload-artifact@v4
         with:
