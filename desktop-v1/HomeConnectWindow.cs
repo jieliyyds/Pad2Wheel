@@ -157,6 +157,10 @@ internal sealed partial class MainWindow
                 var id=row.Kind switch {HomeInputKind.G7=>ConnectPlan.G7,HomeInputKind.Xbox=>ConnectPlan.PhoneXbox,_=>ConnectPlan.Phone};
                 Entry(inventory,row.Title,row.Status,()=>
                 {
+                    if(row.Kind==HomeInputKind.G7EightK)
+                    {
+                        G7EightKProbe.Show(dialog, row.Ticket.Root); return;
+                    }
                     if(row.Kind!=HomeInputKind.Xbox)
                     {
                         // An explicit single-device shortcut never adds a second

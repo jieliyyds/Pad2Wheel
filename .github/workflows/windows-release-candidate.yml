@@ -81,9 +81,10 @@ jobs:
           Invoke-P2WTest '--verify-g7-input' 'g7-input-smoke.txt'
           Invoke-P2WTest '--verify-input-report' 'input-report-smoke.txt'
           Invoke-P2WTest '--verify-game-catalog-ui' 'game-catalog-ui.txt'
+          Invoke-P2WTest '--verify-8k-probe' 'g7-8k-probe-smoke.txt'
           if ((Get-FileHash -LiteralPath $env:P2W_RELEASE_ZIP -Algorithm SHA256).Hash -ne $env:P2W_RELEASE_SHA) { throw 'Archive changed during tests' }
           $manifest = Get-Content -LiteralPath artifacts/source-identity.json -Raw | ConvertFrom-Json
-          $manifest | Add-Member -NotePropertyName automatic_tests -NotePropertyValue @('G7 input and mapping persistence','WPF input report','WPF game catalogue') -Force
+          $manifest | Add-Member -NotePropertyName automatic_tests -NotePropertyValue @('G7 input and mapping persistence','Expanded WPF input report','WPF game catalogue','8K probe report guard (synthetic)') -Force
           $manifest | ConvertTo-Json | Set-Content -LiteralPath artifacts/source-identity.json -Encoding utf8
       - name: Run source-level G7 input and update rules
         shell: pwsh
@@ -95,6 +96,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Update check source tests failed' }
           dotnet run --project tests/Phone/PhoneTests.csproj -c Release --no-build -- --game-catalog
           if ($LASTEXITCODE -ne 0) { throw 'Game catalogue source tests failed' }
+          dotnet run --project tests/Phone/PhoneTests.csproj -c Release --no-build
+          if ($LASTEXITCODE -ne 0) { throw 'Full source regression failed' }
       - name: Upload exact tested Windows ZIP (not public release)
         uses: actions/upload-artifact@v4
         with:

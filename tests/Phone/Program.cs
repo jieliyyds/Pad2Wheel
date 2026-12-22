@@ -91,6 +91,7 @@ namespace G7Pro
             TestChanges();
             TestGameCatalog();
             await TestUpdateCheck();
+            Require(InputDiagnosticInventory.VerifyFixtures(), "Unknown controller VID/PID, PnP topology and privacy diagnostic fixtures");
             TestProviderContract();
             TestG7Input();
             TestRace();

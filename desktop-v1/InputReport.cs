@@ -243,7 +243,7 @@ internal sealed class InputReport(Profiles profiles)
         _ => "未确认"
     };
 
-    internal string Preview(InputRunRoute assigned, Telemetry t)
+    internal string Preview(InputRunRoute assigned, Telemetry t, string[] liveEvidence = null)
     {
         InputAttempt now = Current;
         var lines = new List<string> {
@@ -254,6 +254,7 @@ internal sealed class InputReport(Profiles profiles)
             ""
         };
         lock (sync) if (latestPreflight != null) { lines.AddRange(latestPreflight); lines.Add(""); }
+        if(liveEvidence != null) { lines.AddRange(liveEvidence); lines.Add(""); }
         InputAttempt attempt = now ?? (Valid(earlier) ? earlier : null);
         if (now == null) lines.Add("本次打开软件尚未启动；这里不会把其他文件夹的日志算作本次失败。");
         if (attempt != null)
@@ -278,7 +279,7 @@ internal sealed class InputReport(Profiles profiles)
                 lines.Add("预览当时的状态：" + (t.Live ? "正在向游戏输出" : t.Fresh ? "有输入，当前未输出" : "当前无有效输入或服务已停止"));
         }
         lines.Add("");
-        lines.Add("不含原日志、设备序列号、用户名、目录、网络地址、按键数值或游戏配置。不联网发送。");
+        lines.Add("不含原日志、设备序列号、用户名、目录、网络地址、任意原始设备名称、按键数值或游戏配置。不联网发送。");
         return string.Join(Environment.NewLine, lines) + Environment.NewLine;
     }
 

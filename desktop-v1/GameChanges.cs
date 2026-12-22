@@ -73,7 +73,7 @@ internal static partial class GameConfig
         SafePath(Path.GetDirectoryName(path));
         if (restore is not null)
             throw new InvalidOperationException("本版保留历史备份，不覆盖式还原游戏配置。");
-        if (!Path.GetFileName(path).Equals(FileName(game), StringComparison.OrdinalIgnoreCase) || axes is <1 or >7)
+        if (!IsConfigurationFile(game,path) || axes is <1 or >7)
             throw new InvalidOperationException("配置文件名无效，或未勾选方向盘轴。");
         var before = ReadFile(path);
         var after = Rewrite(game,before,axes);
@@ -84,7 +84,7 @@ internal static partial class GameConfig
     // Require identical bytes to the preview even if Steam or another editor wrote after review.
     internal static bool Commit(Preview plan, Func<string,bool> running = null)
     {
-        if (plan.Restore is not null || plan.Axes is <1 or >7 ||
+        if (plan.Restore is not null || plan.Axes is <1 or >7 || !IsConfigurationFile(plan.Game,plan.Path) ||
             !Rewrite(plan.Game,plan.Before,plan.Axes).AsSpan().SequenceEqual(plan.After))
             throw new InvalidOperationException("只能写入已预览的方向盘轴，不能覆盖整份配置。");
         running ??= Running;

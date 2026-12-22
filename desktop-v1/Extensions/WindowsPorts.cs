@@ -51,7 +51,22 @@ internal static class WindowsPorts
         }
         catch { handle.Dispose(); throw; }
     }
-    internal static IEnumerable<(string Key,string Path)> Hid()
+    // Keep the generic provider policy unchanged; only the explicitly requested
+    // 8K verification may examine the exact 10FC paths with IG collections.
+    internal static bool IsEightKPath(string path)
+    {
+        const string product = @"\\?\HID#VID_3537&PID_10FC";
+        return path.Length > product.Length && path.StartsWith(product,StringComparison.OrdinalIgnoreCase) &&
+            path[product.Length] is '&' or '#';
+    }
+    internal static bool AllowedHidPath(string path, bool onlyEightK = false)
+    {
+        if (onlyEightK) return IsEightKPath(path);
+        var canonical=path.ToUpperInvariant();
+        return canonical.StartsWith(@"\\?\HID#VID_", StringComparison.Ordinal) && !canonical.Contains("VID_1234&PID_BEAD") &&
+            !canonical.Contains("&IG_"); // vJoy or XInput
+    }
+    internal static IEnumerable<(string Key,string Path)> Hid(bool onlyEightK = false)
     {
         HidD_GetHidGuid(out var guid);
         if (CM_Get_Device_Interface_List_Size(out int n, ref guid, null, 0) != 0 || n is < 2 or > 1048576) yield break;
@@ -60,8 +75,7 @@ internal static class WindowsPorts
         foreach (string path in new string(data).Split('\0', StringSplitOptions.RemoveEmptyEntries))
         {
             var canonical = path.ToUpperInvariant();
-            if (!canonical.StartsWith(@"\\?\HID#VID_", StringComparison.Ordinal) || canonical.Contains("VID_1234&PID_BEAD") ||
-                canonical.Contains("&IG_")) continue; // vJoy or XInput
+            if (!AllowedHidPath(path, onlyEightK)) continue;
             yield return (Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)))[..32], path);
         }
     }

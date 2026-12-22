@@ -23,6 +23,7 @@ internal static partial class Verification
         {
             var lab = new Profiles(Path.Combine(folder, "diag-"+Guid.NewGuid().ToString("N")));
             var recorder = new InputReport(lab);
+            Check(InputDiagnosticInventory.VerifyFixtures(), "All relevant USB/HID IDs, unknown model, multi-controller, no device, privacy and anonymous topology fixtures pass");
             Check(recorder.Preview(InputRunRoute.G7, null).Contains("本次打开软件尚未启动"), "No stale telemetry invented before clicking start");
             recorder.CapturePreflight(new HomeInputScan(
                 [new HomeReceiver(0x109C, @"USB\VID_3537&PID_109C\fixture-secret-serial")], [], true, null, false,
@@ -89,9 +90,13 @@ internal static partial class Verification
             }
             Check(Walk(home).OfType<Button>().Any(b=>Equals(b.Content,"查看并导出诊断")), "Home gives a visible input diagnosis entry");
             string path=Path.Combine(lab.Root,"saved-preview.txt");
-            var preview = win.VerifyInputReportWindow(text => InputReport.SavePreview(path,text));
+            var evidence=InputDiagnosticInventory.Capture();
+            Check(evidence.Any(x=>x.Contains("本次导出时")) && evidence.Any(x=>x.Contains("XInput 槽位 0")) &&
+                evidence.Any(x=>x.StartsWith("GameInput v3")) && evidence.Any(x=>x.StartsWith("vJoy")) && evidence.Any(x=>x.StartsWith("HidHide")),
+                "Actual live diagnostic capture reports independent backend outcomes even with no controller/runtime installed");
+            var preview = win.VerifyInputReportWindow(text => InputReport.SavePreview(path,text),evidence);
             var visible=Walk( preview ).OfType<TextBox>().Single();
-            Check(visible.IsReadOnly && visible.Text.Contains("上一次本地记录") && !File.Exists(path),
+            Check(visible.IsReadOnly && visible.Text.Contains("上一次本地记录") && visible.Text.Contains("本次导出时") && !File.Exists(path),
                 "Opening preview has not saved or shared any report");
             Walk( preview ).OfType<Button>().Single(b=>Equals(b.Content,"保存报告…")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(File.ReadAllText(path)==visible.Text && !File.ReadAllText(path).Contains(secret), "Save writes exactly what was previewed");

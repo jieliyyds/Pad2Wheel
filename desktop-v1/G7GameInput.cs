@@ -12,7 +12,7 @@ internal enum GameInputEndpointResult { ProvenGamepad, MissingGamepad, UnprovenT
 internal sealed record GameInputEndpoint(ushort Vendor, ushort Product, uint Kinds, GameInputEndpointResult Result, GenericControllerLabels Labels = null);
 internal sealed record GameInputProbeSummary(int Callbacks, int Connected, int MetadataRejected, GameInputEndpoint[] Endpoints, int Proven);
 
-internal sealed unsafe class G7GameInput : IDisposable
+internal sealed unsafe partial class G7GameInput : IDisposable
 {
     private const uint Gamepad = 0x00040000, Controller = 0x0000000E;
     private const uint Connected = 1, AsyncEnumeration = 1, Background = 0x40;

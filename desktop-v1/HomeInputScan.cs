@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 
 namespace G7Pro;
 
-internal enum HomeInputKind { G7, Xbox, Phone, Configured, G7PhonePad }
+internal enum HomeInputKind { G7, Xbox, Phone, Configured, G7PhonePad, G7EightK }
 
 // Only this process holds selection data; UAC relaunch reopens the selector.
 internal sealed record HomeInputTicket(HomeInputKind Kind, string Root = null, ushort Product = 0, int Slot = -1);
@@ -78,6 +78,11 @@ internal sealed record HomeInputScan(HomeReceiver[] Receivers, int[] Slots, bool
                 g7 != null ? "接收器与手柄已对应；启动时检查体感。" : G7Status();
             for (int i = 0; i < Receivers.Length; i++)
             {
+                if (Receivers[i].Product == 0x10FC)
+                {
+                    rows.Add((new(HomeInputKind.G7EightK, "盖世小鸡 G7 Pro 天王星 8K", Receivers.Length==1 ? "检测到 10FC；点击进行体感兼容验证（不输出游戏）。" : "检测到多个 G7/8K 接收器；请先断开其他手柄再进行体感验证。", Receivers.Length==1 ? new(HomeInputKind.G7EightK, Receivers[i].Root, 0x10FC) : null), "device-found-G7EightK-"+i));
+                    continue;
+                }
                 var title = g7 != null ? "盖世小鸡 G7 Pro" : Receivers.Length == 1
                     ? "G7 Pro 候选设备" : $"G7 Pro 候选设备 · 连接 {i + 1}";
                 rows.Add((new(HomeInputKind.G7, title, status, g7),
@@ -125,7 +130,7 @@ internal sealed record HomeInputScan(HomeReceiver[] Receivers, int[] Slots, bool
         ? new(HomeInputKind.Xbox, Slot: Slots[0]) : null;
 
     private string G7Status() => !Complete ? "暂时无法确认连接。请重新检测。" :
-        Receivers.Length > 1 ? "检测到多个 G7 接收器或连接正在切换，不能安全启用。" :
+        Receivers.Length > 1 ? "检测到多个 G7/8K 接收器或连接正在切换，请先断开本次不用的手柄。" :
         Receivers.Length == 0 ? "Windows 尚未发现 G7 Pro 连接。" :
         Receivers[0].Product == 0x1003 ? "检测到有线设备；这轮首页连接先覆盖 2.4G。" :
         Receivers[0].Product == 0x6701 || Receivers[0].Product == 0x6700 ? "已发现 G7 Pro 的 HID 接口，当前不能读取方向盘体感。" :
@@ -175,7 +180,7 @@ internal static unsafe class HomeDeviceProbe
         bool other = false;
         foreach (string id in ids)
         {
-            foreach (ushort p in new ushort[] { 0x1003, 0x1004, 0x109C, 0x6700, 0x6701 })
+            foreach (ushort p in new ushort[] { 0x1003, 0x1004, 0x109C, 0x6700, 0x6701, 0x10FC })
             {
                 if (TargetIdentity.OwnPhysicalDevice(id, p)) roots.Add(new(p, TargetIdentity.Fingerprint(id)));
                 else if ((p is 0x6700 or 0x6701) &&

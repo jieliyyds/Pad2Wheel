@@ -270,7 +270,9 @@ internal sealed partial class MainWindow
             ScrollViewer.SetHorizontalScrollBarVisibility(options, ScrollBarVisibility.Auto);
             Add(body, options, 24, 110, 612, 137);
 
-            var note = Text(matches.Length == 0 ? "未自动找到文件，可以手动选择。" : "", 13, colors.Muted);
+            var note = Text(game.Id == "fh4" && matches.Length == 0
+                ? "未找到方向盘配置。可手动选择；Xbox 商店版暂未真机验证，仅接受兼容 XML，不使用 LastUsedProfile 或 WGS。"
+                : matches.Length == 0 ? "未自动找到文件，可以手动选择。" : "", 13, colors.Muted);
             Add(body, note, 24, 254, 612, 49);
             var apply = Action("下一步 · 预览", () =>
             {
@@ -288,8 +290,13 @@ internal sealed partial class MainWindow
             Add(body, Action("手动选择文件", () =>
             {
                 string fileName = GameConfig.FileName(game);
-                var picker = new OpenFileDialog { FileName = fileName, Filter = $"游戏配置|{fileName}", CheckFileExists = true };
+                var picker = new OpenFileDialog { FileName = fileName, Filter = GameConfig.FilePickerFilter(game), CheckFileExists = true };
                 if (picker.ShowDialog(dialog) != true) return;
+                if (!GameConfig.IsConfigurationFile(game,picker.FileName))
+                {
+                    note.Text = "请选择可识别的方向盘配置文件；不写入 WGS 存档或 LastUsedProfile。";
+                    return;
+                }
                 var choices = ((IEnumerable<ConfigChoice>)options.ItemsSource).ToList();
                 var selectedFile = choices.FirstOrDefault(c => c.Path.Equals(picker.FileName, StringComparison.OrdinalIgnoreCase));
                 if (selectedFile is null) { selectedFile = ConfigChoice.From(picker.FileName); choices.Add(selectedFile); }
@@ -306,7 +313,7 @@ internal sealed partial class MainWindow
     private sealed record ConfigChoice(string Path, string Label)
     {
         internal static ConfigChoice From(string path) => new(path,
-            $"{File.GetLastWriteTime(path):yyyy-MM-dd HH:mm}  {path}");
+            $"{(GameConfig.IsStoreProfile(path) ? "Xbox 商店版 · 待真机验证  " : "")}{File.GetLastWriteTime(path):yyyy-MM-dd HH:mm}  {path}");
     }
 
     private static string ConfigError(Exception error) => error switch

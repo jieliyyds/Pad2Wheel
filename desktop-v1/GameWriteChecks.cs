@@ -86,6 +86,39 @@ internal static class GameWriteChecks
         Reject(Profiles.Forza,fh4,source.Replace(steering,steering.Replace("305446573","123")),1,"FH4 selected binding belongs to another device");
         Reject(Profiles.Forza,fh4,source.Replace(steering,string.Empty),1,"FH4 selected Value missing");
 
+        // Store path and XML fixtures only; no installed Xbox or Steam game is touched.
+        string localData = Path.Combine(root,"local-data");
+        string storeDir = Path.Combine(localData,"Packages","Microsoft.SunriseBaseGame_8wekyb3d8bbwe",
+            "TempState","scratch","User_PCLocalStorageDirectory","ConnectedStorage","InputTranslationManager");
+        Directory.CreateDirectory(storeDir);
+        string storeFile = Path.Combine(storeDir,"Profiles");
+        string selector = Path.Combine(storeDir,"LastUsedProfile");
+        string storeNamed = Path.Combine(storeDir,GameConfig.FileName(Profiles.Forza));
+        Write(storeFile,source);
+        Write(storeNamed,source);
+        Write(selector,"opaque profile selector");
+        var found = GameConfig.DiscoverStoreProfiles(localData);
+        require(found.Length == 2 && found.Contains(storeFile) && found.Contains(storeNamed) && !found.Contains(selector),
+            "Xbox discovery is shallow, exact, and ignores LastUsedProfile");
+        var storeEdit = GameConfig.Prepare(Profiles.Forza,storeFile,history,1);
+        require(storeEdit.Before.SequenceEqual(File.ReadAllBytes(storeFile)) &&
+            storeEdit.After.SequenceEqual(edit.After), "Xbox compatible XML preview is read-only and uses identical axle rewrite");
+        require(GameConfig.Commit(storeEdit,_=>false) && File.ReadAllBytes(storeFile).SequenceEqual(storeEdit.After) &&
+            File.ReadAllBytes(GameConfig.Backups(storeFile,history).Single().File).SequenceEqual(storeEdit.Before),
+            "Xbox compatible XML commit only after preview with exact backup");
+        Reject(Profiles.Forza,selector,source,1,"LastUsedProfile selector not writable even if XML");
+        string foreign = Path.Combine(root,"Profiles");
+        Reject(Profiles.Forza,foreign,source,1,"foreign Profiles basename not writable");
+        string wgs = Path.Combine(root,"SystemAppData","wgs");
+        Directory.CreateDirectory(wgs);
+        Reject(Profiles.Forza,Path.Combine(wgs,GameConfig.FileName(Profiles.Forza)),source,1,"WGS not writable");
+        Reject(Profiles.Forza,storeFile,source.Replace("305446573","123"),1,"Xbox unrelated wheel is not vJoy");
+        Write(storeFile,"opaque binary or text");
+        byte[] opaqueBefore=File.ReadAllBytes(storeFile);
+        bool opaqueRejected=false;
+        try { GameConfig.Prepare(Profiles.Forza,storeFile,history,1); }
+        catch(System.Xml.XmlException){opaqueRejected=true;}
+        require(opaqueRejected && opaqueBefore.SequenceEqual(File.ReadAllBytes(storeFile)), "Xbox unknown format fails without write");
         string q = ((char)96).ToString();
         string truck = $$"""
             SiiNunit
