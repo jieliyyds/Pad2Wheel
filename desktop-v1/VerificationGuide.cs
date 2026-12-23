@@ -49,10 +49,11 @@ internal static class GuideTests
                         }
                         Has("先让游戏认出");
                         if(close=="完成指引"){
-                            Shot("01-environment");Click("下一步  ›");Has("只用 G7");Shot("02-assign");
+                            Shot("01-environment");Click("下一步  ›");Has("只用 G7");Has("先把手柄接好");Has("不用另跑 BAT");Has("尚未启动");Shot("02-assign");
                             Click("下一步  ›");Has("慢慢向右转约 60°");Shot("03-g7");Click("手机转向");Has("不用右转 60°");Shot("03-phone");
                             Click("‹  上一步");Has("只用 G7");Click("下一步  ›");Click("下一步  ›");Has("校准完成，不代表游戏已经绑好方向盘");
-                            Has("仅 Steam《地平线 4》和《欧卡 2》");Has("这是独立体验");
+                            Has("Steam《地平线 4》和《欧卡 2》");
+                            Has("确认游戏白名单");Has("列入名单不等于已兼容");Has("这是独立体验");
                             Check(!All(d).OfType<Button>().Any(b=>b.Content as string == "打开游戏配置  ›"),"isolated first-run never opens real game configuration");
                             Shot("04-game");
                             d.Width=508; d.Height=378; d.UpdateLayout();
@@ -121,11 +122,59 @@ internal static class GuideTests
             if(routeFailure is not null)throw routeFailure;
             Check(routeCalled && Directory.GetFiles(routeRoot).Select(Path.GetFileName).SequenceEqual(new[]{"welcome-guide.seen"}),
                 "open game chooser does not write profiles or game files");
+            VerifyEntry(root);
             VerifyRules();
             Check(MainWindow.VerifyGuidePlacement(),"centering, negative monitor origin, scaling and clamps");
             return 0;
         }
         catch(Exception err){File.AppendAllText(report,err.ToString());return 1;}
+    }
+
+    private static void VerifyEntry(string root)
+    {
+        foreach(var (view,expected) in new[]
+        {
+            (new Telemetry("未开始"),"先让游戏认出方向盘"),
+            (new Telemetry("输入等待",Running:true),"选好你的设备组合"),
+            (new Telemetry("待回中",Stage:3,Running:true,Fresh:true),"把转向校准到正中"),
+            (new Telemetry("已回中",Stage:4,Running:true,Fresh:true),"第一次进游戏")
+        })
+        {
+            var scratch=Path.Combine(root,"home-guide-"+Guid.NewGuid().ToString("N"));
+            var main=new MainWindow(new Profiles(scratch),true);
+            var home=main.VerifyPage("home",view);
+            var entry=All(home).OfType<Button>().Single(b=>System.Windows.Automation.AutomationProperties.GetAutomationId(b)=="home-onboarding-guide");
+            bool visited=false;
+            Exception err=null;
+            Application.Current.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,new Action(()=>{
+                var guide=Guide();
+                try {
+                    Check(All(guide).OfType<TextBlock>().Any(b=>b.Text.Contains(expected)), "actual home guide routes to "+expected);
+                    All(guide).OfType<Button>().Single(b=>System.Windows.Automation.AutomationProperties.GetName(b)=="查看第4步：试车")
+                        .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Check(All(guide).OfType<TextBlock>().Any(b=>b.Text.Contains("确认游戏白名单")), "direct step navigation without marking completed");
+                    visited=true;
+                }catch(Exception ex){err=ex;}finally{guide.Close();}
+            }));
+            entry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if(err!=null)throw err;
+            Check(visited&&!Directory.Exists(scratch),"opening existing home guide does not write preferences or mark welcome");
+        }
+        var profile=Profiles.Forza;
+        var stopped=new Telemetry("未启动");
+        var failure=new InputAttempt(1,"1.3.4",InputRunRoute.G7,InputPhase.ChannelBinding,InputResult.Failed,InputFault.G7Mode);
+        Check(OnboardingProgress.Read(stopped,failure,profile,false,false).NeedsDiagnostics,"failed input points to diagnostics");
+        Check(OnboardingProgress.Read(stopped,failure,profile,false,false).NextStep==1,"failed input lands on connection step");
+        var unknown=OnboardingProgress.Read(stopped,null,profile,false,false);
+        Check(!unknown.DriverReady&&!unknown.InputReady&&!unknown.CenterReady&&!unknown.Live,"preconfigured game does not mark walkthrough complete");
+        var live=new Telemetry("实测夹具",Stage:4,Running:true,Live:true,Fresh:true,Game:"fh4");
+        var ready=OnboardingProgress.Read(live,null,profile,true,false);
+        Check(ready.DriverReady&&ready.InputReady&&ready.CenterReady&&ready.Live,"only observed current output completes guidance");
+        Check(!OnboardingProgress.Read(live with {Ambiguous=true},null,profile,true,false).Live,"ambiguous input cannot complete guidance");
+        Check(!OnboardingProgress.Read(live with {Fresh=false},null,profile,true,false).CenterReady,"stale input cannot count as calibration");
+        Check(!OnboardingProgress.Read(live with {Recenter=true},null,profile,true,false).CenterReady,"recenter requirement revokes readiness");
+        Check(!OnboardingProgress.Read(live,null,profile,true,true).InputReady,"cleanup unconfirmed revokes readiness");
+        Check(!OnboardingProgress.Read(stopped,null,profile with {Allowed=false},false,false).Whitelist,"disabled whitelist stays disabled");
     }
 
     private static Window Guide() => Application.Current.Windows.Cast<Window>().Single(w=>w.IsVisible && w.Title.Contains("首次使用指南"));

@@ -94,7 +94,7 @@ internal sealed partial class MainWindow
         (string Name,string Desc)[] external=[];
         HomeInputTicket picked = null;
         PendingConnect accepted = null;
-        bool custom = false;
+        bool custom = false, showReport = false;
         string message = noImplicit ? "当前分配已变化，请核对后开始。" : "";
         bool syncingDashboard = false;
         int generation = 0;
@@ -118,6 +118,9 @@ internal sealed partial class MainWindow
         var hint=Text("",14,colors.Muted); Add(body,hint,24,482,791,39);
         var back=Action("返回",dialog.Close);
         Button refresh=null,go=null;
+        var report=Action("查看并导出诊断",()=>{showReport=true;dialog.Close();});
+        Add(body,report,24,524,166,34);
+        Identify(report,"home-connect-diagnostics");
         refresh=Action("重新检测",()=>Scan());
         go=Action("开始",()=>Confirm(),true);
         Add(body,back,519,524,80,34); Add(body,refresh,608,524,98,34); Add(body,go,716,524,100,34);
@@ -198,7 +201,8 @@ internal sealed partial class MainWindow
             go.Content=needsQR?"扫码配对":"开始";
             go.IsEnabled=!(busy||loading||noImplicit||reselect) && picked!=null;
             refresh.IsEnabled=!(loading||busy);
-            hint.Text=message!=""?message:loading?(afterSave?"正在核对已保存方案所需的设备…":"正在检测…"):picked==null?"当前方案所需设备未就绪；可重新检测或选其他方案。":
+            report.IsEnabled=!busy && !loading;
+            hint.Text=message!=""?message:loading?(afterSave?"正在核对已保存方案所需的设备…":"正在检测…"):picked==null?"没有就绪的输入。确认手柄开机、无线接收器已连接后重新检测；仍找不到请直接导出诊断。":
                 needsQR?"下一步：连接手机。配对后会复核设备，不会改为手柄转向。":ConnectionPlan.Detail(map);
         }
         void UpdateDashboard(object sender,RoutedEventArgs e)
@@ -279,6 +283,7 @@ internal sealed partial class MainWindow
         Draw();homeConnectOpen=true;
         try{ShowOwnedDimmed(dialog);}finally{homeConnectOpen=false;}
         if(closing)return;
+        if(showReport){if(!verifying)ShowInputReport();return;}
         if(custom){Navigate("devices");return;}
         if(accepted==null)return;
         if(phoneHost!=null && (phoneHost.Steering!=(accepted.Layout.Steering==Source.Phone) ||

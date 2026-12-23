@@ -82,9 +82,18 @@ jobs:
           Invoke-P2WTest '--verify-input-report' 'input-report-smoke.txt'
           Invoke-P2WTest '--verify-game-catalog-ui' 'game-catalog-ui.txt'
           Invoke-P2WTest '--verify-8k-probe' 'g7-8k-probe-smoke.txt'
+          Invoke-P2WTest '--verify-game-profile-share' 'game-profile-share.txt'
+          $guideExe = Join-Path $env:P2W_RELEASE_EXTRACT 'Pad2Wheel.exe'
+          $guide = Start-Process -FilePath $guideExe -ArgumentList @('--verify-guide', ('"{0}"' -f $env:P2W_RELEASE_RESULTS)) -PassThru
+          if (!$guide.WaitForExit(120000)) { $guide.Kill(); throw 'Guide verification timed out' }
+          $guideReports = @(Get-ChildItem -Path (Join-Path $env:P2W_RELEASE_RESULTS 'guide-*/result.txt') -File)
+          if ($guideReports.Count -ne 1) { throw 'Expected exactly one guide verification report' }
+          Get-Content -LiteralPath $guideReports[0].FullName
+          Copy-Item -LiteralPath $guideReports[0].FullName -Destination (Join-Path $env:P2W_RELEASE_RESULTS 'guide-result.txt')
+          if ($guide.ExitCode -ne 0 -or (Get-Content -LiteralPath $guideReports[0].FullName -Raw) -notmatch '(?m)^PASS') { throw 'Guide verification failed' }
           if ((Get-FileHash -LiteralPath $env:P2W_RELEASE_ZIP -Algorithm SHA256).Hash -ne $env:P2W_RELEASE_SHA) { throw 'Archive changed during tests' }
           $manifest = Get-Content -LiteralPath artifacts/source-identity.json -Raw | ConvertFrom-Json
-          $manifest | Add-Member -NotePropertyName automatic_tests -NotePropertyValue @('G7 input and mapping persistence','Expanded WPF input report','WPF game catalogue','8K probe report guard (synthetic)') -Force
+          $manifest | Add-Member -NotePropertyName automatic_tests -NotePropertyValue @('G7 input and mapping persistence','Expanded WPF input report','WPF game catalogue','8K probe report guard (synthetic)','WPF local game input sharing','WPF onboarding current-state guide') -Force
           $manifest | ConvertTo-Json | Set-Content -LiteralPath artifacts/source-identity.json -Encoding utf8
       - name: Run source-level G7 input and update rules
         shell: pwsh
@@ -96,6 +105,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Update check source tests failed' }
           dotnet run --project tests/Phone/PhoneTests.csproj -c Release --no-build -- --game-catalog
           if ($LASTEXITCODE -ne 0) { throw 'Game catalogue source tests failed' }
+          dotnet run --project tests/Phone/PhoneTests.csproj -c Release --no-build -- --game-profile-share
+          if ($LASTEXITCODE -ne 0) { throw 'Game sharing source tests failed' }
           dotnet run --project tests/Phone/PhoneTests.csproj -c Release --no-build
           if ($LASTEXITCODE -ne 0) { throw 'Full source regression failed' }
       - name: Upload exact tested Windows ZIP (not public release)

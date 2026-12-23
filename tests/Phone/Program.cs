@@ -44,6 +44,13 @@ namespace G7Pro
             }
         }
 
+        static void TestGameShare()
+        {
+            string root=Path.Combine(Path.GetTempPath(),"p2w-game-share-"+Guid.NewGuid().ToString("N"));
+            try { GameShareChecks.Run(root,Require); Console.WriteLine("PASS: local game input sharing, exact files, privacy rejection and frozen ZIP."); }
+            finally { if(Directory.Exists(root))Directory.Delete(root,true); }
+        }
+
         static async Task Main(string[] args)
         {
             if (args is ["--browser-fixture" or "--browser-fixture-steering-only"])
@@ -77,6 +84,7 @@ namespace G7Pro
                 return;
             }
             if (args is ["--update-check"]) {await TestUpdateCheck(); return;}
+            if (args is ["--game-profile-share"]) { TestGameShare(); return; }
             if (args is ["--game-axes"]) {TestChanges(); return;}
             if (args is ["--game-catalog"]) {TestGameCatalog(); return;}
             if (args is ["--g7-input"]) { TestG7Input(); return; }
@@ -89,6 +97,7 @@ namespace G7Pro
             TestEffects();
             TestDrivingReport();
             TestChanges();
+            TestGameShare();
             TestGameCatalog();
             await TestUpdateCheck();
             Require(InputDiagnosticInventory.VerifyFixtures(), "Unknown controller VID/PID, PnP topology and privacy diagnostic fixtures");

@@ -324,7 +324,8 @@ internal sealed partial class MainWindow : Window
         AddGripOverride(tuning, game);
         Add(tuning, Action("自检", CheckEnvironment), 497, 18, 71, 38);
         Add(tuning, Action(game.Allowed ? "白名单已开" : "加入白名单",
-            () => SaveGame(Find(game.Id) with { Allowed = !Find(game.Id).Allowed })), 579, 18, 113, 38);
+            () => SaveGame(Find(game.Id) with { Allowed = !Find(game.Id).Allowed }),
+            tip: "允许此游戏作为前台时输出 vJoy；不能替代游戏内方向盘绑定，也不代表兼容已实测。"), 579, 18, 113, 38);
         Add(tuning, Option(selected == game.Id ? "已选为手动配置" : "设为手动配置",
             () => SelectGame(game.Id), selected == game.Id), 703, 18, 120, 38);
         Add(tuning, Text("满舵角度", 16, colors.Muted, strong: true), 24, 68, 210);
@@ -389,6 +390,9 @@ internal sealed partial class MainWindow : Window
             if(left>240)Canvas.SetLeft(control,left+120);
             else if(control.Width>221 && Canvas.GetTop(control)!=148)control.Width+=120;
         }
+        var share = Action("分享游戏配置…", () => OpenGameProfileShare(game), tip: "导出单独的游戏输入配置，仅本地保存 ZIP。");
+        Identify(share, "share-game-profile");
+        Add(setup, share, 427, 9, 197, 36);
         var rows = GuideRow.Build(Map, forza);
         var binding = new Canvas { Width = 623, Height = 257 + rows.Length * 45 };
         var fallback = new ScrollViewer { Content = binding, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,

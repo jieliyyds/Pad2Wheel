@@ -12,6 +12,7 @@ internal sealed partial class MainWindow
     private PitRoad road;
     private EffectBackdrop effects;
     private Border statusStrip;
+    private Button homeGuide;
     private void PitTitle(string number, string name, string caption)
     {
         var pit = Text("PIT", 42, colors.Ink, true, true);
@@ -85,6 +86,12 @@ internal sealed partial class MainWindow
     private void Home()
     {
         PitTitle("01", "驾驶前检查", "");
+        homeGuide = PitAction(canvas, "使用指引  ›", () =>
+        {
+            var next = OnboardingProgress.Read(Snapshot,inputReport.Current,Current,false,RoutingCleanupUnconfirmed);
+            SetupChecklist(initialStep: next.NextStep);
+        }, 871, 32, 280, 47);
+        Identify(homeGuide,"home-onboarding-guide");
         serviceNote = Text("", 16, colors.Muted);
         Add(canvas, serviceNote, 1173, 43, 148, 28);
         homeStart = PitAction(canvas, "连接设备", StartOrStop, 1335, 32, 223, 47, true);
@@ -269,6 +276,10 @@ internal sealed partial class MainWindow
     private void RefreshPit(Telemetry s, string status, Brush color)
     {
         statusStrip.BorderBrush = color;
+        var guidance = OnboardingProgress.Read(s,inputReport.Current,Current,false,RoutingCleanupUnconfirmed);
+        if ((string)homeGuide.Content != guidance.HomeLabel) homeGuide.Content=guidance.HomeLabel;
+        string guideHint=guidance.Detail(guidance.NextStep);
+        if (homeGuide.ToolTip as string != guideHint) homeGuide.ToolTip=guideHint;
         bool prompt = homeCenter.IsEnabled && s.Recenter;
         homeCenter.Background = prompt ? colors.Solid : colors.Panel;
         homeCenter.Foreground = prompt ? colors.SelectedInk : colors.Ink;

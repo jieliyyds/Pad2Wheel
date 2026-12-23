@@ -27,9 +27,8 @@ internal sealed partial class MainWindow
     }
 
     internal void SetupChecklist(bool first = false, Func<string> readAxes = null,
-        Func<GuideDrivers.Card> readHide = null, Action openGameChooser = null)
+        Func<GuideDrivers.Card> readHide = null, Action openGameChooser = null, int initialStep = 0)
     {
-        if (engine.Busy) { Banner("请先安全停止，再检查驱动。"); return; }
         var dialog = new Window
         {
             Owner = IsVisible ? this : null,
@@ -51,7 +50,7 @@ internal sealed partial class MainWindow
         wordmark.Children.Add(GuideIcon("brand",colors.Accent,24));
         wordmark.Children.Add(new TextBlock { Text = "Pad2Wheel", Margin = new Thickness(10,0,0,0),
             FontFamily = Digits, FontSize = 21, FontWeight = FontWeights.SemiBold, Foreground = colors.Ink });
-        var divider = Text("首次使用",13,colors.Muted);
+        var divider = Text(first ? "首次使用" : "使用指引",13,colors.Muted);
         divider.Margin = new Thickness(14,3,0,0);
         if (SystemParameters.HighContrast) divider.Foreground = SystemColors.WindowTextBrush;
         wordmark.Children.Add(divider);
@@ -75,10 +74,34 @@ internal sealed partial class MainWindow
         string[] titles = ["先让游戏认出方向盘", "选好你的设备组合", "把转向校准到正中", "第一次进游戏"];
         string[] subtitles = ["应用解压即用，下面只读检查。", "设备与通道 → 选角色 → 保存分配。",
             "只校准负责转向的设备。", "校准完成，不代表游戏已经绑好方向盘。"];
-        int step = 0, variant = 0;
+        int step = Math.Clamp(initialStep, 0, 3), variant = Map.Steering == Source.Phone ? 1 : 0;
         bool alive = true, checking = false, narrow = false, visitGameSettings = false;
+        Action follow = null;
         GuideDrivers.Card joy = null, hide = null;
         StackPanel driverStage = null;
+        TextBlock observedText = null;
+        var progressBars = new List<Border>();
+        OnboardingProgress Evidence() => OnboardingProgress.Read(Snapshot,inputReport.Current,Current,
+            joy?.Tone == GuideDrivers.State.Ready,RoutingCleanupUnconfirmed);
+        void RefreshEvidence()
+        {
+            var state = Evidence();
+            for(int i=0;i<progressBars.Count;i++)
+            {
+                bool done = i switch {0=>state.DriverReady,1=>state.InputReady,2=>state.CenterReady,3=>state.Live,_=>false};
+                progressBars[i].Background=i==step?colors.Accent:done?colors.Good:colors.Edge;
+            }
+            if(observedText!=null)Set(observedText,state.Detail(step));
+        }
+
+        void Follow(string label, Action perform)
+        {
+            if (verifying) return;
+            var button = Button(label, () => { follow = perform; dialog.Close(); });
+            button.HorizontalAlignment = HorizontalAlignment.Left;
+            button.Margin = new Thickness(0,0,0,9);
+            content.Children.Add(button);
+        }
 
         void BrowseOfficial(string url)
         {
@@ -240,7 +263,7 @@ internal sealed partial class MainWindow
             scan.IsEnabled = !checking;
             scan.Margin = new Thickness(9,0,0,0); DockPanel.SetDock(scan,Dock.Right);
             statusFooter.Children.Add(scan);
-            var callout = Text("《地平线 4》抢输入？退出游戏、停止驾驶，到游戏页启用「防抢输入」。已有 HidHide 规则请在原工具核对。",12.5,colors.Muted);
+            var callout = Text("HidHide 按需安装；只有游戏同时响应真实手柄和虚拟方向盘时，才考虑防抢。已有规则请在原工具核对。",12.5,colors.Muted);
             callout.VerticalAlignment = VerticalAlignment.Center; statusFooter.Children.Add(callout);
             driverStage.Children.Add(statusFooter);
         }
@@ -265,21 +288,33 @@ internal sealed partial class MainWindow
         {
             rotation.BeginAnimation(RotateTransform.AngleProperty,null);
             progress.Children.Clear();
+            progressBars.Clear();
             content.Children.Clear();
             driverStage = null;
             for(int i=0;i<names.Length;i++)
             {
-                bool active = i==step, done=i<step;
+                bool active = i==step;
                 var segment = new StackPanel { Margin = new Thickness(0,0,i==3 ? 0 : 9,0) };
-                segment.Children.Add(new Border { Height = 3, CornerRadius = new CornerRadius(2),
-                    Background = active ? colors.Accent : done ? colors.Good : colors.Edge });
+                var bar = new Border { Height = 3, CornerRadius = new CornerRadius(2), Background=colors.Edge };
+                progressBars.Add(bar); segment.Children.Add(bar);
                 var label=Text($"{i+1:00}  {names[i]}",12,active ? colors.Ink : colors.Muted,strong:active);
-                label.Margin = new Thickness(0,6,0,0); segment.Children.Add(label); progress.Children.Add(segment);
+                label.Margin = new Thickness(0,6,0,0); segment.Children.Add(label);
+                int target = i;
+                var jump = new Button { Content = segment, Padding = new Thickness(0), BorderThickness = new Thickness(0),
+                    Background = Brushes.Transparent, HorizontalContentAlignment = HorizontalAlignment.Stretch, Cursor = Cursors.Hand };
+                AutomationProperties.SetName(jump, $"查看第{i+1}步：{names[i]}");
+                jump.Click += (_,_) => { step=target; ShowStep(); };
+                progress.Children.Add(jump);
             }
             var title=Text(titles[step],narrow ? 24 : 30,strong:true);
             title.Margin = new Thickness(0,0,0,2); content.Children.Add(title);
             var sub=Text(subtitles[step],13,colors.Muted);
-            sub.Margin = new Thickness(0,0,0,17); content.Children.Add(sub);
+            sub.Margin = new Thickness(0,0,0,8); content.Children.Add(sub);
+            var state = Evidence();
+            observedText = Text(state.Detail(step),13,colors.Accent,strong:true);
+            observedText.TextWrapping=TextWrapping.Wrap;
+            observedText.Margin=new Thickness(0,0,0,14);
+            content.Children.Add(observedText);
             switch(step)
             {
                 case 0:
@@ -287,10 +322,13 @@ internal sealed partial class MainWindow
                     content.Children.Add(driverStage); ShowDrivers();
                     break;
                 case 1:
+                    Row("00","先把手柄接好","开机并将 2.4G 无线接收器插入电脑，等手柄指示灯显示已连接。手机转向可以直接扫码。","link");
                     Row("01","只用 G7 Pro","G7 Pro 2.4G 体感转向，原扳机和按键照常用。","pad");
                     Row("02","G7 Pro + 手机仪表","保留手柄分配；手机选仪表。同一局域网内扫「连接手机仪表」。","phone");
                     Row("03","手机转向 + 手柄油刹","手机选转向，也可兼任仪表。手柄继续管油刹和按键。","link");
-                    content.Children.Add(Text("普通 Xbox 手柄可用按键和扳机，不按 G7 体感使用。",12,colors.Muted));
+                    content.Children.Add(Text("普通 Xbox 手柄可用按键和扳机，不按 G7 体感使用。未识别到时，保持接收器插入且手柄开机，直接导出诊断；不用另跑 BAT。",12,colors.Muted));
+                    if (!engine.Busy) Follow("连接设备  ›",()=>{Navigate("home");OpenHomeConnections();});
+                    Follow("查看并导出诊断",ShowInputReport);
                     break;
                 case 2:
                     var tabs = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0,0,0,12) };
@@ -326,12 +364,16 @@ internal sealed partial class MainWindow
                         Row("01","手机摆正，点「回中」","扫码并允许运动访问。屏幕朝自己，停半秒，再松开扳机和按键。不用右转 60°。","phone");
                         Row("02","只用仪表就不用校准","仪表只显示画面。如果 G7 Pro 负责转向，用它的校准步骤。","wheel");
                     }
+                    if (engine.Busy && Map.Steering == Source.G7)
+                        Follow("打开 60° 手持快速校准  ›",()=>{Navigate("home");Calibrate();});
+                    if (engine.Busy && Map.Steering == Source.Phone && Snapshot.Fresh && Snapshot.Stage >= 3)
+                        Follow("返回首页回中  ›",()=>Navigate("home"));
                     break;
                 case 3:
                     Row("01","游戏里先选 vJoy","创建或选择自定义方向盘。手动绑定 X 转向、Y 油门、Z 刹车；不要选陀螺仪本体。","wheel");
                     var guide = new StackPanel();
                     guide.Children.Add(Text("可选 · 导入方向盘轴",16,strong:true));
-                    var prep = Text("仅 Steam《地平线 4》和《欧卡 2》。先退出游戏并安全停止，再点「写入游戏配置」。选择存档和轴，核对预览后确认才会写入；原有按键不动。",13,colors.Muted);
+                    var prep = Text("Steam《地平线 4》和《欧卡 2》支持已知配置；Xbox 版《地平线 4》仅在检测到兼容文件时提供选项。其他游戏手动绑定。先退出游戏并安全停止，再点「写入游戏配置」。选择存档和轴，核对预览后确认才会写入；原有按键不动。",13,colors.Muted);
                     prep.Margin = new Thickness(0,4,0,0); guide.Children.Add(prep);
                     if (!verifying || openGameChooser is not null)
                     {
@@ -347,19 +389,30 @@ internal sealed partial class MainWindow
                     }
                     var panel = Card(guide,new Thickness(14,11,14,12));
                     panel.Margin = new Thickness(0,0,0,10); content.Children.Add(panel);
-                    content.Children.Add(Text("已有键位可跳过导入；进允许的游戏轻转、轻踩，核对输出。",12,colors.Muted));
+                    Row("03","确认游戏白名单","到对应游戏页确认「白名单已开」。没有列出的游戏请添加实际游戏主程序（不是 Steam / Xbox 启动器）。切回游戏前台，松开扳机和按键后再验证。","shield");
+                    content.Children.Add(Text("已有键位可跳过导入。先轻转和轻踩，核对游戏实际响应；列入名单不等于已兼容。",12,colors.Muted));
                     break;
             }
             hint.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
             back.Visibility = step==0 ? Visibility.Hidden : Visibility.Visible;
             next.Content = step==3 ? "完成指引" : "下一步  ›";
             AutomationProperties.SetName(next,(string)next.Content);
+            RefreshEvidence();
             scroller.ScrollToTop();
         }
 
         async Task Check()
         {
             if (checking || !alive) return;
+            if (engine.Busy)
+            {
+                joy = inputReport.Current?.VJoyChecked == true
+                    ? new("本次已通过启动检查","正在使用 vJoy，安全停止后可重新检查配置。",GuideDrivers.State.Ready)
+                    : new("运行中 · 未重新检测","请先安全停止，再检查驱动。",GuideDrivers.State.Advice);
+                hide = new("运行中 · 未重新检测","仅在游戏有重复输入时需要；停止驾驶后可核对。",GuideDrivers.State.Advice);
+                ShowDrivers();RefreshEvidence();
+                return;
+            }
             checking = true;
             ShowDrivers();
             try
@@ -371,7 +424,7 @@ internal sealed partial class MainWindow
                 try { hide = await probeHide; }
                 catch { hide = GuideDrivers.HidHideFailure(false,false,null); }
             }
-            finally { checking = false; if(alive) ShowDrivers(); }
+            finally { checking = false; if(alive) {ShowDrivers();RefreshEvidence();} }
         }
 
         void Arrange()
@@ -396,13 +449,16 @@ internal sealed partial class MainWindow
             if (now != narrow) { narrow=now; ShowStep(); }
         };
         dialog.SourceInitialized += (_,_)=>ApplyFrame(dialog,colors.Light);
-        dialog.Loaded += (_,_)=>{Arrange(); _ = Check();};
+        var evidenceTimer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(500)};
+        evidenceTimer.Tick+=(_,_)=>RefreshEvidence();
+        dialog.Loaded += (_,_)=>{Arrange();_ = Check();evidenceTimer.Start();};
         dialog.ContentRendered += (_,_)=>Arrange();
         dialog.DpiChanged += (_,_)=>dialog.Dispatcher.InvokeAsync(Arrange,DispatcherPriority.Loaded);
         dialog.PreviewKeyDown += (_,args)=>{if(args.Key==Key.Escape){args.Handled=true;dialog.Close();}};
-        dialog.Closed += (_,_)=>{alive=false;rotation.BeginAnimation(RotateTransform.AngleProperty,null);if(first)store.DismissSetupGuide();};
+        dialog.Closed += (_,_)=>{alive=false;evidenceTimer.Stop();rotation.BeginAnimation(RotateTransform.AngleProperty,null);if(first)store.DismissSetupGuide();};
         ShowStep();
         ShowOwnedDimmed(dialog);
+        if (follow != null) follow();
         if (visitGameSettings)
         {
             if (openGameChooser is null) ChooseGame();
