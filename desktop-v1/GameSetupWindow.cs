@@ -23,9 +23,12 @@ internal sealed partial class MainWindow
         if (game.Id is "fh4" or "ets2")
         {
             Add(binding, Text("游戏配置", 22, strong: true), 24, 16, 460);
-            Add(binding, Action("写入游戏配置…", () => OpenGameConfig(game), true), 24, 51, 231, 38);
+            var write = Action("写入游戏配置…", () => OpenGameConfig(game), true);
+            Identify(write,"write-game-profile");
+            Add(binding, write, 24, 51, 231, 38);
             Add(binding, Text("保留本地快照 · 本版不覆盖式还原", 12, colors.Muted), 272, 62, 229, 25);
-            Add(binding, Text("先预览，确认后才写入；只修改勾选的方向盘轴。", 13, colors.Muted), 24, 99, 480, 26);
+            Add(binding, Text(game.Id=="fh4" ? "Steam / Xbox App：选版本与文件，预览确认后仅修改勾选轴。" :
+                "先预览，确认后才写入；只修改勾选的方向盘轴。", 13, colors.Muted), 24, 99, 480, 26);
         }
         else
         {
@@ -254,66 +257,149 @@ internal sealed partial class MainWindow
         Banner(message);
     }
 
+    private bool openingGameConfig;
+    // Verification only: the actual picker/review UI and all writes still run
+    // through the normal entrypoint, with synthetic files and fixture pickers.
+    internal Func<GameConfig.Fh4Discovery> VerifyFh4Discovery { get; set; }
+    internal Func<string> VerifyManualConfigFile { get; set; }
+    internal Action<Window> VerifyConfigPickerOpened { get; set; }
+    internal Action<Window> VerifyConfigReviewOpened { get; set; }
+
     private async void OpenGameConfig(GameProfile game)
     {
+        if (openingGameConfig) return;
+        openingGameConfig=true;
         try
         {
             if (engine.Busy) { Banner("请先安全停止，再核对游戏文件。"); return; }
-            if (GameConfig.Running(game.Process)) { Banner("请完全退出游戏，再导入配置。"); return; }
-            var matches = await Task.Run(() => GameConfig.Discover(game));
+            if (GameCatalog.ProcessNames(game).Any(GameConfig.Running)) { Banner("请完全退出游戏，再导入配置。"); return; }
+            bool forza=game.Id=="fh4";
+            GameConfig.Fh4Discovery fh4 = null;
+            string[] matches = [];
+            if (forza)
+                fh4 = verifying && VerifyFh4Discovery!=null ? VerifyFh4Discovery() : await Task.Run(GameConfig.DiscoverFh4);
+            else matches=await Task.Run(()=>GameConfig.Discover(game));
             if (closing) return;
-            var dialog = Dialog("导入方向盘轴", 660, 365);
-            var body = (Canvas)dialog.Content;
-            Add(body, Text("请核对账号与存档路径。下一步先预览，确认前不会写入。", 15),
-                24, 66, 604, 35);
-            var options = new ListBox { DisplayMemberPath = nameof(ConfigChoice.Label), FontSize = 14, ItemsSource = matches.Select(ConfigChoice.From).ToList() };
-            ScrollViewer.SetHorizontalScrollBarVisibility(options, ScrollBarVisibility.Auto);
-            Add(body, options, 24, 110, 612, 137);
-
-            var note = Text(game.Id == "fh4" && matches.Length == 0
-                ? "未找到方向盘配置。可手动选择；Xbox 商店版暂未真机验证，仅接受兼容 XML，不使用 LastUsedProfile 或 WGS。"
-                : matches.Length == 0 ? "未自动找到文件，可以手动选择。" : "", 13, colors.Muted);
-            Add(body, note, 24, 254, 612, 49);
-            var apply = Action("下一步 · 预览", () =>
+            var choices = forza
+                ? fh4.Targets.Select(t=>ConfigChoice.From(game,t.Path,t.Platform)).ToList()
+                : matches.Select(path=>ConfigChoice.From(game,path,null)).ToList();
+            var dialog=Dialog("导入方向盘轴", 780, forza ? 447 : 385);
+            var body=(Canvas)dialog.Content;
+            Add(body, Text(forza ? "先选择你实际游玩的 PC 版本，再选对应的配置文件。不会跨版本覆盖。" :
+                "请核对账号与存档路径。下一步先预览，确认前不会写入。", 15), 24, 66, 730, 35);
+            var options=new ListBox { DisplayMemberPath=nameof(ConfigChoice.Label), FontSize=13,
+                Background=colors.Recess, Foreground=colors.Ink, BorderBrush=colors.Edge };
+            Identify(options,"game-profile-targets");
+            ScrollViewer.SetHorizontalScrollBarVisibility(options,ScrollBarVisibility.Auto);
+            ScrollViewer.SetVerticalScrollBarVisibility(options,ScrollBarVisibility.Auto);
+            Add(body,options,24,forza?146:108,732,forza?134:151);
+            var note=Text("",13,colors.Muted);
+            Add(body,note,24,forza?288:267,732,forza?99:49);
+            ComboBox platform=null;
+            GameConfig.Fh4Platform? SelectedPlatform() => platform?.SelectedItem is PlatformChoice c ? c.Platform : null;
+            string DescribePlatform()
             {
-                if (options.SelectedItem is not ConfigChoice entry) return;
+                if (!forza) return choices.Count==0 ? "未自动找到文件，可以手动选择。" : "请选一个配置文件。";
+                if (SelectedPlatform() is not GameConfig.Fh4Platform selected)
+                    return "Steam 与 Xbox App 分开显示。请选择实际游玩的版本；不会自动选择目标。";
+                if (selected == GameConfig.Fh4Platform.Steam)
+                    return "选择 Steam 1293830 对应账号的输入配置。如果没找到，手动选择 InputTranslationManager_Profiles.Profiles。";
+                string blocked = fh4.SelectorPresent || fh4.WgsPresent
+                    ? "已发现 "+(fh4.SelectorPresent&&fh4.WgsPresent ? "LastUsedProfile 和 WGS" : fh4.SelectorPresent ? "LastUsedProfile" : "WGS")+"，但它们不是本工具可写入的目标。" : "";
+                return "Xbox App / 微软商店：仅接受兼容的 vJoy 方向盘 XML。"+blocked+"  已知目录："+fh4.XboxFolder+
+                    "。没有兼容文件时请先在游戏内创建自定义方向盘 1，再退出后重试。";
+            }
+            var apply=Action("下一步 · 预览",() =>
+            {
+                if(options.SelectedItem is not ConfigChoice entry || !entry.Eligible)return;
                 try
                 {
-                    if (!ReviewChange(dialog,game,entry.Path)) return;
+                    if (!ReviewChange(dialog,game,entry.Path,entry.Platform)) return;
                     dialog.Close();
-                    Banner("已保存并复核勾选的轴。请进游戏确认方向与油刹。本地快照已保留。");
+                    if(!verifying) Banner("已保存并复核勾选的轴。请进游戏确认方向与油刹。本地快照已保留。");
                 }
-                catch (Exception error) { note.Text = ConfigError(error); }
-            }, true);
-            apply.IsEnabled = options.SelectedItem is not null;
-            options.SelectionChanged += (_, _) => apply.IsEnabled = options.SelectedItem is not null;
-            Add(body, Action("手动选择文件", () =>
+                catch(Exception error) { note.Text=ConfigError(error); }
+            },true);
+            Identify(apply,"game-profile-preview");
+            apply.IsEnabled=false;
+            options.SelectionChanged+=(_,_) =>
             {
-                string fileName = GameConfig.FileName(game);
-                var picker = new OpenFileDialog { FileName = fileName, Filter = GameConfig.FilePickerFilter(game), CheckFileExists = true };
-                if (picker.ShowDialog(dialog) != true) return;
-                if (!GameConfig.IsConfigurationFile(game,picker.FileName))
+                var selected=options.SelectedItem as ConfigChoice;
+                apply.IsEnabled=selected?.Eligible==true;
+                note.Text=selected==null ? DescribePlatform() : selected.Eligible
+                    ? "已选："+selected.Path+"。只在下一步预览确认后写入。"+(forza&&selected.Platform==GameConfig.Fh4Platform.Xbox?" Xbox 版尚未真机验证。":"")
+                    : "不可写入："+selected.Status+"  原文件未修改。";
+            };
+            var manual=Action("手动选择文件…",()=>
+            {
+                try
                 {
-                    note.Text = "请选择可识别的方向盘配置文件；不写入 WGS 存档或 LastUsedProfile。";
-                    return;
+                    if(forza && SelectedPlatform() is null) return;
+                    string path;
+                    if(verifying && VerifyManualConfigFile!=null) path=VerifyManualConfigFile();
+                    else
+                    {
+                        string initial=choices.FirstOrDefault(c=>c.Platform==SelectedPlatform())?.Path;
+                        var picker=new OpenFileDialog { FileName=GameConfig.FileName(game), Filter=GameConfig.FilePickerFilter(game), CheckFileExists=true,
+                            DereferenceLinks=false, InitialDirectory=initial!=null?Path.GetDirectoryName(initial):forza&&SelectedPlatform()==GameConfig.Fh4Platform.Xbox&&Directory.Exists(fh4.XboxFolder)?fh4.XboxFolder:"" };
+                        path=picker.ShowDialog(dialog)==true?picker.FileName:null;
+                    }
+                    if(path==null)return;
+                    options.SelectedIndex=-1; apply.IsEnabled=false;
+                    if(!GameConfig.IsConfigurationFile(game,path))
+                    { note.Text="请选择可识别的方向盘配置 XML；不写入 WGS 存档、LastUsedProfile 或其他文件。"; return; }
+                    if(forza && GameConfig.KnownFh4Platform(path) is GameConfig.Fh4Platform actual && actual!=SelectedPlatform())
+                    { note.Text="这个路径属于 "+GameConfig.Fh4PlatformName(actual)+"。请先切换到对应版本。"; return; }
+                    var chosen=ConfigChoice.From(game,path,SelectedPlatform(),manual:true);
+                    choices.RemoveAll(c=>c.Path.Equals(chosen.Path,StringComparison.OrdinalIgnoreCase));
+                    choices.Add(chosen);
+                    options.ItemsSource=choices.Where(c=>!forza||c.Platform==SelectedPlatform()).ToList();
+                    options.SelectedItem=chosen;
                 }
-                var choices = ((IEnumerable<ConfigChoice>)options.ItemsSource).ToList();
-                var selectedFile = choices.FirstOrDefault(c => c.Path.Equals(picker.FileName, StringComparison.OrdinalIgnoreCase));
-                if (selectedFile is null) { selectedFile = ConfigChoice.From(picker.FileName); choices.Add(selectedFile); }
-                options.ItemsSource = choices;
-                options.SelectedItem = selectedFile;
-                note.Text = "";
-            }), 24, 307, 143, 38);
-            Add(body, apply, 471, 307, 165, 38);
-            dialog.ShowDialog();
+                catch(Exception error){note.Text=ConfigError(error);}
+            });
+            Identify(manual,"game-profile-manual");
+            void RebuildChoices()
+            {
+                options.ItemsSource=choices.Where(c=>!forza||c.Platform==SelectedPlatform()).ToList();
+                options.SelectedIndex=-1; apply.IsEnabled=false;
+                manual.IsEnabled=!forza||SelectedPlatform()!=null;
+                note.Text=DescribePlatform();
+            }
+            if(forza)
+            {
+                var variants=new[] { GameConfig.Fh4Platform.Steam, GameConfig.Fh4Platform.Xbox };
+                platform=new ComboBox { ItemsSource=variants.Select(v=>new PlatformChoice(v,
+                    GameConfig.Fh4PlatformName(v)+"  ·  "+choices.Count(c=>c.Platform==v)+" 个候选")).ToList(),
+                    DisplayMemberPath=nameof(PlatformChoice.Label), FontSize=14 };
+                Identify(platform,"game-profile-platform");
+                Add(body,platform,24,107,732,34);
+                platform.SelectionChanged+=(_,_)=>RebuildChoices();
+                var found=variants.Where(v=>choices.Any(c=>c.Platform==v)).ToArray();
+                if(found.Length==1) platform.SelectedIndex=Array.IndexOf(variants,found[0]);
+            }
+            RebuildChoices();
+            Add(body,manual,24,forza?392:328,163,38);
+            Add(body,apply,591,forza?392:328,165,38);
+            if(verifying)VerifyConfigPickerOpened?.Invoke(dialog);
+            ShowOwnedDimmed(dialog);
         }
-        catch (Exception error) { Banner(ConfigError(error)); }
+        catch(Exception error) { Banner(ConfigError(error)); }
+        finally { openingGameConfig=false; }
     }
 
-    private sealed record ConfigChoice(string Path, string Label)
+    private sealed record PlatformChoice(GameConfig.Fh4Platform Platform,string Label);
+    private sealed record ConfigChoice(string Path,GameConfig.Fh4Platform? Platform,string Label,string Status)
     {
-        internal static ConfigChoice From(string path) => new(path,
-            $"{(GameConfig.IsStoreProfile(path) ? "Xbox 商店版 · 待真机验证  " : "")}{File.GetLastWriteTime(path):yyyy-MM-dd HH:mm}  {path}");
+        public bool Eligible=>Status==null;
+        internal static ConfigChoice From(GameProfile game,string file,GameConfig.Fh4Platform? platform,bool manual=false)
+        {
+            string path=System.IO.Path.GetFullPath(file);
+            string status=GameConfig.TargetStatus(game,path);
+            string origin=platform is GameConfig.Fh4Platform p ? GameConfig.Fh4PlatformName(p) : "本地配置";
+            if(manual && platform!=null && GameConfig.KnownFh4Platform(path)==null)origin+="（手动路径，平台未确认）";
+            return new(path,platform,$"{origin} · {(status==null?"可预览":"不可写入")} · {File.GetLastWriteTime(path):yyyy-MM-dd HH:mm}  {path}",status);
+        }
     }
 
     private static string ConfigError(Exception error) => error switch

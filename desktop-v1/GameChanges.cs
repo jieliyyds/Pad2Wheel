@@ -95,7 +95,7 @@ internal static partial class GameConfig
         {
             void Check()
             {
-                if (running(plan.Game.Process)) throw new InvalidOperationException("请完全退出游戏。");
+                if (GameCatalog.ProcessNames(plan.Game).Any(running)) throw new InvalidOperationException("请完全退出游戏。");
                 SafePath(Path.GetDirectoryName(plan.Path));
                 if (!ReadFile(plan.Path).AsSpan().SequenceEqual(plan.Before))
                     throw new InvalidOperationException("配置在预览后发生变化，请重新核对。");
@@ -126,7 +126,9 @@ internal static partial class GameConfig
 
     private static XElement Slot(string source)
     {
-        var matches = XDocument.Parse(source).Descendants("RawGameControllerInputMappingProfile")
+        using var reader=XmlReader.Create(new StringReader(source),new XmlReaderSettings
+            {DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=MaxBytes});
+        var matches = XDocument.Load(reader).Descendants("RawGameControllerInputMappingProfile")
             .Where(e => (string)e.Attribute("UserFacingName") == "IDS_CustomWheelProfile_1").ToArray();
         var match = WheelBlock.Matches(source);
         if (matches.Length != 1 || match.Count != 1 || !Guid.TryParse((string)matches[0].Attribute("Id"),out _) ||

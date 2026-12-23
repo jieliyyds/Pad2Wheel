@@ -100,7 +100,34 @@ internal static class GameWriteChecks
         var found = GameConfig.DiscoverStoreProfiles(localData);
         require(found.Length == 2 && found.Contains(storeFile) && found.Contains(storeNamed) && !found.Contains(selector),
             "Xbox discovery is shallow, exact, and ignores LastUsedProfile");
-        var storeEdit = GameConfig.Prepare(Profiles.Forza,storeFile,history,1);
+        string steamRoot=Path.Combine(root,"steam-install");
+        string steamRemote=Path.Combine(steamRoot,"userdata","123","1293830","remote");
+        Directory.CreateDirectory(steamRemote);
+        string steamFile=Path.Combine(steamRemote,GameConfig.FileName(Profiles.Forza));
+        Write(steamFile,source);
+        var wgsDir=Path.Combine(localData,"Packages","Microsoft.SunriseBaseGame_8wekyb3d8bbwe","SystemAppData","wgs");
+        Directory.CreateDirectory(wgsDir);
+        Write(Path.Combine(wgsDir,"not-a-profile"),"untouched WGS");
+        var platformFiles=GameConfig.DiscoverFh4([steamRoot],localData);
+        require(platformFiles.Targets.Length==3 && platformFiles.Targets.Count(t=>t.Platform==GameConfig.Fh4Platform.Steam)==1 &&
+            platformFiles.Targets.Count(t=>t.Platform==GameConfig.Fh4Platform.Xbox)==2 && platformFiles.SelectorPresent&&platformFiles.WgsPresent,
+            "Steam and Xbox discoveries are independent, exact same-name target paths preserved, selector/WGS presence only");
+        require(GameConfig.KnownFh4Platform(steamFile)==GameConfig.Fh4Platform.Steam && GameConfig.KnownFh4Platform(storeNamed)==GameConfig.Fh4Platform.Xbox &&
+            GameConfig.KnownFh4Platform(fh4)==null,"known platform classifier distinguishes exact paths from unknown manual paths");
+        require(GameConfig.DiscoverFh4([],localData).Targets.All(t=>t.Platform==GameConfig.Fh4Platform.Xbox) &&
+            GameConfig.TargetStatus(Profiles.Forza,steamFile)==null && GameConfig.TargetStatus(Profiles.Forza,storeNamed)==null &&
+            GameConfig.TargetStatus(Profiles.Forza,selector)!=null,"Store can be discovered without Steam and only XML profiles are eligible");
+        byte[] namedBefore=File.ReadAllBytes(storeNamed), steamBefore=File.ReadAllBytes(steamFile);
+        var steamEdit=GameConfig.Prepare(Profiles.Forza,steamFile,history,1);
+        require(GameConfig.Commit(steamEdit,_=>false) && namedBefore.SequenceEqual(File.ReadAllBytes(storeNamed)),
+            "same-name Xbox file untouched by chosen Steam write");
+        var storeNamedEdit=GameConfig.Prepare(Profiles.Forza,storeNamed,history,1);
+        require(GameConfig.Commit(storeNamedEdit,_=>false) && File.ReadAllBytes(steamFile).SequenceEqual(steamEdit.After) &&
+            GameConfig.Backups(steamFile,history).Single().File!=GameConfig.Backups(storeNamed,history).Single().File &&
+            File.ReadAllBytes(GameConfig.Backups(steamFile,history).Single().File).SequenceEqual(steamBefore) &&
+            File.ReadAllBytes(GameConfig.Backups(storeNamed,history).Single().File).SequenceEqual(namedBefore),
+            "same-name target backup histories are independently keyed by chosen exact path");
+                var storeEdit = GameConfig.Prepare(Profiles.Forza,storeFile,history,1);
         require(storeEdit.Before.SequenceEqual(File.ReadAllBytes(storeFile)) &&
             storeEdit.After.SequenceEqual(edit.After), "Xbox compatible XML preview is read-only and uses identical axle rewrite");
         require(GameConfig.Commit(storeEdit,_=>false) && File.ReadAllBytes(storeFile).SequenceEqual(storeEdit.After) &&
@@ -118,7 +145,8 @@ internal static class GameWriteChecks
         bool opaqueRejected=false;
         try { GameConfig.Prepare(Profiles.Forza,storeFile,history,1); }
         catch(System.Xml.XmlException){opaqueRejected=true;}
-        require(opaqueRejected && opaqueBefore.SequenceEqual(File.ReadAllBytes(storeFile)), "Xbox unknown format fails without write");
+        require(opaqueRejected && opaqueBefore.SequenceEqual(File.ReadAllBytes(storeFile)) &&
+            GameConfig.TargetStatus(Profiles.Forza,storeFile)!=null, "Xbox unknown format fails without write");
         string q = ((char)96).ToString();
         string truck = $$"""
             SiiNunit

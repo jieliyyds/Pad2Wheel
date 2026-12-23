@@ -6,12 +6,12 @@ namespace G7Pro;
 
 internal sealed partial class MainWindow
 {
-    private bool ReviewChange(Window parent, GameProfile game, string file)
+    private bool ReviewChange(Window parent, GameProfile game, string file, GameConfig.Fh4Platform? platform = null)
     {
         var dialog = Dialog("选择要修改的方向盘轴", 748, 624);
         dialog.Owner = parent;
         var host = (Canvas)dialog.Content;
-        var path = Text(file,14,colors.Muted);
+        var path = Text((platform is GameConfig.Fh4Platform p ? GameConfig.Fh4PlatformName(p)+" · " : "")+file,14,colors.Muted);
         path.ToolTip = file;
         Add(host,path,24,63,700,52);
         var slots = LogicalOutput.Table(Map);
@@ -66,7 +66,8 @@ internal sealed partial class MainWindow
         }
         foreach (var choice in axes) choice.Click += (_,_)=>Refresh();
         Refresh();
-        dialog.ShowDialog();
+        if (verifying) VerifyConfigReviewOpened?.Invoke(dialog);
+        ShowOwnedDimmed(dialog);
         return saved;
     }
 }

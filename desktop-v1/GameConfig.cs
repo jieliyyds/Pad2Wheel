@@ -38,30 +38,92 @@ internal static partial class GameConfig
         return reader.ReadToEnd();
     }
 
+    internal enum Fh4Platform { Steam, Xbox }
+    internal sealed record Fh4Target(string Path, Fh4Platform Platform);
+    internal sealed record Fh4Discovery(Fh4Target[] Targets, string XboxFolder, bool SelectorPresent, bool WgsPresent);
+    internal static string Fh4PlatformName(Fh4Platform platform) => platform == Fh4Platform.Steam ? "Steam" : "Xbox App / 微软商店";
+
     internal static string[] Discover(GameProfile game)
     {
+        if (game.Id == "fh4") return DiscoverFh4().Targets.Select(t => t.Path).ToArray();
         string file = FileName(game);
-        IEnumerable<string> candidates;
-        IEnumerable<string> additional = [];
-        if (game.Id == "fh4")
-        {
-            var roots = SteamRoots().Select(root => Path.Combine(root, "userdata"));
-            var remote = roots.SelectMany(Directories).Select(dir => Path.Combine(dir, "1293830", "remote"));
-            candidates = remote.SelectMany(dir => Directories(dir)
-                .Where(path => Path.GetFileName(path).All(char.IsAsciiDigit)).Prepend(dir));
-            additional = DiscoverStoreProfiles(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
-        }
-        else
-        {
-            var documents = new[] { Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Documents") };
-            candidates = documents.Where(dir => !string.IsNullOrEmpty(dir))
-                .SelectMany(dir => new[] { "profiles", "steam_profiles" }
-                    .Select(type => Path.Combine(dir, "Euro Truck Simulator 2", type))).SelectMany(Directories);
-        }
-
-        return candidates.Select(dir => Path.Combine(dir, file)).Concat(additional).Where(File.Exists)
+        var documents = new[] { Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Documents") };
+        return documents.Where(dir => !string.IsNullOrEmpty(dir))
+            .SelectMany(dir => new[] { "profiles", "steam_profiles" }
+                .Select(type => Path.Combine(dir, "Euro Truck Simulator 2", type))).SelectMany(Directories)
+            .Select(dir => Path.Combine(dir, file)).Where(File.Exists)
             .Distinct(StringComparer.OrdinalIgnoreCase).OrderByDescending(File.GetLastWriteTime).ToArray();
+    }
+
+    internal static Fh4Discovery DiscoverFh4() => DiscoverFh4(SteamRoots(),
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+
+    // Paths are discovered independently; Steam registry availability must never
+    // prevent the Store directory and selector from being reported.
+    internal static Fh4Discovery DiscoverFh4(IEnumerable<string> steamRoots, string localData)
+    {
+        var steam = steamRoots.Where(Path.IsPathFullyQualified).Select(root => Path.Combine(root, "userdata"))
+            .SelectMany(Directories).Select(dir => Path.Combine(dir, "1293830", "remote"))
+            .SelectMany(dir => Directories(dir).Where(path => Path.GetFileName(path).All(char.IsAsciiDigit)).Prepend(dir))
+            .Select(dir => Path.Combine(dir, ForzaFile)).Where(File.Exists)
+            .Select(path => new Fh4Target(path, Fh4Platform.Steam));
+        var xbox = DiscoverStoreProfiles(localData).Select(path => new Fh4Target(path, Fh4Platform.Xbox));
+        var targets = steam.Concat(xbox).DistinctBy(t => t.Path, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(t => File.GetLastWriteTime(t.Path)).ToArray();
+        string folder = !string.IsNullOrWhiteSpace(localData) && Path.IsPathFullyQualified(localData)
+            ? Path.Combine([localData, .. StoreProfileFolder]) : "";
+        bool selector = false, wgs = false;
+        if (folder.Length != 0)
+        {
+            try
+            {
+                SafePath(folder);
+                selector = File.Exists(Path.Combine(folder, "LastUsedProfile"));
+                // Presence only. Never open, enumerate or modify WGS.
+                wgs = Directory.Exists(Path.Combine(localData,"Packages",StoreProfileFolder[1],"SystemAppData","wgs"));
+            }
+            catch (Exception err) when (err is IOException or UnauthorizedAccessException or InvalidOperationException) { }
+        }
+        return new(targets, folder, selector, wgs);
+    }
+
+    internal static Fh4Platform? KnownFh4Platform(string path)
+    {
+        if (IsStoreProfile(path)) return Fh4Platform.Xbox;
+        string[] parts = Path.GetFullPath(path).Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+            StringSplitOptions.RemoveEmptyEntries);
+        for (int i=0;i+4<parts.Length;i++)
+        {
+            if (!parts[i].Equals("userdata",StringComparison.OrdinalIgnoreCase) ||
+                !parts[i+1].All(char.IsAsciiDigit) || parts[i+2] != "1293830" ||
+                !parts[i+3].Equals("remote",StringComparison.OrdinalIgnoreCase)) continue;
+            if (i+4 == parts.Length-1 || i+5 == parts.Length-1 && parts[i+4].All(char.IsAsciiDigit))
+                return Fh4Platform.Steam;
+        }
+        return null;
+    }
+
+    internal static string TargetStatus(GameProfile game,string path)
+    {
+        try
+        {
+            if (!IsConfigurationFile(game,path)) throw new InvalidOperationException("不是已知的输入配置文件。");
+            SafePath(Path.GetDirectoryName(Path.GetFullPath(path)));
+            var bytes = ReadFile(path);
+            if (game.Id == "fh4")
+            {
+                var span = bytes.AsSpan();
+                if (span.StartsWith(Encoding.UTF8.Preamble)) span = span[Encoding.UTF8.Preamble.Length..];
+                var slot = Slot(Utf8.GetString(span));
+                var template = XElement.Parse(Asset("ForzaWheel.xml"));
+                if ((string)slot.Attribute("PrimaryDeviceVidPid") != (string)template.Attribute("PrimaryDeviceVidPid"))
+                    throw new InvalidOperationException("未选择 vJoy 自定义方向盘 1。");
+            }
+            return null;
+        }
+        catch (Exception e) when (e is IOException or System.Xml.XmlException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+        { return e is System.Xml.XmlException or DecoderFallbackException ? "不是兼容 XML，无法写入。" : e is InvalidOperationException ? e.Message : "无法读取或格式不受支持。"; }
     }
 
     // Only the documented Store FH4 controller-profile folder; never enumerate WGS or saves.
@@ -106,8 +168,13 @@ internal static partial class GameConfig
 
     internal static IEnumerable<string> SteamRoots()
     {
-        var roots = new[] { Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam", "SteamPath", null) as string,
-            Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath", null) as string,
+        static string Read(string key,string value)
+        {
+            try { return Registry.GetValue(key,value,null) as string; }
+            catch (Exception e) when (e is UnauthorizedAccessException or System.Security.SecurityException or IOException or PlatformNotSupportedException) { return null; }
+        }
+        var roots = new[] { Read(@"HKEY_CURRENT_USER\Software\Valve\Steam", "SteamPath"),
+            Read(@"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"),
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Steam") };
         return roots.Where(path => !string.IsNullOrEmpty(path) && Path.IsPathFullyQualified(path))
             .Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase);
