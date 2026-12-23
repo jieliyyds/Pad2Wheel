@@ -1,18 +1,29 @@
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using Microsoft.Win32;
 
 namespace G7Pro;
 
 internal sealed partial class MainWindow
 {
+    private string diagnosticsGameId;
     private System.Threading.Tasks.Task<string[]> activeInputScan;
     private string[] latestInputEvidence = [];
+    private (GameProfile Game, bool Saved, string Source) DiagnosticTarget()
+    {
+        var current=store.Games.FirstOrDefault(g=>g.Id==diagnosticsGameId);
+        if(current!=null) return (current,store.HasSavedGame(current.Id),"本次在配置页选择");
+        if(!store.Settings.AutoSwitch && store.HasSavedGame(selected))
+            return (store.Games.FirstOrDefault(g=>g.Id==selected),true,"已保存手动路由（不表示正在玩）");
+        return (null,false,"本次未选择，不用默认游戏代替");
+    }
     private void ShowInputReport()
     {
-        // Only one native scan per app at any time. A timed-out UI can be
-        // reopened while a blocked native call is still outstanding.
+        // Only one native scan per app. A reopened dialog can reuse an ongoing inventory,
+        // but its game selection is captured afresh and never inherited from a timed-out request.
         if(activeInputScan==null || activeInputScan.IsCompleted) {
             System.Threading.Volatile.Write(ref latestInputEvidence,[]);
             activeInputScan=System.Threading.Tasks.Task.Run(()=>{
@@ -21,21 +32,23 @@ internal sealed partial class MainWindow
                     .Append("实时检测未完成；以上为已得到的独立检测结果。").ToArray();}
             });
         }
+        var target=DiagnosticTarget();
+        var version=System.Threading.Tasks.Task.Run(()=>SupportDiagnostics.VersionText(target.Saved?target.Game:null));
         var scan=activeInputScan;
-        var elapsed=System.Diagnostics.Stopwatch.StartNew();
+        var elapsed=Stopwatch.StartNew();
         var timer=new System.Windows.Threading.DispatcherTimer {Interval=TimeSpan.FromMilliseconds(100)};
         TextBox reportText=null;
         Button saveButton=null;
         Window dialog=BuildInputReportWindow(liveEvidence:["正在读取设备和驱动能力，请稍候。最多等待 10 秒；如超时可保存已完成部分。"],
             collecting:(text,save)=>{reportText=text;saveButton=save;});
         timer.Tick+=(_,_)=>{
-            if(!scan.IsCompleted && elapsed.Elapsed < TimeSpan.FromSeconds(10))return;
+            if((!scan.IsCompleted || !version.IsCompleted) && elapsed.Elapsed < TimeSpan.FromSeconds(10))return;
             timer.Stop();
             string[] evidence;
             if(scan.IsCompletedSuccessfully)evidence=scan.Result;
             else evidence=System.Threading.Volatile.Read(ref latestInputEvidence).Append(
                 "本次实时检测尚未全部结束（超时或读取失败）；上列为已经完成的部分。同一后台扫描仍在进行时不会重复启动。").ToArray();
-            reportText.Text=inputReport.Preview(InputReport.Route(Map.Steering),Snapshot,evidence);
+            reportText.Text=RenderInputReport(target,version.IsCompletedSuccessfully?version.Result:null,evidence);
             saveButton.IsEnabled=true;
         };
         dialog.Closed+=(_,_)=>timer.Stop();
@@ -43,13 +56,21 @@ internal sealed partial class MainWindow
         dialog.ShowDialog();
     }
 
-    private Window BuildInputReportWindow(Action<string> saveFixture = null, string[] liveEvidence = null,
-        Action<TextBox,Button> collecting = null)
+    private string RenderInputReport((GameProfile Game,bool Saved,string Source) target,string version,string[] evidence)
     {
-        string preview = inputReport.Preview(InputReport.Route(Map.Steering), Snapshot, liveEvidence);
-        Window dialog = Dialog("输入诊断 · 先预览，再保存到本机", 700, 525);
+        var enabled=store.Games.Count(g=>g.Allowed);
+        var context=SupportDiagnostics.Context(target.Game,target.Saved,store.Settings.AutoSwitch,target.Source,version);
+        return inputReport.Preview(InputReport.Route(Map.Steering),Snapshot,[..context,$"前台白名单：{enabled}/{store.Games.Count} 条允许输出（含内置规则，不代表已安装这些游戏）。",inputReport.ConfigStatus(),"",..(evidence??[])]);
+    }
+
+    private Window BuildInputReportWindow(Action<string> saveFixture = null, string[] liveEvidence = null,
+        Action<TextBox,Button> collecting = null, Action<Uri> launchFixture = null, string fixtureAddress = null, Func<bool> saveConsentFixture = null)
+    {
+        string preview=RenderInputReport(DiagnosticTarget(),null,liveEvidence);
+        Window dialog = Dialog("输入诊断 · 查看与反馈", 700, 560);
         var body = (Canvas)dialog.Content;
-        Add(body, Text("下面就是将要保存的全部内容。无需停止底座，也不会发给任何人。", 15, colors.Muted), 24, 70, 650, 34);
+        var compose=SupportMailbox.Compose(verifying && launchFixture!=null ? fixtureAddress : SupportMailbox.Recipient);
+        Add(body, Text("检查结果只留在本机。请先看一遍，分享由你决定。", 15, colors.Muted), 24, 70, 650, 34);
         var text = new TextBox
         {
             Text = preview, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, FontSize = 15,
@@ -57,29 +78,46 @@ internal sealed partial class MainWindow
             Padding = new Thickness(10), VerticalScrollBarVisibility = ScrollBarVisibility.Auto
         };
         System.Windows.Automation.AutomationProperties.SetName(text, "本地诊断报告预览");
-        Add(body, text, 24, 110, 650, 317);
-        Add(body, Action("关闭", dialog.Close), 444, 451, 89, 40);
-        var save=Action("保存报告…", () =>
+        Add(body, text, 24, 110, 650, 303);
+        var note=Text(compose==null?"可保存本地报告；此构建未启用邮件反馈。":
+            "写邮件会先保存报告。请附上这个 .txt，再写一句卡在哪一步，由你点发送。",14,colors.Muted);
+        Add(body,note,24,419,650,61);
+        bool savedHere=false;
+        bool Save()
         {
             string displayed=text.Text;
-            if (saveFixture != null) { saveFixture(displayed); return; }
-            var pick = new SaveFileDialog
+            if(saveFixture!=null){if(saveConsentFixture?.Invoke()==false)return false;saveFixture(displayed);savedHere=true;return true;}
+            var pick=new SaveFileDialog {FileName="Pad2Wheel-输入诊断.txt",Filter="文本报告 (*.txt)|*.txt",
+                AddExtension=true,DefaultExt=".txt",OverwritePrompt=true};
+            if(pick.ShowDialog(dialog)!=true)return false;
+            try {InputReport.SavePreview(pick.FileName,displayed);savedHere=true;return true;}
+            catch(Exception error) when(error is IOException or UnauthorizedAccessException or ArgumentException or System.Security.SecurityException)
+            { note.Text="保存失败。请选择可写的本地文件夹重试；没有发送。";return false; }
+        }
+        var save=Action("保存报告…",()=>{
+            if(Save()) note.Text=compose==null?"已保存到你选择的位置，未发送。":"已保存。要反馈，请点「写邮件」并自行添加刚保存的 .txt。";
+        },primary:compose==null);
+        Add(body,Action("关闭",dialog.Close),24,490,86,40);
+        Add(body,save,388,490,120,40);
+        var email=Action("写邮件…",()=>{
+            if(compose==null || !save.IsEnabled || (!savedHere && !Save()))return;
+            try
             {
-                FileName = "Pad2Wheel-输入诊断.txt", Filter = "文本报告 (*.txt)|*.txt",
-                AddExtension = true, DefaultExt = ".txt", OverwritePrompt = true
-            };
-            if (pick.ShowDialog(dialog) != true) return;
-            try { InputReport.SavePreview(pick.FileName, displayed); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
-            {
-                MessageBox.Show(dialog, "未能保存。请选择可写的本地文件夹后重试。", "Pad2Wheel"); return;
+                if(launchFixture!=null)launchFixture(compose);
+                else Process.Start(new ProcessStartInfo(compose.AbsoluteUri){UseShellExecute=true});
+                note.Text=$"请在邮件里添加刚保存的 .txt，然后手动发送。未打开？可自行写给 {compose.OriginalString.Split('?')[0][7..]}。";
             }
-            MessageBox.Show(dialog, "已保存到你选择的位置，未发送。", "Pad2Wheel");
-        }, primary: true);
-        Add(body,save, 546, 451, 128, 40);
+            catch(Exception e) when(e is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException or System.Security.SecurityException)
+            { note.Text=$"未能打开邮件应用，报告仍在本机。可自行发给 {compose.OriginalString.Split('?')[0][7..]} 并附上 .txt。"; }
+        },primary:compose!=null);
+        if(compose==null) email.IsEnabled=false;
+        else email.SetBinding(UIElement.IsEnabledProperty,new Binding(nameof(UIElement.IsEnabled)){Source=save,Mode=BindingMode.OneWay});
+        Add(body,email,523,490,151,40);
         if(collecting!=null){save.IsEnabled=false;collecting(text,save);}
         return dialog;
     }
 
-    internal Window VerifyInputReportWindow(Action<string> savePreview, string[] liveEvidence = null) => BuildInputReportWindow(savePreview,liveEvidence);
+    internal Window VerifyInputReportWindow(Action<string> savePreview, string[] liveEvidence = null,
+        Action<Uri> launchFixture=null, string fixtureAddress=null,Func<bool> saveConsentFixture=null) =>
+        BuildInputReportWindow(savePreview,liveEvidence,launchFixture:launchFixture,fixtureAddress:fixtureAddress,saveConsentFixture:saveConsentFixture);
 }

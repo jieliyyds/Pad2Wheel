@@ -37,9 +37,10 @@ internal sealed partial class MainWindow
             {
                 if (plan == null || engine.Busy) throw new InvalidOperationException("请先安全停止，再重新预览。");
                 saved = GameConfig.Commit(plan);
+                inputReport.ConfigEvent(game.Id,saved?SupportConfigStage.Committed:SupportConfigStage.Unchanged);
                 dialog.Close();
             }
-            catch (Exception ex) { Set(note,ConfigError(ex),colors.Bad); }
+            catch (Exception ex) { inputReport.ConfigEvent(game.Id,SupportConfigStage.CommitFailed);Set(note,ConfigError(ex),colors.Bad); }
         },true);
         Add(host,Action("取消",dialog.Close),393,565,119,40);
         Add(host,apply,526,565,198,40);
@@ -62,7 +63,7 @@ internal sealed partial class MainWindow
                 diff.ScrollToHome();
                 apply.IsEnabled = plan.Changed;
             }
-            catch (Exception ex) { diff.Text=ConfigError(ex); }
+            catch (Exception ex) { inputReport.ConfigEvent(game.Id,SupportConfigStage.PreviewFailed);diff.Text=ConfigError(ex); }
         }
         foreach (var choice in axes) choice.Click += (_,_)=>Refresh();
         Refresh();

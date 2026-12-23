@@ -399,6 +399,27 @@ internal sealed class Profiles
         if (games.All(game => game.Id != Settings.Selected)) Settings = Settings with { Selected = Forza.Id };
     }
 
+    private string ConfigReceiptPath => Path.Combine(root,"last-support-config-result.json");
+    internal ConfigReceipt ReadConfigReceipt()
+    {
+        try
+        {
+            if(!File.Exists(ConfigReceiptPath))return null;
+            RequireSafeDirectory();
+            var r=JsonSerializer.Deserialize<ConfigReceipt>(Read(ConfigReceiptPath));
+            return InputReport.ValidConfig(r)?r:null;
+        }
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException or JsonException or System.Security.SecurityException)
+        {return null;}
+    }
+    internal void WriteConfigReceipt(ConfigReceipt r)
+    {
+        if(!InputReport.ValidConfig(r))return;
+        try {Write(ConfigReceiptPath,JsonSerializer.Serialize(r));}
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        { /* Diagnostic history cannot change the result of a game configuration operation. */ }
+    }
+
     private string InputAttemptPath => Path.Combine(root, "last-input-attempt.json");
 
     internal InputAttempt ReadInputAttempt()

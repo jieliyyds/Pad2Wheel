@@ -50,6 +50,14 @@ internal static unsafe class InputDiagnosticInventory
     private static bool ControllerService(string s) => PublicService(s) is "dc1-controller" or "xusb21" or "xusb22" or "xboxgip" or "vjoy";
     // Do not export arbitrary user-editable friendly names, even if part of a
     // matching name. Known tokens become fixed family labels instead.
+    private static string ConnectionEvidence(Id id) => (id.Bus,id.Vid,id.Pid) switch
+    {
+        ("USB","3537","10FC") => "GameSir G7 Pro 天王星 8K，已知 2.4G 接收器型号（存在不等于体感已连接）",
+        ("USB","3537","1004" or "109C") => "GameSir G7 Pro，已知 2.4G 接收器型号（存在不等于手柄配对）",
+        ("BTHENUM" or "BTHLEDEVICE",_,_) => "Windows 蓝牙枚举节点（未确认与当前手柄绑定）",
+        ("USB",_,_) => "USB 总线，直连与无线接收器未区分",
+        _ => "接口节点；物理传输未知，请参照父节点"
+    };
     internal static string PublicName(string s)
     {
         s??="";
@@ -112,7 +120,7 @@ internal static unsafe class InputDiagnosticInventory
                 }
                 string parent=n.Parent!=null&&ordinals.TryGetValue(n.Parent,out int p)?"#"+p:"未知/未列出";
                 string usage=string.Join(",",Usages(n));
-                result.Add($"#{ordinals[n.Id]} {ParseId(n.Id)}；名称类别={PublicName(n.Name)}；服务={PublicService(n.Service)}；HID Usage={(usage==""?"未知":usage)}；设备组={group}；父节点={parent}；PnP 问题码={n.Problem?.ToString()??"未知"}");
+                result.Add($"#{ordinals[n.Id]} {ParseId(n.Id)}；连接线索={ConnectionEvidence(ParseId(n.Id))}；名称类别（仅名称线索）={PublicName(n.Name)}；服务={PublicService(n.Service)}；HID Usage={(usage==""?"未知":usage)}；设备组={group}；父节点={parent}；PnP 问题码={n.Problem?.ToString()??"未知"}");
             }
             if(Total>shown.Length)result.Add("候选过多，仅列前 80 个。");
             if(Total==0)result.Add("未发现相关 PnP 节点。");

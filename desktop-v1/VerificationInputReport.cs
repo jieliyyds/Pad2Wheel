@@ -105,7 +105,55 @@ internal static partial class Verification
                 "Opening preview has not saved or shared any report");
             Walk( preview ).OfType<Button>().Single(b=>Equals(b.Content,"保存报告…")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(File.ReadAllText(path)==visible.Text && !File.ReadAllText(path).Contains(secret), "Save writes exactly what was previewed");
-            preview.Close(); win.Close();
+            preview.Close();
+            // A null contact in a validation build cannot direct players to the fixture mailbox.
+            var disabled=win.VerifyInputReportWindow(_=>{},[],_=>{},null);
+            Check(!Walk(disabled).OfType<Button>().Single(b=>Equals(b.Content,"写邮件…")).IsEnabled,
+                "Unconfigured contact is visibly disabled; no fallback to test recipient"); disabled.Close();
+            string stored=null;bool consent=false;int saves=0,opens=0;Uri target=null;
+            var mail=win.VerifyInputReportWindow(data=>{stored=data;saves++;},evidence,uri=>{target=uri;opens++;},"support@example.invalid",()=>consent);
+            var draft=Walk(mail).OfType<Button>().Single(b=>Equals(b.Content,"写邮件…"));
+            var shown=Walk(mail).OfType<TextBox>().Single().Text;
+            Check(shown.Contains("本次未选择") && shown.Contains("未确认平台") && !shown.Contains("[fh4]") && opens==0 &&
+                SupportMailbox.Compose("a@example.invalid?bcc=malicious") == null,"No implicit FH4/platform/default mail; reject recipient/header injection");
+            draft.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(opens==0&&saves==0,"Canceling save does not launch any mail application");
+            consent=true; draft.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(stored==shown&&saves==1&&opens==1&&target.OriginalString=="mailto:support@example.invalid?subject="+Uri.EscapeDataString("Pad2Wheel 反馈") &&
+                !target.OriginalString.Contains("body")&&!target.OriginalString.Contains("attachment"),"Write email saves frozen preview first; actual launch intercepted; only fixed recipient and subject");
+            draft.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(saves==1&&opens==2,"Reopen draft never resaves or attaches the diagnostic automatically");mail.Close();
+            var noClient=win.VerifyInputReportWindow(_=>{},evidence,_=>throw new System.ComponentModel.Win32Exception(),"support@example.invalid");
+            Walk(noClient).OfType<Button>().Single(b=>Equals(b.Content,"写邮件…")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(Walk(noClient).OfType<TextBlock>().Any(t=>t.Text.Contains("未能打开邮件应用")&&t.Text.Contains("support@example.invalid")),
+                "No mail handler leaves saved report available; never treats compose as delivery");noClient.Close();
+            var source=Profiles.Truck with{Platform=GamePlatform.Epic,Name=secret};
+            var context=string.Join("\n",SupportDiagnostics.Context(source,true,true,"本次选择",SupportDiagnostics.VersionText(source)));
+            Check(context.Contains("[ets2]")&&context.Contains("Epic Games")&&context.Contains("未知")&&!context.Contains(secret),
+                "Only canonical titles and explicit platform; unavailable version is unknown");
+            recorder.Begin(InputRunRoute.G7,new HomeInputTicket(HomeInputKind.G7,secret,0x109C));
+            recorder.OpenedMotion();recorder.MatchedGame("ets2",GamePlatform.Epic);recorder.WroteGameOutput();recorder.Finish(InputPhase.Shutdown);
+            var typed=new InputReport(lab).Preview(InputRunRoute.G7,null);
+            Check(typed.Contains("[ets2]")&&typed.Contains("Epic Games")&&typed.Contains("3537:109C")&&!typed.Contains(secret),
+                "Stopped session retains allowlisted game ID/title/platform, receiver choice and confirmed API write");
+            recorder.ConfigEvent(secret,SupportConfigStage.PreviewFailed);
+            Check(recorder.ConfigStatus().Contains("预览失败")&&!recorder.ConfigStatus().Contains(secret),"Config write stage/failure without private path or custom ID");
+            Check(new InputReport(lab).ConfigStatus().Contains("上一次记录，不是本次")&&!File.ReadAllText(Path.Combine(lab.Root,"last-support-config-result.json")).Contains(secret),
+                "Safe config result survives reopening without persisting a path, custom name, or serial");
+            string unsafeVer=SupportDiagnostics.VersionText(source with{Executable=@"\\example.invalid\share\eurotrucks2.exe"});
+            Check(unsafeVer.StartsWith("未知"),"No network lookup for unknown/network game executables");
+            if(OperatingSystem.IsWindows())
+            {
+                var fixtureExe=Path.Combine(lab.Root,"eurotrucks2.exe");
+                Directory.CreateDirectory(lab.Root);
+                var original=Path.Combine(Environment.SystemDirectory,"cmd.exe");
+                File.Copy(original,fixtureExe);
+                var info=System.Diagnostics.FileVersionInfo.GetVersionInfo(original);
+                string fileVersion=SupportDiagnostics.VersionText(source with{Executable=fixtureExe});
+                Check(fileVersion.StartsWith($"{info.FileMajorPart}.{info.FileMinorPart}.{info.FileBuildPart}.{info.FilePrivatePart}")&&!fileVersion.Contains(lab.Root),
+                    "Reads only numeric version parts from explicitly selected supported local file; never executes it");
+            }
+            win.Close();
             File.WriteAllLines(results,lines);
             return 0;
         }

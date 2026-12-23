@@ -220,6 +220,7 @@ internal sealed partial class MainWindow : Window
             wire=editingSource=null;
         }
         if (target != page) detailsOpen = false;
+        if (store.Games.Any(g=>g.Id==target)) diagnosticsGameId=target;
         page = target;
         Rebuild();
     }

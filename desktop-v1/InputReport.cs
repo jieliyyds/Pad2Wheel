@@ -9,6 +9,9 @@ namespace G7Pro;
 internal enum InputRunRoute { Unassigned, G7, Phone, External }
 internal enum G7ControlsRoute { NotConfirmed, XInput, GameInput109C, GameInput1004 }
 internal enum InputPhase { None, StartGate, ControlLock, VJoyPreflight, ChannelBinding, MotionOpen, InputRunning, VJoyAcquire, VJoyOutput, Shutdown }
+internal enum SupportSource { Unknown, G7Receiver1004, G7Receiver109C, XInputOnly, Phone, PhoneWith1004, Assigned }
+internal enum SupportConfigStage { PreviewFailed, CommitFailed, Committed, Unchanged }
+internal sealed record ConfigReceipt(int Schema,string BuiltinId,SupportConfigStage Stage);
 internal enum InputResult { Pending, Running, Stopped, Blocked, Failed }
 internal enum ReportGame { None, FH4, FH5, Motorsport2023, Other }
 internal enum InputFault
@@ -23,7 +26,7 @@ internal enum InputFault
 internal sealed record InputAttempt(int Schema, string Build, InputRunRoute Route, InputPhase Phase,
     InputResult Result, InputFault Fault = InputFault.None, bool VJoyChecked = false,
     bool MotionOpened = false, InputFault Pause = InputFault.None, G7ControlsRoute G7Buttons = G7ControlsRoute.NotConfirmed,
-    ReportGame LastMatchedGame = ReportGame.None, bool LastMatchedGameWrite = false);
+    ReportGame LastMatchedGame = ReportGame.None, bool LastMatchedGameWrite = false, string CatalogGame = null, GamePlatform MatchedPlatform = GamePlatform.Unknown, SupportSource SelectedInput = SupportSource.Unknown);
 
 // Diagnostic snapshots contain only a finite set of labels, read-only version numbers and booleans.
 // Live controller values, serials, raw paths, raw logs, stack traces, usernames, network data and
@@ -34,6 +37,37 @@ internal sealed class InputReport(Profiles profiles)
     private readonly object sync = new();
     private readonly InputAttempt earlier = profiles?.ReadInputAttempt();
     private InputAttempt current;
+    // New diagnostic context records only a bounded, public catalog label and result; never the selected file.
+    private readonly ConfigReceipt earlierConfig = profiles?.ReadConfigReceipt();
+    private ConfigReceipt currentConfig;
+    internal static bool ValidConfig(ConfigReceipt r) => r is { Schema:1 } &&
+        (r.BuiltinId==null || GameCatalog.IsBuiltIn(r.BuiltinId)) && Enum.IsDefined(r.Stage);
+    internal void ConfigEvent(string gameId, SupportConfigStage stage)
+    {
+        var receipt = new ConfigReceipt(1,GameCatalog.IsBuiltIn(gameId)?gameId:null,stage);
+        if(!ValidConfig(receipt))return;
+        lock(sync)
+        {
+            if(receipt==currentConfig)return;
+            currentConfig=receipt;
+        }
+        // Called on explicit configuration UI actions only, never the input/output loop.
+        profiles?.WriteConfigReceipt(receipt);
+    }
+    internal string ConfigStatus()
+    {
+        ConfigReceipt r; bool thisRun;
+        lock(sync){thisRun=currentConfig!=null;r=currentConfig??earlierConfig;}
+        if(r==null)return "最近游戏配置写入／失败：无记录（不是 vJoy 驱动写入）。";
+        string status=r.Stage switch {
+            SupportConfigStage.PreviewFailed=>"预览失败，未写入",
+            SupportConfigStage.CommitFailed=>"确认写入阶段失败，写入结果未确认",
+            SupportConfigStage.Committed=>"已写入（仅文件操作，不证明游戏读取）",
+            SupportConfigStage.Unchanged=>"文件无需更改，未重复写入", _=>"未知"
+        };
+        return "最近游戏配置写入／失败（"+(thisRun?"本次打开软件":"上一次记录，不是本次")+"）："+
+            (r.BuiltinId==null?"自定义游戏（名称未导出）":SupportDiagnostics.Label(r.BuiltinId))+"；"+status;
+    }
     // Only sanitized scalar values; never retain scanner tickets, paths or roots.
     private string[] latestPreflight;
     internal void CapturePreflightFailure()
@@ -68,6 +102,7 @@ internal sealed class InputReport(Profiles profiles)
     internal static bool Valid(InputAttempt value) => value != null && value.Schema == Schema && ValidBuild(value.Build) != null &&
         Enum.IsDefined(value.Route) && Enum.IsDefined(value.Phase) && Enum.IsDefined(value.Result) &&
         Enum.IsDefined(value.Fault) && Enum.IsDefined(value.Pause) && Enum.IsDefined(value.G7Buttons) && Enum.IsDefined(value.LastMatchedGame) &&
+        Enum.IsDefined(value.MatchedPlatform) && Enum.IsDefined(value.SelectedInput) && (value.CatalogGame == null || GameCatalog.IsBuiltIn(value.CatalogGame)) &&
         (!value.LastMatchedGameWrite || value.LastMatchedGame != ReportGame.None);
 
     internal static InputRunRoute Route(Source source) => source switch
@@ -83,11 +118,21 @@ internal sealed class InputReport(Profiles profiles)
         _ => InputRunRoute.Unassigned
     };
 
-    internal void Begin(InputRunRoute route)
+    private static SupportSource InputSelection(HomeInputTicket ticket) => ticket switch
+    {
+        { Kind:HomeInputKind.G7, Product:0x1004 } => SupportSource.G7Receiver1004,
+        { Kind:HomeInputKind.G7, Product:0x109C } => SupportSource.G7Receiver109C,
+        { Kind:HomeInputKind.G7PhonePad, Product:0x1004 } => SupportSource.PhoneWith1004,
+        { Kind:HomeInputKind.Xbox } => SupportSource.XInputOnly,
+        { Kind:HomeInputKind.Phone } => SupportSource.Phone,
+        { Kind:HomeInputKind.Configured } => SupportSource.Assigned, _ => SupportSource.Unknown
+    };
+
+    internal void Begin(InputRunRoute route, HomeInputTicket ticket = null)
     {
         lock (sync)
         {
-            current = new(Schema, Build, route, InputPhase.ControlLock, InputResult.Pending);
+            current = new(Schema, Build, route, InputPhase.ControlLock, InputResult.Pending, SelectedInput:InputSelection(ticket));
             Persist();
         }
     }
@@ -115,14 +160,14 @@ internal sealed class InputReport(Profiles profiles)
     }
     // Retain the last matched foreground even after the user switches back to export the diagnostic.
     // Never store game paths, custom names, raw process identifiers or control values.
-    internal void MatchedGame(string id)
+    internal void MatchedGame(string id, GamePlatform platform = GamePlatform.Unknown)
     {
         lock(sync) if(current is { Result:InputResult.Running })
             current = current with { LastMatchedGame = id switch
             {
                 "fh4" => ReportGame.FH4, "fh5" => ReportGame.FH5, "fm2023" => ReportGame.Motorsport2023,
                 _ => ReportGame.Other
-            }, LastMatchedGameWrite = false };
+            }, LastMatchedGameWrite = false, CatalogGame=GameCatalog.IsBuiltIn(id)?id:null, MatchedPlatform=Enum.IsDefined(platform)?platform:GamePlatform.Unknown };
     }
     internal void WroteGameOutput()
     {
@@ -294,7 +339,22 @@ internal sealed class InputReport(Profiles profiles)
                 _ => "未确认"
             }));
 
+            lines.Add("当时选择的输入与连接方式：" + (attempt.SelectedInput switch
+            {
+                SupportSource.G7Receiver1004 => "GameSir G7 Pro 3537:1004（2.4G 接收器，启动选择，不证明游戏已读取）",
+                SupportSource.G7Receiver109C => "GameSir G7 Pro 3537:109C（2.4G 接收器，启动选择，不证明游戏已读取）",
+                SupportSource.PhoneWith1004 => "手机转向 + G7 Pro 3537:1004 接收器油刹",
+                SupportSource.XInputOnly => "XInput 槽位；物理型号与 USB/蓝牙/接收器未确认",
+                SupportSource.Phone => "手机转向；无已验证的物理手柄绑定",
+                SupportSource.Assigned => "已保存外设分配；不能仅凭分配断定品牌或传输",
+                _ => "未知（未记录设备选择）"
+            }));
             lines.Add("最近一次白名单游戏匹配：" + (attempt.LastMatchedGame == ReportGame.None ? "未记录" : attempt.LastMatchedGame.ToString()));
+            if(attempt.LastMatchedGame!=ReportGame.None)
+            {
+                string safe=attempt.CatalogGame ?? (attempt.LastMatchedGame switch {ReportGame.FH4=>"fh4",ReportGame.FH5=>"fh5",ReportGame.Motorsport2023=>"fm2023",_=>null});
+                lines.Add("匹配游戏（当时）："+(safe==null?"其他／未保留可公开身份":SupportDiagnostics.Label(safe))+"；当时所选平台："+GameCatalog.PlatformName(attempt.MatchedPlatform));
+            }
             lines.Add("最近一次匹配下的 vJoy API 写入：" + (attempt.LastMatchedGameWrite ?
                 "成功（仅驱动接口接受，不能证明游戏已读取）" : "未记录成功写入"));
             if (attempt.Pause != InputFault.None) lines.Add($"本次曾暂停：{FaultText(attempt.Pause)} [{attempt.Pause}]");

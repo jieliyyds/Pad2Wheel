@@ -63,7 +63,7 @@ internal sealed class Engine(InputReport inputReport = null, Action preflightFix
             Publish(new("外设仍在关闭。请稍等，确认设备释放后再启动。", PreviousDrive: drivingHistory.Previous));
             return;
         }
-        inputReport?.Begin(InputReport.Route(setup));
+        inputReport?.Begin(InputReport.Route(setup),setup.HomeInput);
         remote.Cancel();
         while (requests.TryDequeue(out _)) { }
         cancellation?.Dispose();
@@ -253,7 +253,7 @@ internal sealed class Engine(InputReport inputReport = null, Action preflightFix
                     activeId = nextId; activeProcess=profile==null?"":name;
                     if(profile is not null)
                     {
-                        inputReport?.MatchedGame(profile.Id);
+                        inputReport?.MatchedGame(profile.Id,profile.Platform);
                         reportedWrite = false;
                     }
                     ended ??= DriveEnd.Foreground;
