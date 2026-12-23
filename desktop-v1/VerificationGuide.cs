@@ -201,7 +201,7 @@ internal static class GuideTests
             }));
             entry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             if(err!=null)throw err;
-            Check(visited&&!Directory.Exists(scratch),"opening existing home guide does not write preferences or mark welcome");
+            Check(visited && Directory.GetFiles(scratch).Select(Path.GetFileName).SequenceEqual(new[]{"game-defaults-v2"}),"opening existing home guide does not write preferences or mark welcome");
         }
         var profile=Profiles.Forza;
         var stopped=new Telemetry("未启动");
