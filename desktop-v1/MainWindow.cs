@@ -394,7 +394,7 @@ internal sealed partial class MainWindow : Window
         Identify(share, "share-game-profile");
         Add(setup, share, 427, 9, 197, 36);
         var rows = GuideRow.Build(Map, forza);
-        var binding = new Canvas { Width = 623, Height = 257 + rows.Length * 45 };
+        var binding = new Canvas { Width = 623, Height = (game.Id=="acevo" ? 281 : 257) + rows.Length * 45 };
         var fallback = new ScrollViewer { Content = binding, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         Identify(fallback, "game-guide");
@@ -402,7 +402,9 @@ internal sealed partial class MainWindow : Window
         Grow(fallback);
         Add(binding, Text("手动绑定参考 · 勾选仅作核对", 18, strong: true), 24, 9, 320);
         Add(binding, Text(forza ? "游戏内打开「设置 → 控制 → 方向盘」" : truck
-            ? "进入控制设置，选择方向盘并分别绑定三条轴" : "在游戏内选择虚拟方向盘并按顺序绑定", 13, colors.Muted),
+            ? "进入控制设置，选择方向盘并分别绑定三条轴" :
+            game.Id=="acevo" ? "保留 Xbox 原键位；优先只绑定 vJoy X 转向，油刹及换挡按需。" :
+            "在游戏内选择虚拟方向盘并按顺序绑定", 13, colors.Muted),
             24, 63, 477);
         var count = Text("", 14, colors.Good, align: TextAlignment.Right);
         var progress = new ProgressBar { Minimum = 0, Maximum = rows.Length, Background = colors.Edge, Foreground = colors.Good, BorderThickness = new Thickness(0) };
@@ -439,11 +441,14 @@ internal sealed partial class MainWindow : Window
         }
         Count();
         int bottom = 154 + 45 * rows.Length;
-        var help = rows.Any(r => !r.Output.Assigned) ? "有未分配项。若游戏要求必填，请添加来源或在游戏允许时保留键盘操作。" :
+        var help = game.Id=="acevo" ?
+            "混合控制未实测：若 Xbox 摇杆抢转向，仅清除原转向绑定。油刹正常则保留，需要时再绑定 Y/Z 或换挡；游戏 Steering Lock 与本软件角度一致。不写游戏文件。" :
+            rows.Any(r => !r.Output.Assigned) ? "有未分配项。若游戏要求必填，请添加来源或在游戏允许时保留键盘操作。" :
             forza ? "手动绑定后按键盘 X 保存；使用导入配置则按 Esc 返回。以游戏内自定义键位为准。" :
             "按游戏要求补齐其他按键。打勾仅代表手动核对，不会写入游戏。";
-        Add(binding, Text(help, 14, colors.Muted), 25, bottom, 571, 52);
-        if (game.Done != 0) Add(binding, Text("旧版勾选已保留为历史，请按动作重新核对。", 13, colors.Muted), 25, bottom+54, 460);
+        int helpHeight=game.Id=="acevo" ? 76 : 52;
+        Add(binding, Text(help, 14, colors.Muted), 25, bottom, 571, helpHeight);
+        if (game.Done != 0) Add(binding, Text("旧版勾选已保留为历史，请按动作重新核对。", 13, colors.Muted), 25, bottom+helpHeight+2, 460);
     }
 
     private GameProfile Find(string id) => store.Games.First(g => g.Id == id);

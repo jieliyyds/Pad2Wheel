@@ -76,8 +76,13 @@ internal static partial class Verification
             recorder.OpenedMotion();
             recorder.Pause(InputFault.MotionPaused);
             string active = recorder.Preview(InputRunRoute.G7,new Telemetry("fake fixture",Running:true,Live:true,Fresh:true));
+            recorder.MatchedGame("fm2023");
+            recorder.WroteGameOutput();
+            var afterSwitch = recorder.Preview(InputRunRoute.G7,new Telemetry("desktop",Fresh:true));
+            Check(afterSwitch.Contains("最近一次白名单游戏匹配：Motorsport2023") &&
+                afterSwitch.Contains("成功（仅驱动接口接受，不能证明游戏已读取）"), "game output evidence survives leaving foreground");
             recorder.Finish(InputPhase.Shutdown);
-            Check(active.Contains("正在向游戏输出") && active.Contains("MotionPaused") &&
+            Check(active.Contains("正在向 vJoy 写入") && active.Contains("MotionPaused") &&
                 recorder.Preview(InputRunRoute.G7,new Telemetry("stopped")).Contains("已正常停止"), "Report can represent running and stopped without touching the driver");
 
             var win = new MainWindow(lab, forVerification:true);

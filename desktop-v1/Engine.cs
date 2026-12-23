@@ -155,6 +155,7 @@ internal sealed class Engine(InputReport inputReport = null, Action preflightFix
             string activeId = "", activeProcess = "";
             long checkAt = 0;
             bool previouslySent = false;
+            bool reportedWrite = false;
             long lastControlTick = 0;
             bool wasFresh = false;
             Pad previousPad = default;
@@ -250,6 +251,11 @@ internal sealed class Engine(InputReport inputReport = null, Action preflightFix
                     external?.Reset();
                     previouslySent = false;
                     activeId = nextId; activeProcess=profile==null?"":name;
+                    if(profile is not null)
+                    {
+                        inputReport?.MatchedGame(profile.Id);
+                        reportedWrite = false;
+                    }
                     ended ??= DriveEnd.Foreground;
                 }
                 // Tuning changes may be previewed immediately but must not step the
@@ -286,6 +292,11 @@ internal sealed class Engine(InputReport inputReport = null, Action preflightFix
                     {
                         inputPhase = InputPhase.VJoyOutput;
                         output.Send(turn, pad);
+                        if(!reportedWrite)
+                        {
+                            inputReport?.WroteGameOutput();
+                            reportedWrite = true;
+                        }
                         observedAt = Stopwatch.GetTimestamp();
                         wrote = true;
                         if (newSample) outputMs = Frame.Seconds(observedAt, session.Latest.At) * 1000;

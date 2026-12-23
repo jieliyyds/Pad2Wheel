@@ -96,6 +96,7 @@ namespace G7Pro
             TestPalette();
             TestEffects();
             TestDrivingReport();
+            TestGameOutputEvidence();
             TestChanges();
             TestGameShare();
             TestGameCatalog();
@@ -113,6 +114,30 @@ namespace G7Pro
             await Handshake(false);
             await Handshake(true, false);
             Console.WriteLine("PASS: HTTPS, WSS, same-origin, pairing, replay/timeout, steering and independent dashboard.");
+        }
+
+        static void TestGameOutputEvidence()
+        {
+            var report = new InputReport(null);
+            report.Begin(InputRunRoute.G7);
+            report.OpenedMotion();
+            report.MatchedGame("fh5");
+            Require(report.Preview(InputRunRoute.G7,new Telemetry("")).Contains("最近一次白名单游戏匹配：FH5") &&
+                report.Preview(InputRunRoute.G7,null).Contains("未记录成功写入"),"foreground alone is not a write");
+            report.WroteGameOutput();
+            Require(report.Preview(InputRunRoute.G7,new Telemetry("", Fresh:true)).Contains("成功（仅驱动接口接受，不能证明游戏已读取）"),
+                "successful driver write remains in diagnostic after switching away");
+            report.MatchedGame("custom-private-secret");
+            string preview=report.Preview(InputRunRoute.G7,null);
+            Require(!preview.Contains("custom-private-secret") && preview.Contains("Other") && preview.Contains("未记录成功写入"),
+                "next matched target resets evidence and custom identity stays private");
+            report.WroteGameOutput();
+            report.Finish(InputPhase.Shutdown);
+            Require(InputReport.Valid(InputReport.Read(InputReport.Store(report.Current))) &&
+                report.Current.LastMatchedGameWrite, "write evidence survives stop and serialization");
+            report.Begin(InputRunRoute.G7);
+            Require(report.Current.LastMatchedGame == ReportGame.None && !report.Current.LastMatchedGameWrite,
+                "new attempt never inherits old successful write");
         }
 
         static async Task Handshake(bool steering, bool showDashboard = true)

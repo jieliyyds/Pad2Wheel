@@ -10,6 +10,7 @@ internal enum InputRunRoute { Unassigned, G7, Phone, External }
 internal enum G7ControlsRoute { NotConfirmed, XInput, GameInput109C, GameInput1004 }
 internal enum InputPhase { None, StartGate, ControlLock, VJoyPreflight, ChannelBinding, MotionOpen, InputRunning, VJoyAcquire, VJoyOutput, Shutdown }
 internal enum InputResult { Pending, Running, Stopped, Blocked, Failed }
+internal enum ReportGame { None, FH4, FH5, Motorsport2023, Other }
 internal enum InputFault
 {
     None, Unknown, ChooseSource, WaitingForPair, BusyClosing, OtherInstance, WaitingAdmin, AdminRejected,
@@ -21,7 +22,8 @@ internal enum InputFault
 }
 internal sealed record InputAttempt(int Schema, string Build, InputRunRoute Route, InputPhase Phase,
     InputResult Result, InputFault Fault = InputFault.None, bool VJoyChecked = false,
-    bool MotionOpened = false, InputFault Pause = InputFault.None, G7ControlsRoute G7Buttons = G7ControlsRoute.NotConfirmed);
+    bool MotionOpened = false, InputFault Pause = InputFault.None, G7ControlsRoute G7Buttons = G7ControlsRoute.NotConfirmed,
+    ReportGame LastMatchedGame = ReportGame.None, bool LastMatchedGameWrite = false);
 
 // Diagnostic snapshots contain only a finite set of labels, read-only version numbers and booleans.
 // Live controller values, serials, raw paths, raw logs, stack traces, usernames, network data and
@@ -65,7 +67,8 @@ internal sealed class InputReport(Profiles profiles)
 
     internal static bool Valid(InputAttempt value) => value != null && value.Schema == Schema && ValidBuild(value.Build) != null &&
         Enum.IsDefined(value.Route) && Enum.IsDefined(value.Phase) && Enum.IsDefined(value.Result) &&
-        Enum.IsDefined(value.Fault) && Enum.IsDefined(value.Pause) && Enum.IsDefined(value.G7Buttons);
+        Enum.IsDefined(value.Fault) && Enum.IsDefined(value.Pause) && Enum.IsDefined(value.G7Buttons) && Enum.IsDefined(value.LastMatchedGame) &&
+        (!value.LastMatchedGameWrite || value.LastMatchedGame != ReportGame.None);
 
     internal static InputRunRoute Route(Source source) => source switch
     {
@@ -109,6 +112,22 @@ internal sealed class InputReport(Profiles profiles)
     internal void G7Controls(G7ControlsRoute route)
     {
         lock (sync) if (current is { Route: InputRunRoute.G7 }) current = current with { G7Buttons = route };
+    }
+    // Retain the last matched foreground even after the user switches back to export the diagnostic.
+    // Never store game paths, custom names, raw process identifiers or control values.
+    internal void MatchedGame(string id)
+    {
+        lock(sync) if(current is { Result:InputResult.Running })
+            current = current with { LastMatchedGame = id switch
+            {
+                "fh4" => ReportGame.FH4, "fh5" => ReportGame.FH5, "fm2023" => ReportGame.Motorsport2023,
+                _ => ReportGame.Other
+            }, LastMatchedGameWrite = false };
+    }
+    internal void WroteGameOutput()
+    {
+        lock(sync) if(current is { Result:InputResult.Running, LastMatchedGame: not ReportGame.None })
+            current = current with { LastMatchedGameWrite = true };
     }
     internal void OpenedMotion()
     {
@@ -275,9 +294,12 @@ internal sealed class InputReport(Profiles profiles)
                 _ => "未确认"
             }));
 
+            lines.Add("最近一次白名单游戏匹配：" + (attempt.LastMatchedGame == ReportGame.None ? "未记录" : attempt.LastMatchedGame.ToString()));
+            lines.Add("最近一次匹配下的 vJoy API 写入：" + (attempt.LastMatchedGameWrite ?
+                "成功（仅驱动接口接受，不能证明游戏已读取）" : "未记录成功写入"));
             if (attempt.Pause != InputFault.None) lines.Add($"本次曾暂停：{FaultText(attempt.Pause)} [{attempt.Pause}]");
             if (now != null && t != null)
-                lines.Add("预览当时的状态：" + (t.Live ? "正在向游戏输出" : t.Fresh ? "有输入，当前未输出" : "当前无有效输入或服务已停止"));
+                lines.Add("预览当时的状态：" + (t.Live ? "正在向 vJoy 写入（游戏读取未确认）" : t.Fresh ? "有输入，当前未输出" : "当前无有效输入或服务已停止"));
         }
         lines.Add("");
         lines.Add("不含原日志、设备序列号、用户名、目录、网络地址、任意原始设备名称、按键数值或游戏配置。不联网发送。");

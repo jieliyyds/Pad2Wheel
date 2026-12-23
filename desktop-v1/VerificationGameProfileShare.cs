@@ -55,13 +55,22 @@ internal static partial class Verification
                 };
                 return dialog;
             };
-            var page=window.VerifyPage("ac",new Telemetry("未启动"));
+
             static IEnumerable<DependencyObject> Walk(DependencyObject root)
             {
                 yield return root;
                 foreach(var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
                     foreach(var desc in Walk(child))yield return desc;
             }
+            var acePage=window.VerifyPage("acevo",new Telemetry("未启动"));
+            var aceText=string.Join(" ",Walk(acePage).OfType<TextBlock>().Select(t=>t.Text));
+            Require(aceText.Contains("保留原生按键") && aceText.Contains("优先只绑定 vJoy X 转向") &&
+                aceText.Contains("混合控制未实测") && aceText.Contains("不写游戏文件"),
+                "ACE EVO actual page retains Xbox controls and explicitly marks unverified mixed input");
+            Require(!Walk(acePage).OfType<Button>().Any(b=>AutomationProperties.GetAutomationId(b)=="write-game-profile") &&
+                Walk(acePage).OfType<Button>().Any(b=>AutomationProperties.GetAutomationId(b)=="share-game-profile"),
+                "ACE EVO can share, but cannot write unverified binary configuration");
+            var page=window.VerifyPage("ac",new Telemetry("未启动"));
             var entry=Walk(page).OfType<Button>().SingleOrDefault(b=>AutomationProperties.GetAutomationId(b)=="share-game-profile");
             Require(entry!=null,"actual game page contains share entry");
             entry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

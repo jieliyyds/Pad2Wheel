@@ -56,6 +56,20 @@ internal static partial class Verification
             Choices()[0].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Require(closed && window.VerifyCurrentPage=="ac","actual button click navigates to logical game page");
             Require(!new Profiles(scratch).Games.Single(g=>g.Id=="acc").Allowed,"choosing a game never enables a disabled preset");
+            foreach(string id in new[]{"fh5","fm2023"})
+            {
+                var page = (Canvas)window.VerifyPage(id,new Telemetry("未启动"));
+                static IEnumerable<DependencyObject> Walk(DependencyObject parent)
+                {
+                    yield return parent;
+                    foreach(var child in LogicalTreeHelper.GetChildren(parent).OfType<DependencyObject>())
+                        foreach(var node in Walk(child))yield return node;
+                }
+                Require(Walk(page).OfType<Button>().Count(b=>AutomationProperties.GetAutomationId(b)=="forza-input-help")==1,
+                    id+" game page shows dedicated input troubleshooting");
+                Require(!Walk(page).OfType<Button>().Any(b=>AutomationProperties.GetAutomationId(b)=="write-game-profile"),
+                    id+" does not offer an unverified profile writer");
+            }
             File.WriteAllText(result,"PASS: production WPF chooser (44 rows), title and alias search, disabled/unverified labels, empty and clear, click navigation, unchanged permission. Temporary configuration only.");
             return 0;
         }

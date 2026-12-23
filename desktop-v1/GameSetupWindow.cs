@@ -30,10 +30,24 @@ internal sealed partial class MainWindow
             Add(binding, Text(game.Id=="fh4" ? "Steam / Xbox App：选版本与文件，预览确认后仅修改勾选轴。" :
                 "先预览，确认后才写入；只修改勾选的方向盘轴。", 13, colors.Muted), 24, 99, 480, 26);
         }
+        else if(game.Id is "fh5" or "fm2023")
+        {
+            Add(binding, Text("游戏配置", 22, strong: true), 24, 16, 460);
+            Add(binding, Text("PC 参考 · 尚未实测。只在游戏内绑定，不写入游戏文件。", 13, colors.Muted), 24, 51, 468, 45);
+            var troubleshoot = Action("方向盘识别与配置排查", () => MessageBox.Show(this,
+                game.Id == "fh5" ?
+                "1. 确认 vJoy 1 已配置 X/Y/Z、至少 14 键；Pad2Wheel 完成启动、回中，打开这款游戏的白名单。\n2. Steam 版先在本游戏属性 → 控制器禁用 Steam 输入；Xbox App 版跳过这项。\n3. 游戏保持前台，用键盘进入设置 → 控制 → 方向盘，建立自定义布局。依次绑定 X 转向、Y 油门、Z 刹车，并补齐游戏提示的每个必填动作。\n4. 若提示无效方向盘配置，先检查必填动作是否遗漏。若轴压根读不到或手柄抢输入，按需检查本页防抢；不要隐藏 vJoy 本身。\n5. 回到 Pad2Wheel 导出诊断；报告会区分白名单匹配与 vJoy API 成功写入。成功写入不代表游戏已接受。不要套用 FH4 配置文件。"
+                :
+                "1. 确认 vJoy 1 的 X/Y/Z、至少 14 键，Pad2Wheel 启动并回中；此游戏白名单打开。\n2. Steam 版先在本游戏属性 → 控制器禁用 Steam 输入；不要全局禁用。\n3. 游戏保持前台，在输入设置中创建自定义布局，按提示绑定 DirectInput 虚拟设备的 X 转向、Y 油门、Z 刹车及所需按键。\n4. 如果原手柄抢输入，按需检查本页防抢；不要隐藏 vJoy 本身。\n5. 返回 Pad2Wheel 导出诊断核对白名单与 vJoy 写入。不以界面体感或白名单匹配当作游戏成功，不套用 FH4/FH5 文件。",
+                "游戏输入排查（PC 参考）", MessageBoxButton.OK, MessageBoxImage.Information));
+            Identify(troubleshoot,"forza-input-help");
+            Add(binding, troubleshoot, 24, 94, 240, 32);
+        }
         else
         {
             Add(binding, Text("游戏配置", 22, strong: true), 24, 16, 460);
-            Add(binding, Text(game.Guide switch
+            Add(binding, Text(game.Id=="acevo" ?
+                "ACE EVO · PC 参考，尚未实测。若可选，加载游戏官方 Xbox 预设；保留原生按键，优先只改 vJoy X 转向，油刹及换挡按需调整。不写游戏文件。" : game.Guide switch
             {
                 "fh5" => "FH5 · PC 参考，未实测。设置 → 控制，创建自定义方向盘配置。选中 vJoy 后逐轴绑定，补齐必填项再保存。不会写游戏文件。",
                 "beam" => "BeamNG.drive · PC 参考，未实测。Options → Controls，按转向、油门、刹车逐项添加绑定，核对正反向。不会改写 .diff 文件。",
