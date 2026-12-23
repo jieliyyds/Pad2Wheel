@@ -1,0 +1,163 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using Microsoft.Win32;
+
+namespace G7Pro;
+
+internal sealed partial class MainWindow
+{
+    private string pendingGame;
+    private void OpenGameTarget(GameProfile game,bool change=false)
+    {
+        if (!change && game.Platform != GamePlatform.Unknown) { Navigate(game.Id); return; }
+        pendingGame=game.Id;
+        Navigate("game-setup");
+    }
+
+    private void GameLanding()
+    {
+        PitTitle("03","游戏配置","选择游戏，确认平台与路径");
+        var existing=PitAction(canvas,"已有游戏配置  ›",()=>GameChooser(true).ShowDialog(),1340,35,218,43);
+        Identify(existing,"game-entry-existing");
+        var panel=Panel(canvas,42,112,1516,690);
+        Add(panel,Text("01  选择游戏",18,colors.Accent,strong:true),376,64,760);
+        Add(panel,Text("想玩哪款游戏？",38,strong:true),376,102,760);
+        Add(panel,Text("输入游戏名、英文、缩写或程序名。",16,colors.Muted),376,164,760);
+        var input=Input("","搜索游戏名称",90);
+        Identify(input,"game-entry-query");input.FontSize=18;
+        Add(panel,input,376,211,760,52);
+        var custom=Action("没找到？手动添加游戏程序  ›",AddGame);
+        Identify(custom,"game-entry-manual");
+        Add(panel,custom,376,595,760,44);
+        var results=new StackPanel();
+        void Filter()
+        {
+            results.Children.Clear();
+            if(string.IsNullOrWhiteSpace(input.Text))
+            {
+                results.Children.Add(Text("开始搜索后显示匹配游戏。",14,colors.Muted));
+                return;
+            }
+            foreach(var game in store.Games.Where(g=>GameCatalog.Search(g,input.Text.Trim())))
+            {
+                var labels=new StackPanel();
+                labels.Children.Add(Text(game.Name,17,strong:true));
+                labels.Children.Add(Text(GameCatalog.Status(game),12,colors.Muted));
+                var option=Action("",()=>OpenGameTarget(game));
+                option.Content=labels;option.HorizontalContentAlignment=HorizontalAlignment.Left;
+                option.Height=57;option.Margin=new Thickness(0,0,0,7);Identify(option,"game-entry-"+game.Id);
+                results.Children.Add(option);
+            }
+            if(results.Children.Count==0)results.Children.Add(Text("没有匹配游戏，可手动添加。",14,colors.Muted));
+        }
+        input.TextChanged+=(_,_)=>Filter();
+        Add(panel,Scroller(results),376,285,760,291);Filter();
+        Add(panel,Text("只选游戏不会开启白名单，也不代表兼容已实测。",12,colors.Muted),376,651,760);
+    }
+
+    private void GameTargetPage()
+    {
+        var current=store.Games.FirstOrDefault(g=>g.Id==pendingGame);
+        if(current is null){GameLanding();return;}
+        PitTitle("03",Short(current.Name,22),"确认游戏版本 / 主程序");
+        var panel=Panel(canvas,42,112,1516,690);
+        Add(panel,Text("1. 选择 PC 发行平台",22,strong:true),36,30,1000);
+        var platforms=new ComboBox{ItemsSource=new[]{ GamePlatform.Steam,GamePlatform.Xbox,GamePlatform.Epic,GamePlatform.Other },
+            FontSize=17,SelectedItem=current.Platform==GamePlatform.Unknown?null:(object)current.Platform};
+        // Enum labels are readable; Xbox here means Xbox App for PC, not a console.
+        Identify(platforms,"game-target-platform");
+        Add(panel,platforms,36,74,510,44);
+        Add(panel,Text("Xbox 代表 Windows Xbox App / 微软商店；其他代表独立版本。",13,colors.Muted),570,87,860);
+        Add(panel,Text("2. 确认游戏主程序",22,strong:true),36,147,1150);
+        var candidates=new ListBox{Background=colors.Recess,Foreground=colors.Ink,BorderBrush=colors.Edge,DisplayMemberPath=nameof(GameExecutable.RunningProgram.Label)};
+        Identify(candidates,"game-target-candidates");
+        Add(panel,candidates,36,193,1320,170);
+        var chosen=Text("未选择",14,colors.Muted);
+        Add(panel,chosen,36,379,1330,35);
+        var note=Text("",14,colors.Muted);
+        Add(panel,note,36,468,1330,70);
+        string path=current.Executable;
+        CheckBox useName=null;
+        GamePlatform Platform()=>platforms.SelectedItem is GamePlatform value?value:GamePlatform.Unknown;
+        void ShowPath()
+        {
+            chosen.Text=path??"未选择主程序；选择候选或浏览文件。";
+            chosen.ToolTip=path;
+        }
+        void SelectPath(string file)
+        {
+            try
+            {
+                var actual=GameExecutable.SelectFile(file);
+                if(!GameExecutable.IsMatch(current,actual))throw new InvalidOperationException("程序名与内置游戏不符。请从运行程序手动添加自定义游戏。");
+                path=actual;ShowPath();note.Text="";
+            }
+            catch(Exception e){path=null; if(useName!=null)useName.IsChecked=false; ShowPath(); note.Text=ConfigError(e);}
+        }
+        Button scan=null;
+        scan=Action("自动查找（当前平台）",()=>_ = Scan());
+        Identify(scan,"game-target-scan");
+        Add(panel,scan,36,422,253,38);
+        var browse=Action("浏览游戏 EXE…",()=>{
+            var picker=new OpenFileDialog{Filter="游戏程序 (*.exe)|*.exe",CheckFileExists=true,DereferenceLinks=false};
+            if(picker.ShowDialog(this)==true){candidates.SelectedIndex=-1;SelectPath(picker.FileName);}
+        });
+        Identify(browse,"game-target-browse");
+        Add(panel,browse,304,422,190,38);
+        useName = new CheckBox{Content="路径不可读时，仅按已知进程名识别（仍需游戏中验证）",Foreground=colors.Ink, IsChecked=path==null && current.Platform!=GamePlatform.Unknown};
+        Identify(useName,"game-target-name-only");
+        Add(panel,useName,520,430,850,33);
+        var allow=new CheckBox{Content="允许 Pad2Wheel 在本游戏前台输出（加入白名单）",Foreground=colors.Ink,FontSize=15,IsChecked=current.Allowed};
+        Identify(allow,"game-target-allow-output");
+        Add(panel,allow,36,538,1000,39);
+        var save=Action("确认并进入配置",()=>{
+            try
+            {
+                // Verify the current game and isolation again after the user has reviewed their selection.
+                var baseline=Find(current.Id);
+                if(Platform()==GamePlatform.Unknown)throw new InvalidOperationException("请先明确选择你的游戏平台。");
+                if(path==null && useName.IsChecked!=true)throw new InvalidOperationException("请选择实际游戏主程序，或明确选择仅按进程名识别。");
+                if(path!=null)path=GameExecutable.SelectFile(path);
+                if(path!=null&&!GameExecutable.IsMatch(baseline,path))throw new InvalidOperationException("程序与所选游戏不符。");
+                if(engine.Busy||isolationBusy)throw new InvalidOperationException("请先安全停止体感和防抢更改。");
+                if(isolation.SavedFor(current.Id) && !string.Equals(path,baseline.Executable,StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("先在旧游戏配置关闭该游戏防抢后再换路径。");
+                var updated=baseline with{Platform=Platform(),Executable=path, Allowed=allow.IsChecked==true, SteamInputOff=baseline.Platform==Platform() && baseline.SteamInputOff};
+                // Enabling output requires this explicit checkbox and final confirmation. Existing setting is presented as-is.
+                if(SaveGame(updated,false))Navigate(updated.Id);
+            }
+            catch(Exception e){note.Text=ConfigError(e);}
+        },true);
+        Identify(save,"game-target-confirm");
+        Add(panel,save,1140,600,230,54);
+        Add(panel,Action("返回查找",()=>Navigate("games")),36,600,165,54);
+        if(current.Platform!=GamePlatform.Unknown || IsolationState(current.Id,out _).Configured)Add(panel,Action("保留旧配置",()=>Navigate(current.Id)),218,600,185,54);
+        candidates.SelectionChanged+=(_,_)=>{if(candidates.SelectedItem is GameExecutable.RunningProgram item){SelectPath(item.File);useName.IsChecked=false;}};
+        void Update()
+        {
+            bool ready=Platform()!=GamePlatform.Unknown;
+            scan.IsEnabled=browse.IsEnabled=useName.IsEnabled=save.IsEnabled=allow.IsEnabled=ready;
+            note.Text=ready?"自动查找只检查已运行游戏及该平台常见库；找不到可浏览游戏目录。":"先选择平台。";
+        }
+        void OutputLabel() => save.Content=allow.IsChecked==true?"允许输出并进入配置":"暂不输出，进入配置";
+        allow.Checked+=(_,_)=>OutputLabel();
+        allow.Unchecked+=(_,_)=>OutputLabel();
+        platforms.SelectionChanged+=(_,_)=>{candidates.ItemsSource=null;path=null;useName.IsChecked=false;ShowPath();Update();};
+        ShowPath();Update();OutputLabel();
+        async Task Scan()
+        {
+            var platform=Platform();
+            scan.IsEnabled=false;
+            try
+            {
+                var found=await Task.Run(()=>GameExecutable.DiscoverTargets(current,platform));
+                if(page!="game-setup"||pendingGame!=current.Id||Platform()!=platform)return;
+                candidates.ItemsSource=found;
+                note.Text=found.Length==0?"未找到匹配主程序。打开游戏后重试，或浏览 EXE 文件。":"找到 "+found.Length+" 个候选；请核对来源及完整路径，再确认其中一个。";
+            }
+            catch(Exception error){if(page=="game-setup")note.Text=ConfigError(error);}
+            finally{if(page=="game-setup"&&Platform()==platform)scan.IsEnabled=true;}
+        }
+    }
+}

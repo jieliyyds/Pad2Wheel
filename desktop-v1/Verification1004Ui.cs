@@ -53,6 +53,7 @@ internal static partial class Verification
                         if(!clicked)
                         {
                             Require(row.IsEnabled==(first.G7()?.UsesGameInput==true),"actual detected receiver row eligibility");
+                            Require(!start.IsEnabled,"fresh home picker requires explicit plan choice");
                             if(first.G7()==null)
                             {
                                 Require(!start.IsEnabled,"missing proof cannot start");
@@ -80,6 +81,39 @@ internal static partial class Verification
             Picker(ready,ready,true,false);
             Picker(missing,missing,false,false);
             Picker(ready,changed,false,true);
+
+            // A generic XInput slot is not evidence of a G7 or any specific
+            // model. No hidden default plan is picked on fresh profiles.
+            window.VerifyPage("home",new Telemetry("未启动"));
+            var generic = new HomeInputScan([],[0],true,null,false);
+            bool genericChecked=false; Exception genericFailure=null; int genericTries=0;
+            var genericTimer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(30)};
+            genericTimer.Tick+=(_,_) =>
+            {
+                var d=Application.Current.Windows.OfType<Window>().FirstOrDefault(w=>w.IsVisible&&w.Title=="连接设备");
+                if(d==null)return;
+                try
+                {
+                    if(++genericTries>200)throw new InvalidOperationException("Generic picker verification timed out.");
+                    var controls=All(d).OfType<Button>().ToArray();
+                    Button Find(string id)=>controls.SingleOrDefault(b=>AutomationProperties.GetAutomationId(b)==id);
+                    if(Find("home-connect-refresh")?.IsEnabled!=true)return;
+                    Require(Find("device-found-G7")==null&&Find("home-connect-g7")==null&&
+                        Find("home-connect-g7phonepad")==null,"unmatched G7 options are not presented as connected input");
+                    var slot=Find("device-found-Xbox");
+                    Require(slot!=null&&AutomationProperties.GetName(slot).Contains("XInput 手柄")&&
+                        !AutomationProperties.GetName(slot).Contains("G7"),"generic slot shows neutral capability only");
+                    Require(Find("home-connect-xbox")?.IsEnabled==true && !Find("home-connect-start").IsEnabled,
+                        "generic user must explicitly choose a compatible plan");
+                    genericChecked=true;genericTimer.Stop();d.Close();
+                }
+                catch(Exception ex){genericFailure=ex;genericTimer.Stop();d.Close();}
+            };
+            genericTimer.Start();
+            window.VerifyHomeConnections(_=>generic,_=>{throw new InvalidOperationException("Generic input started without selection.");});
+            genericTimer.Stop();
+            if(genericFailure!=null)throw genericFailure;
+            Require(genericChecked,"actual WPF generic picker is brand-neutral");
 
             // Actual WPF capture dialog with synthetic samples. No native reads,
             // no game or output service, writes go only into a fresh temp profile.

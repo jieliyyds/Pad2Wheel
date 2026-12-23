@@ -26,6 +26,27 @@ internal static partial class Verification
         {
             Application.Current.ShutdownMode=ShutdownMode.OnExplicitShutdown;
             var store=new Profiles(scratch);
+            var acKnown=store.Games.Single(g=>g.Id=="ac");
+            string lib=Path.Combine(scratch,"SteamLibrary"),acFolder=Path.Combine(lib,"steamapps","common","Assetto Corsa");
+            Directory.CreateDirectory(acFolder);
+            foreach(string n in new[]{"acs.exe","acs_x86.exe"})File.WriteAllText(Path.Combine(acFolder,n),"fake game fixture");
+            string other=Path.Combine(scratch,"Other","acs.exe");Directory.CreateDirectory(Path.GetDirectoryName(other));File.WriteAllText(other,"fake running fixture");
+            var foundPaths=GameExecutable.DiscoverTargets(acKnown,GamePlatform.Steam,[lib],[new GameExecutable.RunningProgram("Other source",other)]);
+            Require(foundPaths.Length==3&&foundPaths.Count(x=>x.Label.Contains("Steam 安装库候选"))==2&&
+                foundPaths.Any(x=>x.File==other&&x.Label.Contains("平台待核对")&&x.Label.Contains(other)) &&
+                GameExecutable.Discover(acKnown,[lib])==null,"multiple known Steam executables shown distinctly, running source not asserted as Steam");
+            var deleteProbe=windowForDeleteBoundsFixture();
+            deleteProbe.Close();
+            Window windowForDeleteBoundsFixture()
+            {
+                var checkWindow=new MainWindow(store,true);
+                var removeDialog=checkWindow.RemoveGameDialog(acKnown);
+                var form=(Canvas)removeDialog.Content;
+                var buttons=form.Children.OfType<Button>().Where(b=>Equals(b.Content,"删除配置")||Equals(b.Content,"取消")).OrderBy(Canvas.GetLeft).ToArray();
+                Require(buttons.Length==2&&buttons.All(b=>Canvas.GetTop(b)+b.Height<=form.Height&&Canvas.GetLeft(b)+b.Width<=form.Width)&&
+                    Canvas.GetLeft(buttons[0])+buttons[0].Width<Canvas.GetLeft(buttons[1]),"release CI delete confirmation is in view and not overlapping");
+                removeDialog.Close();return checkWindow;
+            }
             var acc=store.Games.Single(g=>g.Id=="acc");
             store.Save(acc with{Allowed=false});
             store=new Profiles(scratch);
@@ -54,8 +75,50 @@ internal static partial class Verification
             bool closed=false;
             dialog.Closed+=(_,_)=>closed=true;
             Choices()[0].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Require(closed && window.VerifyCurrentPage=="ac","actual button click navigates to logical game page");
+            Require(closed && window.VerifyCurrentPage=="game-setup","actual button click navigates to platform confirmation");
+            var targetPage=(Canvas)window.VerifyPage("game-setup",new Telemetry("未启动"));
+            static IEnumerable<DependencyObject> WalkTarget(DependencyObject parent)
+            {
+                yield return parent;
+                foreach(var child in LogicalTreeHelper.GetChildren(parent).OfType<DependencyObject>())
+                    foreach(var node in WalkTarget(child))yield return node;
+            }
+            Render((FrameworkElement)window.Content,folder,"game-entry-02-platform-empty.png");
+            var platform=WalkTarget(targetPage).OfType<ComboBox>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-target-platform");
+            var confirm=WalkTarget(targetPage).OfType<Button>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-target-confirm");
+            var allowOutput=WalkTarget(targetPage).OfType<CheckBox>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-target-allow-output");
+            Require(platform.SelectedIndex==-1 && !confirm.IsEnabled && allowOutput.IsChecked==false,"no default platform, auto-confirm or implicit output");
+            platform.SelectedItem=GamePlatform.Xbox;
+            var nameOnly=WalkTarget(targetPage).OfType<CheckBox>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-target-name-only");
+            nameOnly.IsChecked=true;
+            confirm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Require(window.VerifyCurrentPage=="ac" && new Profiles(scratch).Games.Single(g=>g.Id=="ac") is {Platform:GamePlatform.Xbox,Allowed:false},"explicit platform persists without enabling");
+            var entryPage=(Canvas)window.VerifyPage("games",new Telemetry("未启动"));
+            Require(window.VerifyCurrentPage=="games","game landing stays unselected");
+            var landingQuery=WalkTarget(entryPage).OfType<TextBox>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-entry-query");
+            Require(landingQuery.Text==""&&!WalkTarget(entryPage).OfType<Button>().Any(x=>AutomationProperties.GetAutomationId(x)=="game-entry-fh4"),"fresh landing has explicit empty search without FH4 assumption");
+            Render((FrameworkElement)window.Content,folder,"game-entry-01-empty.png");
+            landingQuery.Text="地平线4";
+            Require(WalkTarget(entryPage).OfType<Button>().Any(x=>AutomationProperties.GetAutomationId(x)=="game-entry-fh4"),"landing Chinese search finds FH4");
+            Render((FrameworkElement)window.Content,folder,"game-entry-03-search-result.png");
+            var existing=window.GameChooser(true);
+            var existingBody=(Canvas)existing.Content;
+            var items=(StackPanel)existingBody.Children.OfType<ScrollViewer>().Single().Content;
+            Require(items.Children.OfType<Button>().Count()==2,"existing config chooser lists only explicit saved games");
+            var oldAc=items.Children.OfType<Button>().Single(b=>Label(b)==store.Games.Single(g=>g.Id=="ac").Name);
+            oldAc.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Require(window.VerifyCurrentPage=="ac","existing explicit selection opens original detail directly");
+            Render((FrameworkElement)window.Content,folder,"game-entry-04-existing-detail.png");
             Require(!new Profiles(scratch).Games.Single(g=>g.Id=="acc").Allowed,"choosing a game never enables a disabled preset");
+            entryPage=(Canvas)window.VerifyPage("games",new Telemetry("未启动"));
+            WalkTarget(entryPage).OfType<TextBox>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-entry-query").Text="地平线4";
+            WalkTarget(entryPage).OfType<Button>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-entry-fh4").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            targetPage=(Canvas)window.VerifyPage("game-setup",new Telemetry("未启动"));
+            WalkTarget(targetPage).OfType<ComboBox>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-target-platform").SelectedItem=GamePlatform.Steam;
+            WalkTarget(targetPage).OfType<CheckBox>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-target-name-only").IsChecked=true;
+            WalkTarget(targetPage).OfType<CheckBox>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-target-allow-output").IsChecked=true;
+            WalkTarget(targetPage).OfType<Button>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-target-confirm").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Require(window.VerifyCurrentPage=="fh4" && new Profiles(scratch).Games.Single(g=>g.Id=="fh4") is {Platform:GamePlatform.Steam,Allowed:true},"explicit enable checkbox plus final confirmation enters detail and allows only this game");
             foreach(string id in new[]{"fh5","fm2023"})
             {
                 var page = (Canvas)window.VerifyPage(id,new Telemetry("未启动"));
@@ -65,12 +128,20 @@ internal static partial class Verification
                     foreach(var child in LogicalTreeHelper.GetChildren(parent).OfType<DependencyObject>())
                         foreach(var node in Walk(child))yield return node;
                 }
+                Require(Walk(page).OfType<Button>().Count(b=>AutomationProperties.GetAutomationId(b)=="game-input-conflict-help")==1 &&
+                    Walk((Canvas)window.VerifyPage("acc",new Telemetry("未启动"))).OfType<Button>()
+                        .Count(b=>AutomationProperties.GetAutomationId(b)=="game-input-conflict-help")==1,
+                    "both reference and unverified game pages offer in-context double-input help");
                 Require(Walk(page).OfType<Button>().Count(b=>AutomationProperties.GetAutomationId(b)=="forza-input-help")==1,
                     id+" game page shows dedicated input troubleshooting");
                 Require(!Walk(page).OfType<Button>().Any(b=>AutomationProperties.GetAutomationId(b)=="write-game-profile"),
                     id+" does not offer an unverified profile writer");
             }
-            File.WriteAllText(result,"PASS: production WPF chooser (44 rows), title and alias search, disabled/unverified labels, empty and clear, click navigation, unchanged permission. Temporary configuration only.");
+            string isolationScratch=Path.Combine(scratch,"isolation-fixtures");
+            Directory.CreateDirectory(isolationScratch);
+            var isolationChecks=new List<string>();
+            TestIsolation(isolationScratch,isolationChecks);
+            File.WriteAllText(result,"PASS: production WPF chooser (44 rows), title and alias search, disabled/unverified labels, empty and clear, click navigation, unchanged permission. Temporary configuration only.\n"+string.Join("\n",isolationChecks));
             return 0;
         }
         catch(Exception error){File.WriteAllText(result,"FAIL: "+error);return 1;}
@@ -194,11 +265,12 @@ internal static partial class Verification
         var add = form.Children.OfType<Button>().Single(button => Equals(button.Content, "添加游戏"));
         Require(!add.IsEnabled && form.Children.OfType<Button>().Any(button => Equals(button.Content, "浏览文件…")),
             "添加前必须选择主程序，浏览入口可见");
+        form.Children.OfType<ComboBox>().Single(x=>AutomationProperties.GetAutomationId(x)=="custom-game-platform").SelectedItem=GamePlatform.Other;
         running.ItemsSource = new[] { new GameExecutable.RunningProgram("测试窗口", file) };
         running.SelectedIndex = 0;
         Require(add.IsEnabled && form.Children.OfType<TextBox>().Any(input => input.Text == "测试窗口") &&
             form.Children.OfType<TextBox>().Any(input => input.Text == filename), "选中窗口自动填标题和程序名");
-        form.Children.OfType<ComboBox>().Single().SelectedIndex = 1;
+        form.Children.OfType<ComboBox>().Single(x=>AutomationProperties.GetAutomationId(x)!="custom-game-platform").SelectedIndex = 1;
         Require(form.Children.OfType<CheckBox>().Single().IsChecked == false,"新增游戏不自动加入白名单");
         form.Children.OfType<CheckBox>().Single().IsChecked = true;
         Require(form.Children.OfType<TextBlock>().Any(label => Equals(label.ToolTip, file)), "完整程序路径可查看");
@@ -236,6 +308,11 @@ internal static partial class Verification
         var removeDialog = window.RemoveGameDialog(added);
         var removeForm = (Canvas)removeDialog.Content;
         RenderGameDialog(removeDialog, folder, "V1.3-深色-删除配置");
+        var deleteButtons=removeForm.Children.OfType<Button>().Where(b=>Equals(b.Content,"删除配置")||Equals(b.Content,"取消")).OrderBy(Canvas.GetLeft).ToArray();
+        Require(deleteButtons.Length==2 && deleteButtons.All(b=>Canvas.GetTop(b)>=51 && Canvas.GetTop(b)+b.Height<=removeForm.Height &&
+            Canvas.GetLeft(b)>=0 && Canvas.GetLeft(b)+b.Width<=removeForm.Width) &&
+            Canvas.GetLeft(deleteButtons[0])+deleteButtons[0].Width<Canvas.GetLeft(deleteButtons[1]),
+            "delete and cancel both within dialog and not overlapping");
         removeForm.Children.OfType<Button>().Single(button => Equals(button.Content, "删除配置"))
             .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Require(new Profiles(profiles.Root).Games.Count == 2+GameCatalog.Entries.Count, "删除按钮移除自建游戏，重开保留内置游戏");

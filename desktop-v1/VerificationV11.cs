@@ -73,20 +73,29 @@ internal static partial class Verification
     {
         internal HideRules Current = initial;
         internal bool FailActivation;
+        internal int Writes;
         public HideRules Read() => Current;
         public void Active(bool active)
         {
             if (active && FailActivation) { FailActivation = false; throw new InvalidOperationException("模拟驱动开启失败"); }
+            Writes++;
             Current = Current with { Active = active };
         }
-        public void Inverse(bool value) => Current = Current with { Inverse = value };
-        public void Apps(string[] apps) => Current = Current with { Apps = apps };
-        public void Devices(string[] devices) => Current = Current with { Devices = devices };
+        public void Inverse(bool value) { Writes++; Current = Current with { Inverse = value }; }
+        public void Apps(string[] apps) { Writes++; Current = Current with { Apps = apps }; }
+        public void Devices(string[] devices) { Writes++; Current = Current with { Devices = devices }; }
         public void Dispose() { }
     }
 
     private static void TestIsolation(string scratch, List<string> checks)
     {
+        Require(MainWindow.EligibleIsolationSource(DeviceMap.Default) &&
+            MainWindow.EligibleIsolationSource(DeviceMap.Default with { Steering = Source.Phone, PadPlan = "g7" }) &&
+            !MainWindow.EligibleIsolationSource(DeviceMap.Empty) &&
+            !MainWindow.EligibleIsolationSource(DeviceMap.Default with { Steering = Source.Phone, PadPlan = "xbox" }) &&
+            !MainWindow.EligibleIsolationSource(DeviceMap.Default with { Steering = Source.External }) &&
+            !MainWindow.EligibleIsolationSource(DeviceMap.Default with { Steering = Source.Phone, PadPlan = null }),
+            "自动防抢不选择空来源、其他外设或归属未知的手柄");
         var original = new HideRules(false, false, [], []);
         var driver = new FakeHide(original);
         var integration = new InputIsolation(Path.Combine(scratch, "isolation"), () => driver);
@@ -96,7 +105,34 @@ internal static partial class Verification
         File.WriteAllText(ets2, "模拟欧卡程序");
         string Native(string file) => @"\Device\HarddiskVolume1\Test\" + Path.GetFileName(file);
         bool Closed(string _) => false;
+        var explicitProfiles = new Profiles(Path.Combine(scratch, "isolation-source"));
+        string fingerprint = G7Probe.TargetIdentity.Fingerprint(receiver[0]);
+        var verified = new HomeInputTicket(HomeInputKind.G7, fingerprint, 0x1004, 0);
+        RequireThrows(() => MainWindow.RequireIsolationSource(explicitProfiles, null, null),
+            "首次使用没有角色文件：即使默认角色是 G7 也不能作为防抢身份依据");
+        RequireThrows(() => MainWindow.RequireIsolationSource(explicitProfiles, DeviceMap.Default, null),
+            "本次没有真正选择的手柄，不能借用模拟分配");
+        Require(MainWindow.RequireIsolationSource(explicitProfiles, DeviceMap.Default, verified) == fingerprint,
+            "本次首页确认的 1004 保留接收器身份");
+        explicitProfiles.SaveDevices(DeviceMap.Default);
+        Require(MainWindow.RequireIsolationSource(explicitProfiles, null, null) is null,
+            "确实保存过的 G7 角色才可继续核对现场实物");
+        RequireThrows(() => MainWindow.RequireIsolationSource(explicitProfiles, DeviceMap.Default, verified with { Product = 0x109C }),
+            "已有 G7 角色不能盖过本次选中 109C 的证据");
+        RequireThrows(() => integration.Change(Profiles.Forza, fh4, true, receiver, Native, Closed,
+            requiredRoot: G7Probe.TargetIdentity.Fingerprint(receiver[0]+"-changed")), "切换了接收器不能继续应用");
+        Require(driver.Writes == 0, "身份不明确时不会写驱动");
         Require(!integration.HasExternalRules(), "没有启用规则时不显示外部防抢");
+        string bang = Path.Combine(scratch, "Games!", Profiles.Forza.Process);
+        Directory.CreateDirectory(Path.GetDirectoryName(bang));
+        File.WriteAllText(bang, "模拟合法目录含感叹号");
+        RequireThrows(() => integration.Change(Profiles.Forza, bang, true, receiver, _ => @"C:\Alias\"+Profiles.Forza.Process, Closed),
+            "不接受非驱动认可的本地原生路径");
+        Require(driver.Writes==0, "路径格式不匹配不下发驱动规则");
+        integration.Change(Profiles.Forza, bang, true, receiver, _=>@"\Device\HarddiskVolume1\Games!\"+Profiles.Forza.Process, Closed);
+        Require(integration.Saved("fh4").Configured, "正常目录中含感叹号可写可读");
+        integration.Change(Profiles.Forza, null, false, running:Closed);
+        Require(driver.Current.Same(original), "正常目录中含感叹号仍可关闭并完整还原");
         var dormant = original with { Apps = [@"\Device\HarddiskVolume1\Tools\Client.exe"] };
         driver.Current = dormant;
         Require(integration.HasExternalRules(), "未启用的外部名单也禁止接管");
@@ -181,6 +217,44 @@ internal static partial class Verification
         Require(driver.Current.Apps.SequenceEqual([Native(fh4)]), "恢复总闸时不重新加回已删游戏");
         integration.Change(Profiles.Forza, null, false, running: Closed);
         Require(driver.Current.Same(original), "关闭最后一项后完整恢复原规则");
+        // Simulate an interruption before the first game was persisted. No real
+        // driver calls; the recovery UI must stay available even with zero games.
+        var interruptedRoot = Path.Combine(scratch, "isolation-interrupted");
+        Directory.CreateDirectory(interruptedRoot);
+        var interruptedJournal = Path.Combine(interruptedRoot, "input-isolation-v1.json");
+        void WriteJournal(HideRules before, HideRules next)
+        {
+            File.WriteAllText(interruptedJournal, System.Text.Json.JsonSerializer.Serialize(new
+                { Original = before, Current = original, Games = Array.Empty<object>(), Pending = next }));
+        }
+        var repair = new InputIsolation(interruptedRoot, () => driver);
+        var partial = external with { Active = false };
+        driver.Current = partial;
+        var writeCount = driver.Writes;
+        foreach(var invalid in new[]{
+            (original with { Apps = [Native(ets2)] }, external),
+            (original with { Devices = null }, external),
+            (original, external with { Devices = [@"HID\FOREIGN"] }),
+            (original, external with { Apps = [@"\Device\HarddiskVolume1\Pad2Wheel.exe"] }),
+            (original, external with { Inverse = false }) })
+        {
+            WriteJournal(invalid.Item1, invalid.Item2);
+            string stale = File.ReadAllText(interruptedJournal);
+            RequireThrows(() => repair.RecoverInterrupted(Closed), "无效/非本软件恢复记录拒绝恢复");
+            Require(driver.Writes==writeCount && File.ReadAllText(interruptedJournal)==stale && driver.Current.Same(partial),
+                "损坏/不属于本软件的原状态、目标或设备零写入，保留记录");
+        }
+        WriteJournal(original, external);
+        Require(repair.Saved("fh4") is { Interrupted: true, HasGames: false } && driver.Current.Same(partial),
+            "首次开启中断：显示恢复，不会在读取时改变驱动");
+        RequireThrows(() => repair.RecoverInterrupted(_ => true), "游戏未退出不能恢复");
+        var drift = partial with { Apps = ["foreign"] };
+        driver.Current = drift;
+        RequireThrows(() => repair.RecoverInterrupted(Closed), "中断后外部变更不得覆盖");
+        Require(driver.Current.Same(drift) && File.Exists(interruptedJournal), "外部规则与恢复记录保留");
+        driver.Current = partial;
+        repair.RecoverInterrupted(Closed);
+        Require(driver.Current.Same(original) && !File.Exists(interruptedJournal), "无接收器也能确认回退本次中断");
         Require(HidHide.NativePath(Environment.ProcessPath).EndsWith("Pad2Wheel.exe", StringComparison.OrdinalIgnoreCase), "Windows 真实程序路径解析");
         checks.Add("防抢输入：模拟设备规则通过单独启停、失败回滚、外部改动保护、关闭最后一款回到原规则。真实 Windows 路径解析通过，实际驱动和接收器待目标机。");
     }

@@ -3,19 +3,20 @@ namespace G7Pro;
 
 // The inventory answers “what is present”; a plan answers “which role uses it”.
 // Never infer an independent Xbox from an unidentified G7 receiver or slot.
-internal enum ConnectPlan { Saved, G7, PhoneG7, PhoneXbox, Phone, Custom }
+internal enum ConnectPlan { Saved, G7, PhoneG7, PhoneXbox, Phone, Custom, Unselected }
 internal static class ConnectionPlan
 {
     internal static readonly ConnectPlan[] Presets = [ConnectPlan.G7, ConnectPlan.PhoneG7, ConnectPlan.PhoneXbox, ConnectPlan.Phone];
     internal static string Title(ConnectPlan p) => p switch
     {
-        ConnectPlan.Saved => "使用已保存的分配", ConnectPlan.G7 => "G7 Pro 手柄驾驶",
-        ConnectPlan.PhoneG7 => "手机转向 + G7 Pro 油刹", ConnectPlan.PhoneXbox => "手机转向 + Xbox / XInput 油刹",
-        ConnectPlan.Phone => "仅手机转向", _ => "自定义分配"
+        ConnectPlan.Saved => "使用已保存的分配", ConnectPlan.G7 => "手柄体感驾驶",
+        ConnectPlan.PhoneG7 => "手机转向 + 专用手柄油刹 / 按键", ConnectPlan.PhoneXbox => "手机转向 + XInput 油刹 / 按键",
+        ConnectPlan.Phone => "仅手机转向", ConnectPlan.Unselected => "尚未选择", _ => "自定义分配"
     };
     internal static DeviceMap Layout(ConnectPlan plan, DeviceMap saved, bool dashboard)
     {
         if (plan == ConnectPlan.Saved) return saved;
+        if (plan == ConnectPlan.Unselected) return DeviceMap.Empty;
         var map = plan switch
         {
             ConnectPlan.G7 => DeviceMap.Default,
@@ -45,7 +46,7 @@ internal static class ConnectionPlan
 
     internal static string Detail(DeviceMap map)
     {
-        string SourceText(Source src) => src switch { Source.G7 => "G7 Pro", Source.Pad => map.PadPlan switch {"g7"=>"G7 Pro","xbox"=>"Xbox / XInput",_=>"手柄"}, Source.Phone => "手机",
+        string SourceText(Source src) => src switch { Source.G7 => "手柄体感", Source.Pad => map.PadPlan switch {"g7"=>"手柄（专用通道）","xbox"=>"XInput 手柄",_=>"手柄"}, Source.Phone => "手机",
             Source.External => "外设", _ => "未分配" };
         return "转向：" + SourceText(map.Steering) + "　油刹：" + SourceText(map.Pedals) +
             (map.Dashboard == Source.Phone ? "　手机显示仪表" : "");

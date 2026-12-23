@@ -114,7 +114,7 @@ internal sealed partial class MainWindow
             string assigned = Work[role] switch
             {
                 Source.Phone => "手机体感 → X 轴",
-                Source.G7 => "G7 Pro 体感 → X 轴",
+                Source.G7 => "手柄专用体感 → X 轴",
                 Source.Pad when pedals => "手柄 RT → Y 轴     /     手柄 LT → Z 轴",
                 Source.Pad => "手柄按键 → vJoy 键 1–14（同号辅助优先）",
                 _ => role == Role.Auxiliary ? AuxiliarySummary(Work) : "当前未分配"

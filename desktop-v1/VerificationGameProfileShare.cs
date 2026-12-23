@@ -33,20 +33,36 @@ internal static partial class Verification
                     try
                     {
                         var canvas=(Canvas)dialog.Content;
-                        var preview=canvas.Children.OfType<TextBox>().Single();
-                        var consent=canvas.Children.OfType<CheckBox>().Single();
+                        var preview=canvas.Children.OfType<TextBox>().Single(b=>AutomationProperties.GetName(b)=="导出内容预览");
+                        var consent=canvas.Children.OfType<CheckBox>().Single(b=>AutomationProperties.GetName(b)=="确认分享选择的输入配置");
                         var save=canvas.Children.OfType<Button>().Single(b=>AutomationProperties.GetName(b)=="导出游戏输入配置 ZIP");
                         Require(!save.IsEnabled && !File.Exists(exported),"no export until preview");
                         var manual=canvas.Children.OfType<Button>().Single(b=>Equals(b.Content,"手动选择…"));
                         manual.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                         Require(preview.Text.Contains("AXIS=0") && !save.IsEnabled,"manual pick previews and does not enable save");
                         consent.IsChecked=true;
-                        Require(save.IsEnabled,"consent enables export");
+                        Require(save.IsEnabled,"consent enables local export");
+                        var community=canvas.Children.OfType<Button>().Single(b=>AutomationProperties.GetName(b)=="导出社区投稿 ZIP");
+                        var platform=canvas.Children.OfType<ComboBox>().Single(b=>AutomationProperties.GetName(b)=="社区发行平台");
+                        var version=canvas.Children.OfType<TextBox>().Single(b=>AutomationProperties.GetName(b)=="社区游戏版本");
+                        var played=canvas.Children.OfType<CheckBox>().Single(b=>AutomationProperties.GetName(b)=="确认真实游戏成功");
+                        Require(!community.IsEnabled,"local consent is not community consent");
+                        platform.SelectedIndex=0;
+                        version.Text="unknown";
+                        Require(!community.IsEnabled,"community requires real play confirmation");
+                        played.IsChecked=true;
+                        Require(community.IsEnabled,"community requires explicit platform version and play confirmation");
                         File.WriteAllText(fixture,"[STEER]\nAXIS=4");
-                        save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        community.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                         using(var zip=ZipFile.OpenRead(exported))
                         using(var reader=new StreamReader(zip.GetEntry("input/controls.ini").Open()))
                             Require(reader.ReadToEnd().Contains("AXIS=0"),"actual save click exports same frozen preview");
+                        using(var zip=ZipFile.OpenRead(exported))
+                        using(var reader=new StreamReader(zip.GetEntry("说明.txt").Open()))
+                        {
+                            string manifest=reader.ReadToEnd();
+                            Require(manifest.Contains("Steam") && manifest.Contains("unknown") && manifest.Contains("待维护者审核"),"community metadata is explicit, self-reported");
+                        }
                         Require(!save.IsEnabled && File.ReadAllText(fixture).Contains("AXIS=4"),"export leaves source unchanged and consent resets");
                         completed=true;
                     }
@@ -70,6 +86,12 @@ internal static partial class Verification
             Require(!Walk(acePage).OfType<Button>().Any(b=>AutomationProperties.GetAutomationId(b)=="write-game-profile") &&
                 Walk(acePage).OfType<Button>().Any(b=>AutomationProperties.GetAutomationId(b)=="share-game-profile"),
                 "ACE EVO can share, but cannot write unverified binary configuration");
+            var confirmedShare=window.GameProfileShareDialog(store.Games.Single(g=>g.Id=="ac") with {Platform=GamePlatform.Steam},[],()=>fixture,()=>exported);
+            var confirmedBody=(Canvas)confirmedShare.Content;
+            Require(confirmedBody.Children.OfType<ComboBox>().Single(x=>AutomationProperties.GetName(x)=="社区发行平台").SelectedItem as string=="Steam" &&
+                !confirmedBody.Children.OfType<Button>().Single(x=>AutomationProperties.GetName(x)=="导出社区投稿 ZIP").IsEnabled,
+                "known platform is suggested but does not imply public consent or actual play");
+            confirmedShare.Close();
             var page=window.VerifyPage("ac",new Telemetry("未启动"));
             var entry=Walk(page).OfType<Button>().SingleOrDefault(b=>AutomationProperties.GetAutomationId(b)=="share-game-profile");
             Require(entry!=null,"actual game page contains share entry");

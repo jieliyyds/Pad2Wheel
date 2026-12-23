@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using System.Text.Json;
 
 namespace G7Pro;
 
@@ -73,9 +74,9 @@ internal static partial class GameExecutable
 
     private const string ShortcutHelp = "这个快捷方式没有直接指向游戏程序。请先打开游戏，再从正在运行的窗口选择，或浏览游戏安装目录选 .exe。";
 
-    internal sealed record RunningProgram(string Name, string File)
+    internal sealed record RunningProgram(string Name, string File, string Origin=null)
     {
-        public string Label => Name + "  ·  " + Path.GetFileName(File);
+        public string Label => Origin==null ? Name + "  ·  " + Path.GetFileName(File) : Origin+"  ·  "+Name+"  ·  "+File;
     }
 
     internal static RunningProgram[] VisiblePrograms()
@@ -99,30 +100,91 @@ internal static partial class GameExecutable
         return candidates.Values.OrderBy(program => program.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
     }
 
+    // Search only bounded, platform-specific install locations and visible game windows.
+    // Candidate discovery never enables any game or modifies a platform library.
+    internal static RunningProgram[] DiscoverTargets(GameProfile game,GamePlatform platform,
+        IEnumerable<string> steamRoots=null, IEnumerable<RunningProgram> visiblePrograms=null)
+    {
+        var output = new Dictionary<string,RunningProgram>(StringComparer.OrdinalIgnoreCase);
+        foreach(var item in (visiblePrograms??VisiblePrograms()).Where(p=>IsMatch(game,p.File)).Take(100))
+            output.TryAdd(item.File,item with {Origin="运行中（平台待核对）"});
+        if(platform==GamePlatform.Steam)
+            foreach(var path in DiscoverSteamPaths(game,steamRoots))Add(path);
+        else if(platform==GamePlatform.Xbox)
+        {
+            foreach(var drive in DriveInfo.GetDrives().Where(d=>d.DriveType==DriveType.Fixed))
+                foreach(var folder in Folders(Path.Combine(drive.Name,"XboxGames")))
+                    Probe(Path.Combine(folder,"Content"));
+        }
+        else if(platform==GamePlatform.Epic)
+        {
+            var manifestDir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                "Epic","EpicGamesLauncher","Data","Manifests");
+            try
+            {
+                foreach(var file in Directory.EnumerateFiles(manifestDir,"*.item").Take(500))
+                {
+                    try
+                    {
+                        var info=new FileInfo(file);
+                        if(info.Length>1024*1024 || (info.Attributes & FileAttributes.ReparsePoint)!=0)continue;
+                        using var json=JsonDocument.Parse(File.ReadAllText(file));
+                        if(json.RootElement.TryGetProperty("InstallLocation",out var location)&&location.ValueKind==JsonValueKind.String)
+                            Probe(location.GetString());
+                    }
+                    catch(Exception e) when(e is IOException or UnauthorizedAccessException or JsonException or ArgumentException){}
+                }
+            }
+            catch(Exception e) when(e is IOException or UnauthorizedAccessException or ArgumentException){}
+        }
+        return output.Values.OrderBy(x=>x.Name,StringComparer.CurrentCultureIgnoreCase).ToArray();
+        void Probe(string root)
+        {
+            if(!LocalPath(root))return;
+            foreach(var name in GameCatalog.ProcessNames(game))
+            {
+                foreach(var part in new[]{"","bin","Win64","Bin64",@"bin\win_x64",@"bin\win64",@"Binaries\Win64"})
+                    Add(Path.Combine(root,part,name));
+                foreach(var folder in Folders(root).Take(100))Add(Path.Combine(folder,"Binaries","Win64",name));
+            }
+        }
+        void Add(string file)
+        {
+            if(file==null)return;
+            try{var path=SelectFile(file);if(IsMatch(game,path))output[path]=new(game.Name,path,GameCatalog.PlatformName(platform)+" 安装库候选");}
+            catch(Exception error) when(error is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException){}
+        }
+    }
+
     internal static string Discover(GameProfile game, IEnumerable<string> steamRoots = null)
     {
+        var matches=DiscoverSteamPaths(game,steamRoots);
+        return matches.Length==1 ? matches[0] : null;
+    }
+    internal static string[] DiscoverSteamPaths(GameProfile game,IEnumerable<string> steamRoots=null)
+    {
         var names=GameCatalog.ProcessNames(game);
-        if(names.Length==0)return null;
-        string[] roots = (steamRoots ?? DefaultRoots()).ToArray();
+        if(names.Length==0)return [];
+        string[] roots = (steamRoots ?? DefaultRoots()).Distinct(StringComparer.OrdinalIgnoreCase).Take(32).ToArray();
         var candidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (string library in roots.Concat(roots.SelectMany(ReadLibraries)).Distinct(StringComparer.OrdinalIgnoreCase))
+        foreach (string library in roots.Concat(roots.SelectMany(ReadLibraries)).Distinct(StringComparer.OrdinalIgnoreCase).Take(64))
         {
             if (!LocalPath(library)) continue;
             string common = Path.Combine(library, "steamapps", "common");
-            foreach (string folder in Folders(common))
+            foreach (string folder in Folders(common).Take(500))
             {
                 foreach(string name in names)
                 {
                     foreach (string location in new[] { "", @"bin\win_x64", @"bin\win64", "bin", "Bin64", "Win64",
                         @"Game\x64", @"Game\x64dxvk", @"Binaries\Win64" })
                         Add(Path.Combine(folder, location, name));
-                    foreach (string project in Folders(folder))
+                    foreach (string project in Folders(folder).Take(100))
                         Add(Path.Combine(project, "Binaries", "Win64", name));
                 }
-                if (candidates.Count > 1) return null;
+                if (candidates.Count>=100) return candidates.Order(StringComparer.OrdinalIgnoreCase).Take(100).ToArray();
             }
         }
-        return candidates.SingleOrDefault();
+        return candidates.Order(StringComparer.OrdinalIgnoreCase).Take(100).ToArray();
 
         void Add(string file)
         {
@@ -148,7 +210,7 @@ internal static partial class GameExecutable
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException) { return []; }
     }
 
-    private static bool LocalPath(string value) => value.Length >= 3 && char.IsAsciiLetter(value[0]) &&
+    private static bool LocalPath(string value) => value is {Length:>=3} && char.IsAsciiLetter(value[0]) &&
         value[1] == ':' && value[2] is '\\' or '/' && Path.IsPathFullyQualified(value);
 
     private static IEnumerable<string> Folders(string path)

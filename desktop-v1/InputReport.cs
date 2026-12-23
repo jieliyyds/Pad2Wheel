@@ -248,7 +248,7 @@ internal sealed class InputReport(Profiles profiles)
 
     private static string SourceText(InputRunRoute source) => source switch
     {
-        InputRunRoute.G7 => "GameSir G7 Pro",
+        InputRunRoute.G7 => "手柄专用体感（G7 通道）",
         InputRunRoute.Phone => "手机体感", InputRunRoute.External => "外设转向", _ => "未分配"
     };
     private static string StateText(InputResult state, bool earlierInstance) => state switch

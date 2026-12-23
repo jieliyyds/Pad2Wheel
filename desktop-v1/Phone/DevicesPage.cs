@@ -12,8 +12,8 @@ internal sealed partial class MainWindow
     private bool Locked => engine.Busy || changingHost || clearing || phoneHost != null;
     private static string DeviceName(Source source) => source switch
     {
-        Source.G7 => "G7 Pro · 体感",
-        Source.Pad => "XInput 手柄",
+        Source.G7 => "手柄 · 专用体感",
+        Source.Pad => "手柄 · 油刹/按键",
         Source.Phone => "手机", Source.External => "外设",
         _ => "未分配"
     };

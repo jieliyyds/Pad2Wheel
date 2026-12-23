@@ -42,6 +42,7 @@ internal sealed class HidHide : IHideRules
         throw new InvalidOperationException(error switch
         {
             2 or 3 => "未检测到已运行的 HidHide。若已安装，请按安装提示重启。",
+            5 => "Windows 未授权访问 HidHide。未改动规则；请用原配置工具核对，无需将游戏加入普通放行名单。",
             32 or 33 => "HidHide 正被占用，请先关闭它的设置窗口。",
             _ => "暂时无法读取 HidHide，请关闭它的设置窗口后重试（Windows " + error + "）。"
         }, new Win32Exception(error));
@@ -110,28 +111,40 @@ internal sealed class HidHide : IHideRules
 internal sealed class InputIsolation(string root, Func<IHideRules> open = null)
 {
     internal const string DownloadPage = "https://github.com/nefarius/HidHide/releases/tag/v1.5.230.0";
-    private const string Reopen = "已生效，重新打开游戏即可；如进游戏仍发现手柄和方向盘同时响应，再把 2.4G 接收器拔下插回原 USB 口。";
+    private const string Reopen = "驱动规则已读回确认。请重开游戏验证；若仍同时响应，可退出游戏后将接收器插回原 USB 口。";
     private string Journal => Path.Combine(root, "input-isolation-v1.json");
     private sealed record GameRule(string Id, string File, string Native);
     private sealed record SavedRules(HideRules Original, HideRules Current, GameRule[] Games,
         HideRules Pending = null, bool Paused = false, string[] Receiver = null);
 
-    internal record SwitchState(bool Configured, bool Paused, string File, bool HasGames);
+    internal record SwitchState(bool Configured, bool Paused, string File, bool HasGames, bool Interrupted = false);
     internal SwitchState Saved(string id)
     {
         var saved = Load();
         var game = saved?.Games.FirstOrDefault(g => g.Id == id);
-        return new(game is not null, saved?.Paused == true, game?.File, saved?.Games.Length > 0);
+        return new(game is not null, saved?.Paused == true, game?.File, saved?.Games.Length > 0, saved?.Pending is not null);
     }
 
     internal bool SavedFor(string id) => Saved(id).Configured;
+
+    internal string RecoverInterrupted(Func<string, bool> running = null, Action requireStopped = null)
+    {
+        requireStopped?.Invoke();
+        using var driver = (open ?? HidHide.Open)();
+        if (Load()?.Pending is null) return "没有待恢复的防抢操作。";
+        // Re-read under the exclusive driver handle, only accept states reachable
+        // within our interrupted transition, and never overwrite external drift.
+        var (saved, _) = Recover(driver, running ?? GameConfig.Running);
+        if (saved is { Games.Length: 0 }) File.Delete(Journal);
+        return "已读回确认恢复到中断前的规则。要不要开启防抢，可以稍后再选。";
+    }
 
     internal bool HasExternalRules()
     {
         using var driver = (open ?? HidHide.Open)();
         var actual = driver.Read();
         var saved = Load();
-        if (saved?.Pending is not null) throw new InvalidOperationException("上次切换未完成，再试一次可尝试恢复。");
+        if (saved?.Pending is not null) throw new InvalidOperationException("上次切换未完成，请在游戏配置页点「恢复」。");
         if (saved is not null && !saved.Current.Same(actual))
             throw new InvalidOperationException("HidHide 规则已在外部改动。");
         return saved is null && External(actual);
@@ -148,7 +161,7 @@ internal sealed class InputIsolation(string root, Func<IHideRules> open = null)
     }
 
     internal string Change(GameProfile game, string gameExe, bool enable, string[] devices = null,
-        Func<string, string> native = null, Func<string, bool> running = null, Action requireStopped = null)
+        Func<string, string> native = null, Func<string, bool> running = null, Action requireStopped = null, string requiredRoot = null)
     {
         if (string.IsNullOrEmpty(game.Process)) throw new InvalidOperationException("请先给游戏配置填写主程序文件名。");
         running ??= GameConfig.Running;
@@ -176,6 +189,7 @@ internal sealed class InputIsolation(string root, Func<IHideRules> open = null)
                 RequireReceiver(devices, saved.Games.Length == 0 ? null : receiver);
                 receiver = devices;
             }
+            RequireSelectedRoot(receiver, requiredRoot);
             var rule = Resolve(game.Id, gameExe, native);
             if (games.Any(g => g.Native.Equals(rule.Native, StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidOperationException("这个主程序已用于另一款游戏的防抢输入。");
@@ -193,7 +207,7 @@ internal sealed class InputIsolation(string root, Func<IHideRules> open = null)
     }
 
     internal string Pause(bool pause, string[] devices = null, Func<string, string> native = null,
-        Func<string, bool> running = null, Action requireStopped = null)
+        Func<string, bool> running = null, Action requireStopped = null, string requiredRoot = null)
     {
         running ??= GameConfig.Running;
         requireStopped?.Invoke();
@@ -209,6 +223,7 @@ internal sealed class InputIsolation(string root, Func<IHideRules> open = null)
         {
             devices ??= GetReceiver();
             RequireReceiver(devices, receiver);
+            RequireSelectedRoot(devices, requiredRoot);
             games = games.Select(g => Resolve(g.Id, g.File, native)).ToArray();
             if (games.Select(g => g.Native).Distinct(StringComparer.OrdinalIgnoreCase).Count() != games.Length)
                 throw new InvalidOperationException("防抢名单中有重复的主程序，请在相应游戏页重新选择。");
@@ -220,13 +235,21 @@ internal sealed class InputIsolation(string root, Func<IHideRules> open = null)
         return (pause ? "防抢总闸已暂停，已保留游戏名单。" : "已恢复防抢总闸。") + Reopen;
     }
 
+    private static bool NativeGame(string path)
+    {
+        if (path == null || !path.StartsWith(@"\Device\", StringComparison.OrdinalIgnoreCase) ||
+            path.Any(c => c < 32 || c == '/')) return false;
+        string name = path.Split('\\')[^1];
+        return GameExecutable.ValidFileName(name) && !GameExecutable.IsManagedLaunch(name);
+    }
+
     private static GameRule Resolve(string id, string executable, Func<string, string> native)
     {
         if (!File.Exists(executable))
             throw new InvalidOperationException("找不到 " + Path.GetFileName(executable) + "，请到游戏页重新选择程序。");
         string path = Path.GetFullPath(executable);
         string resolved = (native ?? HidHide.NativePath)(path);
-        if (!Path.GetFileName(path).Equals(Path.GetFileName(resolved), StringComparison.OrdinalIgnoreCase))
+        if (!NativeGame(resolved) || !Path.GetFileName(path).Equals(Path.GetFileName(resolved), StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("该文件指向其他程序，请选择游戏主程序本身。");
         return new(id, path, resolved);
     }
@@ -234,10 +257,19 @@ internal sealed class InputIsolation(string root, Func<IHideRules> open = null)
     private static HideRules ActiveRules(IEnumerable<GameRule> games, string[] devices) =>
         new(true, true, games.Select(g => g.Native).ToArray(), devices);
 
+    internal static void RequireSelectedRoot(string[] devices, string requiredRoot)
+    {
+        if (requiredRoot is null) return;
+        var rootId = devices?.FirstOrDefault(id => G7Probe.TargetIdentity.OwnPhysicalDevice(id, 0x1004));
+        if (!G7Probe.TargetIdentity.ValidFingerprint(requiredRoot) || rootId is null ||
+            G7Probe.TargetIdentity.Fingerprint(rootId) != requiredRoot)
+            throw new InvalidOperationException("接收器与首页选择的不是同一只，本次不改规则。请重新连接并确认。");
+    }
+
     private static void RequireReceiver(string[] devices, string[] expected)
     {
         if (!ValidReceiver(devices))
-            throw new InvalidOperationException("只支持当前连接的单只 G7 Pro 2.4G 接收器。请打开手柄并插回原 USB 口。");
+            throw new InvalidOperationException("未确认单只受支持的 G7 Pro 2.4G 接收器（3537:1004），本次不改防抢规则。其他型号不用反复插拔，可在首页导出诊断。");
         if (expected is not null && !HideRules.SetEquals(devices, expected))
             throw new InvalidOperationException("接收器与已保存规则不一致。请使用原 USB 口，或先关闭已有的游戏开关。");
     }
@@ -324,10 +356,25 @@ internal sealed class InputIsolation(string root, Func<IHideRules> open = null)
         if (file.Length is <= 0 or > 256 * 1024 || file.Attributes.HasFlag(FileAttributes.ReparsePoint))
             throw new InvalidOperationException("输入隔离备份无法读取。");
         var saved = JsonSerializer.Deserialize<SavedRules>(File.ReadAllBytes(Journal));
-        if (saved?.Original is not { Active: false } || saved.Current is null || saved.Games is null)
-            throw new InvalidOperationException("输入隔离备份格式不正确。");
-        if (saved.Paused && (!saved.Current.Same(saved.Original) || !ValidReceiver(saved.Receiver)))
-            throw new InvalidOperationException("暂停时的防抢备份不完整，请保留备份并检查设置。");
+        // Accept only states our writer could have created: unused original, or
+        // an active inverse list of actual game executables on the precise 1004
+        // trio. Refuse unrelated/malformed journals before issuing any write.
+        static bool Clean(HideRules h) => h is {Active:false, Inverse:false, Apps.Length:0, Devices.Length:0};
+        static bool Managed(HideRules h) => h is {Active:true, Inverse:true, Apps.Length:>0} &&
+            ValidReceiver(h.Devices) && h.Apps.All(NativeGame) && h.Apps.Distinct(StringComparer.OrdinalIgnoreCase).Count()==h.Apps.Length;
+        bool IsGame(GameRule g) => g is not null && !string.IsNullOrWhiteSpace(g.Id) && !string.IsNullOrWhiteSpace(g.File) &&
+            NativeGame(g.Native) && Path.GetFileName(g.File).Equals(g.Native.Split('\\')[^1], StringComparison.OrdinalIgnoreCase);
+        if (saved is null || !Clean(saved.Original) || saved.Games is null || !saved.Games.All(IsGame) ||
+            saved.Games.Select(g => g.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count() != saved.Games.Length ||
+            saved.Games.Select(g => g.Native).Distinct(StringComparer.OrdinalIgnoreCase).Count() != saved.Games.Length ||
+            (saved.Receiver is not null && !ValidReceiver(saved.Receiver)) ||
+            (saved.Paused ? saved.Games.Length==0 || !Clean(saved.Current) || !ValidReceiver(saved.Receiver) :
+                saved.Games.Length == 0 ? !Clean(saved.Current) :
+                !Managed(saved.Current) || !HideRules.SetEquals(saved.Current.Apps, saved.Games.Select(g=>g.Native).ToArray()) ||
+                saved.Receiver != null && !HideRules.SetEquals(saved.Current.Devices, saved.Receiver)) ||
+            (saved.Pending is not null && !Clean(saved.Pending) && (!Managed(saved.Pending) || saved.Games.Length==0 && saved.Pending.Apps.Length!=1 ||
+                saved.Games.Length>0 && !HideRules.SetEquals(saved.Pending.Devices, saved.Receiver ?? saved.Current.Devices))))
+            throw new InvalidOperationException("防抢记录不完整或不属于本软件支持的规则。未改动驱动，请保留记录并检查原设置。");
         return saved;
     }
 
@@ -357,7 +404,8 @@ internal sealed class InputIsolation(string root, Func<IHideRules> open = null)
             throw new InvalidOperationException("请先退出要切换规则的游戏，再操作。");
     }
 
-    internal static bool ValidReceiver(string[] ids) => ids?.Length == 3 &&
+    internal static bool ValidReceiver(string[] ids) => ids?.Length == 3 && ids.All(id => !string.IsNullOrEmpty(id) && !id.Any(c => c < 32) &&
+            !id.Contains('!') && !id.EndsWith('\\')) &&
         ids.Count(id => id.StartsWith(@"USB\VID_3537&PID_1004\", StringComparison.OrdinalIgnoreCase)) == 1 &&
         ids.Count(id => id.StartsWith(@"USB\VID_045E&PID_02FF&IG_00\", StringComparison.OrdinalIgnoreCase)) == 1 &&
         ids.Count(id => id.StartsWith(@"HID\VID_045E&PID_02FF&IG_00\", StringComparison.OrdinalIgnoreCase)) == 1;
@@ -369,8 +417,11 @@ internal sealed class InputIsolation(string root, Func<IHideRules> open = null)
             [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
             $ProgressPreference = 'SilentlyContinue'
             $nodes = @(Get-PnpDevice -PresentOnly)
-            $root = @($nodes | Where-Object { $_.Status -eq 'OK' -and $_.Class -eq 'XboxComposite' -and $_.InstanceId -like 'USB\VID_3537&PID_1004\*' })
-            if ($root.Count -ne 1) { '[]'; exit }
+            # A parked 1004 beside another GameSir receiver is not evidence that the player uses the 1004.
+            $roots = @($nodes | Where-Object { $_.InstanceId -match '^USB\\VID_3537&PID_[0-9A-F]{4}\\' })
+            if ($roots.Count -ne 1 -or $roots[0].Status -ne 'OK' -or $roots[0].Class -ne 'XboxComposite' -or
+                $roots[0].InstanceId -notlike 'USB\VID_3537&PID_1004\*') { '[]'; exit }
+            $root = $roots
             $wanted = (Get-PnpDeviceProperty -InstanceId $root[0].InstanceId -KeyName DEVPKEY_Device_ContainerId).Data
             if ([guid]$wanted -eq [guid]::Empty) { '[]'; exit }
             $siblings = @($nodes | Where-Object {

@@ -9,6 +9,7 @@ namespace G7Pro;
 internal sealed partial class MainWindow
 {
     private DeviceMap homeRunMap;
+    private HomeInputTicket isolationTicket;
     private bool homeConnectOpen;
     private HomeInputTicket resumeAfterPhonePair;
     private Func<CancellationToken, HomeInputScan> homeScanFixture;
@@ -78,7 +79,7 @@ internal sealed partial class MainWindow
         bool auto = afterSave || pending != null;
         bool noImplicit = afterAdmin && pending == null;
         bool reselect = false, busy = false, dead = false, loading = true;
-        ConnectPlan selected = pending?.Plan ?? (haveSaved ? ConnectPlan.Saved : ConnectPlan.G7);
+        ConnectPlan selected = pending?.Plan ?? (haveSaved ? ConnectPlan.Saved : ConnectPlan.Unselected);
         bool dash = pending?.Layout.Dashboard == Source.Phone || pending == null && saved.Dashboard == Source.Phone;
         HomeInputScan found = null;
         (string Name,string Desc)[] external=[];
@@ -167,9 +168,9 @@ internal sealed partial class MainWindow
                 Entry(inventory,name,desc,()=>Select(ConnectPlan.Custom),"device-found-external-"+inventory.Children.Count,true);
             if(inventory.Children.Count==0)inventory.Children.Add(Text(loading?"正在读取设备…":"暂未发现已连接的输入设备。手机可在右边选好方案后扫码。",15,colors.Muted));
             if(haveSaved) AddPlan(ConnectPlan.Saved,ConnectionPlan.Detail(saved),"saved");
-            AddPlan(ConnectPlan.G7,"手柄体感转向，两侧扳机负责油门和刹车。","g7");
-            AddPlan(ConnectPlan.PhoneG7,"手机管转向，使用已核对的 G7 Pro 扳机和按键。","g7phonepad");
-            AddPlan(ConnectPlan.PhoneXbox,"普通 Xbox 只负责油刹和按键，不提供体感。","xbox");
+            if(empty.Receivers.Length>0) AddPlan(ConnectPlan.G7,"手柄体感转向，两侧扳机负责油门和刹车；需核对已支持的体感型号。","g7");
+            if(empty.Receivers.Length>0) AddPlan(ConnectPlan.PhoneG7,"手机管转向，使用已核对的专用手柄输入；需核对接收器。","g7phonepad");
+            AddPlan(ConnectPlan.PhoneXbox,"这路 XInput 只读取油刹和按键，不读取体感。","xbox");
             AddPlan(ConnectPlan.Phone,"只读取手机转向，不分配油刹。","phone");
             Entry(choices,ConnectionPlan.Title(ConnectPlan.Custom),"到「设备与通道」添加设备、分配用途。",()=>Select(ConnectPlan.Custom),"home-connect-custom",true);
             void AddPlan(ConnectPlan id,string note,string key)
@@ -182,7 +183,7 @@ internal sealed partial class MainWindow
             syncingDashboard = true;
             try { display.IsChecked=dash; }
             finally { syncingDashboard = false; }
-            display.IsEnabled=!busy && selected!=ConnectPlan.Saved;
+            display.IsEnabled=!busy && selected is not (ConnectPlan.Saved or ConnectPlan.Unselected);
             display.ToolTip=selected==ConnectPlan.Saved?"沿用已保存的仪表设置；如需修改，请选自定义分配。":"本次把手机作为仪表；不修改保存的分配。";
             var map=Layout();
             bool needsQR=map.Steering==Source.Phone && !paired;
@@ -190,7 +191,7 @@ internal sealed partial class MainWindow
             go.IsEnabled=!(busy||loading||noImplicit||reselect) && picked!=null;
             refresh.IsEnabled=!(loading||busy);
             report.IsEnabled=!busy && !loading;
-            hint.Text=message!=""?message:loading?(afterSave?"正在核对已保存方案所需的设备…":"正在检测…"):picked==null?"没有就绪的输入。确认手柄开机、无线接收器已连接后重新检测；仍找不到请直接导出诊断。":
+            hint.Text=message!=""?message:loading?(afterSave?"正在核对已保存方案所需的设备…":"正在检测…"):selected==ConnectPlan.Unselected?"先从电脑找到的输入或右侧选择使用方案。":picked==null?"没有就绪的输入。确认手柄开机、无线接收器已连接后重新检测；仍找不到请直接导出诊断。":
                 needsQR?"下一步：连接手机。配对后会复核设备，不会改为手柄转向。":ConnectionPlan.Detail(map);
         }
         void UpdateDashboard(object sender,RoutedEventArgs e)
@@ -219,7 +220,7 @@ internal sealed partial class MainWindow
                 {
                     bool safe = proposed!=null && proposed==pending.Ticket && (pending.Plan!=ConnectPlan.Saved || Profiles.SameDevices(saved,pending.Layout));
                     if(!safe){auto=false; reselect=true; message="配对或授权期间设备或分配已变。请重新选择；没有启动。";}
-                    if(safe && proposed.Kind==HomeInputKind.Xbox) {auto=false; message="Xbox 仅提供插槽编号；请确认仍是原手柄，再点开始。";}
+                    if(safe && proposed.Kind==HomeInputKind.Xbox) {auto=false; message="XInput 仅提供插槽编号；请确认仍是原手柄，再点开始。";}
                 }
                 if(picked!=null && proposed!=picked) {reselect=true;auto=false;message="所选输入已变化，请重新选择。";}
                 picked = reselect?null:proposed;
@@ -278,6 +279,7 @@ internal sealed partial class MainWindow
             Map.Dashboard!=accepted.Layout.Dashboard || (Map.Pedals==Source.None)!=(accepted.Layout.Pedals==Source.None)))
         {Banner("当前手机连接的用途与新方案不同。请先关闭手机配对，再启用新方案。");return;}
         homeRunMap=accepted.Layout;
+        isolationTicket=accepted.Ticket;
         Rebuild();
         // Test callbacks intercept only network listen and driving, not navigation,
         // route application or creation of the real pairing panel.

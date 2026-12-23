@@ -131,6 +131,12 @@ internal static partial class Verification
             "discovery mask, callback cleanup, precise empty/metadata/topology reports, and physical 109C Gamepad matching, alias endpoint IDs, no arbitrary pairing");
         // Exact production selector eligibility with injected, already validated scan proof;
         // no hardware, UI automation, registry, or driver output required.
+        var plainPad = new HomeInputScan([],[0],true,null,false);
+        Require(plainPad.DetectedRows(false,false).All(x=>!x.Row.Title.Contains("G7")) && plainPad.Xbox()!=null && plainPad.G7()==null,
+            "generic XInput slot has no guessed G7 identity");
+        Require(!ConnectionPlan.Layout(ConnectPlan.Unselected,DeviceMap.Default,true).CanStart &&
+            ConnectionPlan.Resolve(ConnectPlan.Unselected,DeviceMap.Default,plainPad)==null &&
+            ConnectionPlan.Presets.All(x=>!ConnectionPlan.Title(x).Contains("G7")), "neutral preset text and unselected fresh route");
         var candidate = new HomeReceiver(0x109C, fingerprint);
         bool Select(HomeInputScan scan) =>
             ConnectionPlan.Resolve(ConnectPlan.G7, DeviceMap.Default, scan) is not null;

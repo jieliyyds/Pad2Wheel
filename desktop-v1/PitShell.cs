@@ -130,7 +130,7 @@ internal sealed partial class MainWindow
     {
         foreach (var (key, value) in navItems)
         {
-            bool active = key == "games" ? store.Games.Any(g => g.Id == page) : key == page;
+            bool active = key == "games" ? page is "games" or "game-setup" || store.Games.Any(g => g.Id == page) : key == page;
             value.tab.Foreground = active ? colors.Ink : colors.Muted;
             value.line.BorderBrush = active ? colors.Accent : Brushes.Transparent;
             if (key == "devices") value.tab.Content = draft?.Dirty == true ? "设备与通道 ·" : "设备与通道";
@@ -218,7 +218,7 @@ internal sealed partial class MainWindow
         {
             var tab = Action(caption, () =>
             {
-                var id = key == "games" ? store.Games.Any(g => g.Id == page) ? page : selected : key;
+                var id = key;
                 if (page != id) Navigate(id);
             }, chrome: true);
             Identify(tab, "nav-" + key);

@@ -85,7 +85,7 @@ internal sealed partial class MainWindow
                 stack.Children.Add(row);
                 var combinedFace = Panel(row, 0, 0, 277, height - 5, darkInset: true);
                 Identify(combinedFace, "controller-capability-group");
-                combinedFace.ToolTip = "同一只 G7 Pro 可以同时提供这两类输入。这里按手柄能力分组，不识别或绑定物理设备身份。";
+                combinedFace.ToolTip = "同一只已兼容手柄可以提供这两类输入。这里按手柄能力分组，不识别或绑定物理设备身份。";
                 Add(combinedFace, Text("手柄", 17, strong: true), 13, 9, 227, 26);
                 Add(combinedFace, Text("扳机 · 按键 · 2.4G 体感", 13, colors.Muted), 13, 36, 228, 22);
                 void Input(Pin selected, string inputKey, string label, int y)

@@ -12,7 +12,9 @@ internal static class GameShareChecks
         var ac=GameCatalog.Find("ac").Profile;
         var evo=GameCatalog.Find("acevo").Profile;
         var fh4=Profiles.Forza;
-        var unknown=GameCatalog.Find("acc").Profile;
+        var acc=GameCatalog.Find("acc").Profile;
+        var beam=GameCatalog.Find("beamng").Profile;
+        var unknown=GameCatalog.Find("f125").Profile;
         string Put(string relative,string value)
         {
             string path=Path.GetFullPath(Path.Combine(root,relative));
@@ -27,6 +29,8 @@ internal static class GameShareChecks
             catch(Exception e) when(e is InvalidOperationException or IOException or System.Xml.XmlException or DecoderFallbackException) { refused=true; }
             require(refused,label);
         }
+        Reject(ac,@"\\invalid.invalid\share\controls.ini","raw UNC rejected before file access");
+        Reject(ac,"//invalid.invalid/share/controls.ini","normalized UNC rejected before file access");
         string docs=Path.Combine(root,"Documents");
         string control=Put("Documents/Assetto Corsa/cfg/controls.ini","[STEER]\nAXIS=0\n[THROTTLE]\nAXIS=1");
         string account=Put("Documents/Assetto Corsa/cfg/account.ini","password=not-an-input-profile");
@@ -51,6 +55,28 @@ internal static class GameShareChecks
             require(text.Contains(snapshot.Digest) && !text.Contains(root) && text.Contains("未读取"),"manifest digest, no source directory and honest version");
         }
         require(File.ReadAllText(control).Contains("AXIS=3"),"no changes to source");
+        bool rejected=false;
+        try{snapshot.Save(Path.Combine(root,"unplayed.zip"),new("Steam","1.0",false));}catch(InvalidOperationException){rejected=true;}
+        require(rejected && !File.Exists(Path.Combine(root,"unplayed.zip")),"unplayed community submission is rejected");
+        rejected=false;
+        try{snapshot.CheckCommunity(new("Steam","",true));}catch(InvalidOperationException){rejected=true;}
+        require(rejected,"version must be explicit");
+        string community=Path.Combine(root,"community.zip");
+        snapshot.Save(community,new("Steam","unknown",true));
+        using(var archive=ZipFile.OpenRead(community))
+        using(var note=new StreamReader(archive.GetEntry("说明.txt").Open()))
+        {
+            string manifest=note.ReadToEnd();
+            require(manifest.Contains("玩家申报") && manifest.Contains("unknown") && manifest.Contains("待维护者审核") && !manifest.Contains(root),"community manifest identifies self-reported platform version and play status without path");
+        }
+        var personal=GameProfileShare.Read(ac,GameProfileShare.Manual(ac,Put("private/controls.ini","[STEER]\nAXIS=0\nPATH=C:\\Users\\Private")));
+        require(personal.CommunityBlock!=null,"personal path prevents public export");
+        foreach(string nonLocal in new[]{@"\\invalid.invalid\share\share.zip","//invalid.invalid/share/share.zip"})
+        {
+            bool refused=false;
+            try{snapshot.Save(nonLocal);}catch(InvalidOperationException){refused=true;}
+            require(refused,"network archive destination rejected");
+        }
         byte[] exported=File.ReadAllBytes(zip);
         bool exists=false;
         try{snapshot.Save(zip);}catch(IOException){exists=true;}
@@ -59,15 +85,55 @@ internal static class GameShareChecks
         File.WriteAllBytes(evoFile,[10,3,8,1,16]); // valid bounded top-level length-delimited protobuf envelope
         require(GameProfileShare.DiscoverUserFiles(evo,root,docs).Single().Path==evoFile &&
             GameProfileShare.Read(evo,GameProfileShare.Manual(evo,evoFile)).Binary,"known EVO binary accepted as undecoded envelope");
+        require(GameProfileShare.Read(evo,GameProfileShare.Manual(evo,evoFile)).CommunityBlock!=null,"opaque binary cannot be publicly submitted");
         File.WriteAllBytes(evoFile,[10,255]);Reject(evo,evoFile,"truncated protobuf rejected");
         string f=Put("steam/InputTranslationManager_Profiles.Profiles","<Root><RawGameControllerInputMappingProfile><Context/></RawGameControllerInputMappingProfile></Root>");
         require(!GameProfileShare.Read(fh4,GameProfileShare.Manual(fh4,f)).Binary,"Steam FH4 wheel XML accepted independently of wheel template");
         string store=Put("Packages/Microsoft.SunriseBaseGame_8wekyb3d8bbwe/TempState/scratch/User_PCLocalStorageDirectory/ConnectedStorage/InputTranslationManager/Profiles",File.ReadAllText(f));
         require(GameProfileShare.Read(fh4,GameProfileShare.Manual(fh4,store)).Platform.Contains("Xbox"),"exact Store path allowed for Profiles");
+        string steam=Put("Steam/userdata/1234/1293830/remote/InputTranslationManager_Profiles.Profiles",File.ReadAllText(f));
+        var knownSteam=GameProfileShare.Read(fh4,GameProfileShare.Manual(fh4,steam));
+        var knownXbox=GameProfileShare.Read(fh4,GameProfileShare.Manual(fh4,store));
+        require(knownSteam.Platform=="Steam" && knownXbox.Platform.StartsWith("Xbox"),"manual path identifies both known platforms");
+        foreach(var pair in new[]{(knownSteam,"Xbox App"),(knownXbox,"Steam")})
+        {
+            bool wrong=false;
+            try{pair.Item1.CheckCommunity(new(pair.Item2,"unknown",true));}catch(InvalidOperationException){wrong=true;}
+            require(wrong,"known manual path contradicting reported platform rejected");
+        }
+        require(GameProfileShare.Manual(fh4,f).Platform.Contains("未确认"),"unknown manual path remains self-reported");
         Reject(fh4,Put("other/Profiles",File.ReadAllText(f)),"foreign Profiles rejected");
         Reject(fh4,Put("wgs/InputTranslationManager_Profiles.Profiles",File.ReadAllText(f)),"WGS rejected");
         Reject(fh4,Put("steam/LastUsedProfile",File.ReadAllText(f)),"selector file rejected");
         Reject(fh4,Put("steam/InputTranslationManager_Profiles.Profiles","<!DOCTYPE Root [<!ENTITY x SYSTEM 'file:///secret'>]><Root><RawGameControllerInputMappingProfile>&x;</RawGameControllerInputMappingProfile></Root>"),"DTD rejected");
+        string accFile=Put("Documents/Assetto Corsa Competizione/Config/controls.json","{\"steering\":0,\"brake\":2}");
+        require(GameProfileShare.DiscoverUserFiles(acc,root,docs).Single().Path==accFile &&
+            GameProfileShare.Read(acc,GameProfileShare.Manual(acc,accFile)).Size>0,"ACC exact controls.json detected and parsed");
+        require(GameProfileShare.Read(acc,GameProfileShare.Manual(acc,accFile)).CommunityBlock!=null,"ACC unreviewed format can only be shared locally");
+        Reject(acc,Put("Documents/Assetto Corsa Competizione/Config/input.json",File.ReadAllText(accFile)),"ACC unrelated input.json rejected");
+        Reject(acc,Put("Documents/Assetto Corsa Competizione/Config/controls.json","steering but malformed"),"ACC malformed JSON rejected");
+        string local=Path.Combine(root,"LocalAppData");
+        const string beamJson="{\"bindings\":[{\"action\":\"steering\",\"control\":\"xaxis\"}]}";
+        string modern=Put("LocalAppData/BeamNG/BeamNG.drive/current/settings/inputmaps/00070eb7.diff",beamJson);
+        Put("LocalAppData/BeamNG/BeamNG.drive/current/settings/inputmaps/account.diff",beamJson);
+        Put("LocalAppData/BeamNG/BeamNG.drive/current/settings/inputmaps/default.json",beamJson);
+        string legacy=Put("LocalAppData/BeamNG.drive/0.36/settings/inputmaps/xidevice.diff",beamJson);
+        require(GameProfileShare.DiscoverUserFiles(beam,root,docs,local).Single().Path==modern,"BeamNG current folder wins; unknown files and legacy omitted");
+        require(!GameProfileShare.Read(beam,GameProfileShare.Manual(beam,modern)).Binary,"BeamNG known diff parsed and previewed");
+        require(GameProfileShare.Read(beam,GameProfileShare.Manual(beam,modern)).CommunityBlock!=null,"BeamNG unreviewed format can only be shared locally");
+        string custom=Put("LocalAppData/BeamNG/custom/settings/inputmaps/xidevice.diff",beamJson);
+        string ini=Put("LocalAppData/BeamNG/BeamNG.drive.ini","version=0.38\r\nuserFolder = custom\r\n");
+        require(GameProfileShare.DiscoverUserFiles(beam,root,docs,local).Single().Path==custom,"BeamNG relative folder read from CRLF launcher INI");
+        File.WriteAllText(ini,"userFolder = "+Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(custom))));
+        require(GameProfileShare.DiscoverUserFiles(beam,root,docs,local).Single().Path==custom,"BeamNG absolute launcher path");
+        File.WriteAllText(ini,"userFolder = custom\nuserFolder = other");
+        require(GameProfileShare.DiscoverUserFiles(beam,root,docs,local).Length==0,"BeamNG ambiguous launcher path not guessed");
+        File.Delete(ini);Directory.Delete(Path.Combine(local,"BeamNG","BeamNG.drive"),true);
+        require(GameProfileShare.DiscoverUserFiles(beam,root,docs,local).Single().Path==legacy,"BeamNG historical fallback path labelled not current");
+        Reject(beam,Put("manual/00070eb7.diff","{\"bindings\":[{\"action\":\"steering\"}] }"),"BeamNG invalid diff entry rejected");
+        Reject(beam,Put("manual/account.diff",beamJson),"BeamNG arbitrary diff name rejected");
+        Reject(beam,Put("manual/xidevice.diff","{\"bindings\":[],\"removed\":[] }"),"BeamNG empty diff rejected");
+        Reject(beam,Put("manual/xidevice.diff","{\"bindings\":[{\"action\":\"steering\",\"control\":\"xaxis\"}],\"access_token\":\"secret\"}"),"BeamNG sensitive fields rejected");
         string generic=Put("unknown/controls.json","{\"steering\":0,\"brake\":2}");
         require(GameProfileShare.Read(unknown,GameProfileShare.Manual(unknown,generic)).Size>0,"manual readable input config for other games");
         Reject(unknown,Put("unknown/controls.json","{\"steering\":0,\"access_token\":\"private\"}"),"sensitive fields rejected");

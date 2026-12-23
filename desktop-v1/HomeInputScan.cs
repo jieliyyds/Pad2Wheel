@@ -48,17 +48,17 @@ internal sealed record HomeInputScan(HomeReceiver[] Receivers, int[] Slots, bool
     {
         var rows = new List<HomeInputRow>();
         var g7 = G7();
-        rows.Add(new(HomeInputKind.G7, "G7 Pro",
+        rows.Add(new(HomeInputKind.G7, Receivers.Length>0?"G7 Pro 候选输入":"手柄专用体感（未检测）",
             g7?.UsesGameInput == true ? GenericCaptureNeeded ? (g7.Product==0x1004?"已找到同接收器的兼容输入；首次启动需识别双扳机与按键。":"已找到兼容输入接口；首次启动需识别按键。") : "已找到 2.4G 接收器及可读输入接口。启动后检查体感。" :
             g7 != null ? "已找到 2.4G 接收器和单只手柄。启动后检查体感。" : G7Status(),
             g7));
         // A single generic XInput slot alone identifies no model. Do not claim it
         // is a separate Xbox when it could be a known G7's control interface.
         var xbox = Xbox();
-        rows.Add(new(HomeInputKind.Xbox, "Xbox / XInput 手柄",
+        rows.Add(new(HomeInputKind.Xbox, "XInput 手柄",
             xbox != null ? "已读取手柄。可提供油门、刹车和按键，需要搭配手机转向。" :
             Slots.Length > 1 ? "找到多只手柄，不能安全区分这次要使用的扳机。" :
-            HasAnotherXbox ? "已发现独立 Xbox，但尚未确认它独立的油刹输入。" :
+            HasAnotherXbox ? "已发现独立手柄设备，但尚未确认它独立的油刹输入。" :
             Slots.Length == 1 ? "找到手柄输入，但不能确认它是否与 G7 Pro 是同一只。" : "没有读取到独立手柄输入。",
             xbox));
         rows.Add(new(HomeInputKind.Phone, "手机",
@@ -68,7 +68,7 @@ internal sealed record HomeInputScan(HomeReceiver[] Receivers, int[] Slots, bool
         if (savedPhoneWithPad)
         {
             var mixed = G7PhonePad();
-            rows.Add(new(HomeInputKind.G7PhonePad, "手机转向 + G7 Pro 油刹 / 按键",
+            rows.Add(new(HomeInputKind.G7PhonePad, "手机转向 + 专用手柄油刹 / 按键",
                 mixed != null ? phoneMotion ? "手机已连接；按已保存的分配读取这只 G7 Pro。" : "保留已保存的 G7 Pro 油刹，先扫码连接手机。"
                 : "未确认单只 1004 型 G7 Pro 手柄，不能开启混合模式。", mixed));
         }

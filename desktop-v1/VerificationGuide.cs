@@ -49,9 +49,9 @@ internal static class GuideTests
                         }
                         Has("先让游戏认出");
                         if(close=="完成指引"){
-                            Shot("01-environment");Click("下一步  ›");Has("只用 G7");Has("先把手柄接好");Has("不用另跑 BAT");Has("尚未启动");Shot("02-assign");
+                            Shot("01-environment");Click("下一步  ›");Has("只用手柄");Has("先把手柄接好");Has("XInput 通道可用按键和扳机，不代表体感受支持");Has("不用另跑 BAT");Has("尚未启动");Shot("02-assign");
                             Click("下一步  ›");Has("慢慢向右转约 60°");Shot("03-g7");Click("手机转向");Has("不用右转 60°");Shot("03-phone");
-                            Click("‹  上一步");Has("只用 G7");Click("下一步  ›");Click("下一步  ›");Has("校准完成，不代表游戏已经绑好方向盘");
+                            Click("‹  上一步");Has("只用手柄");Click("下一步  ›");Click("下一步  ›");Has("校准完成，不代表游戏已经绑好方向盘");
                             Has("Steam《地平线 4》和《欧卡 2》");
                             Has("确认游戏白名单");Has("列入名单不等于已兼容");Has("这是独立体验");
                             Check(!All(d).OfType<Button>().Any(b=>b.Content as string == "打开游戏配置  ›"),"isolated first-run never opens real game configuration");
@@ -68,7 +68,7 @@ internal static class GuideTests
                 }));
                 main.FirstRun();if(failure!=null)throw failure;
                 Check(visited && !new Profiles(local).NeedsSetupGuide(),close+" persists across relaunch");
-                Check(Directory.GetFiles(local).Select(Path.GetFileName).SequenceEqual(new[]{"welcome-guide.seen"}),"no device, game or preference rewrite");
+                Check(Directory.GetFiles(local).Select(Path.GetFileName).Order().SequenceEqual(new[]{"game-defaults-v2","welcome-guide.seen"}),"no device, game or preference rewrite");
                 bool reopened=false;
                 app.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,new Action(()=>{
                     var d=Guide();reopened=true;d.Close();
@@ -102,6 +102,48 @@ internal static class GuideTests
                 timer.Start();receiver.SetupChecklist(false,()=>scenario.Item1,()=>scenario.Item2);timer.Stop();
                 Check(match,"vJoy / HidHide independent evidence and exact download affordance: "+scenario.Item3+" / "+scenario.Item4);
             }
+            // Exercise the actual conditional preparation entry, substituting only driver
+            // state, the modal approval result, and the privileged CLI operation.
+            var missingDevice=new VJoyFirstSetup.Snapshot(true,3,false,true,false,true,false);
+            foreach(var eligible in new[]{false,true})
+            {
+                var guideMain=new MainWindow(new Profiles(Path.Combine(root,eligible?"auto-vjoy":"no-auto-vjoy")),true);
+                int reads=0, launches=0, approvals=0, ticks=0; bool observed=false; Exception failure=null;
+                var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(40)};
+                timer.Tick+=(_,_)=>{
+                    var d=app.Windows.Cast<Window>().FirstOrDefault(w=>w.IsVisible && w.Title.Contains("首次使用指南"));
+                    if(d==null)return;
+                    try
+                    {
+                        if(++ticks>150)throw new Exception("vJoy setup UI timed out");
+                        if(reads==0||!All(d).OfType<Button>().Any(x=>Equals(x.Content,"↻  重新检测")&&x.IsEnabled))return;
+                        var action=All(d).OfType<Button>().SingleOrDefault(x=>AutomationProperties.GetName(x)=="自动创建缺失的 vJoy 设备 1");
+                        if(!eligible){Check(action==null&&launches==0,"configured device never offers auto-create");observed=true;timer.Stop();d.Close();return;}
+                        if(approvals==0)
+                        {
+                            Check(action!=null,"eligible missing device offers conditional auto-create");
+                            action.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                            Check(approvals==1&&launches==0,"declining actual confirmation does not invoke setup");
+                            action.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                            Check(approvals==2&&launches==1,"confirmed actual button invokes setup once");
+                            return;
+                        }
+                        Check(action==null&&launches==1&&All(d).OfType<TextBlock>().Any(x=>x.Text.Contains("测试 SDK 已就绪")),
+                            "result displayed, repeat create unavailable");
+                        observed=true;timer.Stop();d.Close();
+                    }
+                    catch(Exception error){failure=error;timer.Stop();d.Close();}
+                };
+                timer.Start();
+                guideMain.SetupChecklist(false,()=> "未安装 vJoy",()=>GuideDrivers.HidHideFailure(false,true,2),
+                    readFirstSetup: ()=>{Interlocked.Increment(ref reads);return !eligible||launches>0 ?
+                        missingDevice with{Status=1,ValidAxesAndButtons=true,AnyConfiguredDevice=true}:missingDevice;},
+                    applyFirstSetup: ()=>{launches++;return Task.FromResult(new VJoyFirstSetup.Result(true,"测试 SDK 已就绪"));},
+                    confirmFirstSetup: ()=>++approvals==2);
+                timer.Stop();if(failure!=null)throw failure;
+                Check(observed,"actual vJoy preparation UI fixture completed without native driver writes");
+                guideMain.Close();
+            }
             var routeRoot=Path.Combine(root,"open-game-config");
             var routeWindow=new MainWindow(new Profiles(routeRoot),true);
             bool routeCalled=false;
@@ -120,7 +162,7 @@ internal static class GuideTests
                 routeCalled=true;
             });
             if(routeFailure is not null)throw routeFailure;
-            Check(routeCalled && Directory.GetFiles(routeRoot).Select(Path.GetFileName).SequenceEqual(new[]{"welcome-guide.seen"}),
+            Check(routeCalled && Directory.GetFiles(routeRoot).Select(Path.GetFileName).Order().SequenceEqual(new[]{"game-defaults-v2","welcome-guide.seen"}),
                 "open game chooser does not write profiles or game files");
             VerifyEntry(root);
             VerifyRules();

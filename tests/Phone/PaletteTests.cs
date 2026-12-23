@@ -65,7 +65,7 @@ internal static partial class Verification
                 var fallback = new Profiles(temp).Settings;
                 Require(fallback == original && File.ReadAllText(path) == data, "retired effect falls back without rewriting preferences");
             }
-            Require(keys.Count == 6 && Directory.GetFiles(temp).All(f => !Path.GetFileName(f).StartsWith("game-") &&
+            Require(keys.Count == 6 && Directory.GetFiles(temp).All(f => (!Path.GetFileName(f).StartsWith("game-") || Path.GetFileName(f)=="game-defaults-v2") &&
                 Path.GetFileName(f) != "devices.json"), "theme must not write games or device map");
             Console.WriteLine("PASS: six liveries, brightness migration, contrast tokens and isolated settings.");
         }

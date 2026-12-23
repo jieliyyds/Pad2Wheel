@@ -21,13 +21,27 @@ internal static partial class Verification
         try
         {
             var empty=new Profiles(root);
-            Require(empty.Games.Count==2+GameCatalog.Entries.Count && empty.Games[0]==Profiles.Forza &&
-                empty.Games[1]==Profiles.Truck && empty.Games.All(g=>g.Allowed),"legacy presets and all catalog defaults");
-            Require(!Directory.EnumerateFiles(root).Any(),"defaults do not write user files");
+            Require(empty.Games.Count==2+GameCatalog.Entries.Count && empty.Games[0]==(Profiles.Forza with{Allowed=false}) &&
+                empty.Games[1]==(Profiles.Truck with{Allowed=false}) && empty.Games.All(g=>!g.Allowed),"new installation has no enabled game defaults");
+            Require(Directory.EnumerateFiles(root).Select(Path.GetFileName).SequenceEqual(["game-defaults-v2"]) && new Profiles(root).Games.All(g=>!g.Allowed),"fresh opt-in mode persists without game files");
+            string startup=Path.Combine(root,"startup-trace-only");Directory.CreateDirectory(startup);
+            File.WriteAllText(Path.Combine(startup,"g7pro-trace.txt"),"2026-12-24 01:00:00 PID=123 desktop started");
+            File.WriteAllText(Path.Combine(startup,"unrelated.txt"),"not configuration");
+            File.WriteAllText(Path.Combine(startup,"settings.json"),"{bad");
+            var startupProfiles=new Profiles(startup);
+            Require(startupProfiles.Games.All(g=>!g.Allowed) && File.Exists(Path.Combine(startup,"game-defaults-v2")) &&
+                new Profiles(startup).Games.All(g=>!g.Allowed),"production startup trace, unrelated and corrupt settings are fresh opt-in, including restart");
+            string oldSettings=Path.Combine(root,"old-valid-settings");Directory.CreateDirectory(oldSettings);
+            File.WriteAllText(Path.Combine(oldSettings,"settings.json"),"""{"Schema":1,"Preferences":{"Hotkey":"H","Selected":"fh4","AutoSwitch":true}}""");
+            var legacyDefaults=new Profiles(oldSettings);
+            Require(legacyDefaults.Games.Single(g=>g.Id=="fh4").Allowed && legacyDefaults.Games.Single(g=>g.Id=="ets2").Allowed &&
+                legacyDefaults.Games.Count(g=>g.Allowed)==2 && !File.Exists(Path.Combine(oldSettings,"game-defaults-v2")),
+                "1.3.3 legacy settings retain only two implicit defaults; no new catalog permission");
             var all=GameCatalog.Entries.SelectMany(e=>e.Processes).ToArray();
             Require(all.Distinct(StringComparer.OrdinalIgnoreCase).Count()==all.Length &&
                 all.All(p=>GameExecutable.ValidFileName(p)&&!GameExecutable.IsManagedLaunch(p)),"unique exact safe process names");
-            var route=new Routing(empty.Games.ToArray(),true,"fh4");
+            Require(new Routing(empty.Games.ToArray(),true,"fh4").Match("ForzaHorizon4.exe")==null,"fresh defaults cannot route before user enables them");
+            var route=new Routing(empty.Games.Select(g=>g with{Allowed=true}).ToArray(),true,"fh4");
             foreach(var entry in GameCatalog.Entries)
                 foreach(var process in entry.Processes)
                     Require(route.Match(process.ToUpperInvariant())?.Id==entry.Profile.Id &&
@@ -52,7 +66,7 @@ internal static partial class Verification
                     Require(retained==oldGeneric && new Routing([retained],true,retained.Id).Match(generic,()=>exact)==retained,"legacy generic exact path survives migration");
                 }
             }
-            var ac=empty.Games.Single(g=>g.Id=="ac");
+            var ac=empty.Games.Single(g=>g.Id=="ac") with{Allowed=true};
             var manual=route with{Auto=false,Selected=ac.Id};
             Require(manual.Match("acs.exe")?.Id==ac.Id && manual.Match("AssettoCorsa.exe")?.Id==ac.Id &&
                 manual.Match("ForzaHorizon5.exe")==null,"one selected logical game accepts exact aliases only");
@@ -87,6 +101,7 @@ internal static partial class Verification
             var other=old with{Id=Guid.NewGuid().ToString("N"),Name="自定义AC",Process="acs_x86.exe",Guide=null,Executable=null,Allowed=true};
             File.WriteAllText(Path.Combine(existing,"game-"+other.Id+".json"),Profiles.Json(other));
             var migrated=new Profiles(existing);
+            Require(migrated.Games.Single(g=>g.Id=="fh4").Allowed&&migrated.Games.Single(g=>g.Id=="ets2").Allowed,"migration retains existing implicit whitelist defaults");
             Require(migrated.Games.Contains(old)&&migrated.Games.Contains(other)&&
                 !migrated.Games.Any(g=>g.Id is "fh5" or "f12020" or "ac")&&migrated.Skipped==0,
                 "existing disabled/path/guide and custom alias win; removed alias suppresses preset");
@@ -98,7 +113,12 @@ internal static partial class Verification
             string corrupt=Path.Combine(existing,"game-acc.json");File.WriteAllText(corrupt,"{bad");
             Require(!new Profiles(existing).Games.Any(g=>g.Id=="acc"),"invalid persisted preset is not auto-enabled");
             Require(GameCatalog.Search(ac,"ACS.X")==false && GameCatalog.Search(ac,"acs_x86")&&
-                GameCatalog.Search(ac,"神力科莎")&&!GameCatalog.Search(ac,"F1 25"),"search handles names and process aliases");
+                GameCatalog.Search(ac,"神力科莎")&&GameCatalog.Search(ac,"slks")&&GameCatalog.Search(Profiles.Forza,"Forza Horizon 4")&&GameCatalog.Search(Profiles.Truck,"欧卡2")&&!GameCatalog.Search(ac,"F1 25"),"search handles names and process aliases");
+            Require(GameCatalog.Search(empty.Games.Single(g=>g.Id=="nfsunbound"),"极品飞车22") &&
+                GameCatalog.Search(empty.Games.Single(g=>g.Id=="nfsheat"),"热度") &&
+                GameCatalog.Search(empty.Games.Single(g=>g.Id=="lmu"),"勒芒终极赛") &&
+                GameCatalog.Search(empty.Games.Single(g=>g.Id=="gridlegends"),"超级房车赛 传奇"),
+                "common additional Chinese search aliases");
             // No HidHide call can reach the driver when a different alias is running.
             var block=new InputIsolation(Path.Combine(root,"isolation"),()=>throw new Exception("driver must not open"));
             bool stopped=false;

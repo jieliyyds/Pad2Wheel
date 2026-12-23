@@ -97,6 +97,7 @@ namespace G7Pro
             TestEffects();
             TestDrivingReport();
             TestGameOutputEvidence();
+            await VJoyFirstSetupChecks.Run(Require);
             TestChanges();
             TestGameShare();
             TestGameCatalog();

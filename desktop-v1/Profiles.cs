@@ -3,8 +3,10 @@ using System.Text.Json;
 
 namespace G7Pro;
 
+internal enum GamePlatform { Unknown, Steam, Xbox, Epic, Other }
+
 internal sealed record GameProfile(string Id, string Name, string Process, bool Allowed, int Range,
-    double Deadzone, string Curve, bool OwnRate, int Done, bool SteamInputOff, string Executable = null, bool? GripFeedback = null, string[] CheckedActions = null, string Guide = null)
+    double Deadzone, string Curve, bool OwnRate, int Done, bool SteamInputOff, string Executable = null, bool? GripFeedback = null, string[] CheckedActions = null, string Guide = null, GamePlatform Platform = GamePlatform.Unknown)
 {
     internal static GameProfile ForOutput(GameProfile previous, GameProfile next, double angle, G7Probe.Pad pad, bool fresh)
     {
@@ -107,9 +109,54 @@ internal static class GameCatalog
         "ets2"=>"内置 · 待实测",
         _=>IsExpanded(game.Id)?"内置识别 · 未实测":"自定义 · 由你验证"
     };
-    internal static bool Search(GameProfile game,string query) =>
-        string.IsNullOrWhiteSpace(query) || game.Name.Contains(query.Trim(),StringComparison.OrdinalIgnoreCase) ||
-        ProcessNames(game).Any(p=>p.Contains(query.Trim(),StringComparison.OrdinalIgnoreCase));
+    internal static string PlatformName(GamePlatform platform) => platform switch
+    {
+        GamePlatform.Steam => "Steam", GamePlatform.Xbox => "Xbox App / 微软商店",
+        GamePlatform.Epic => "Epic Games", GamePlatform.Other => "其他 / 独立版", _ => "未确认平台"
+    };
+    private static readonly Dictionary<string,string> SearchAliases = new(StringComparer.Ordinal)
+    {
+        ["fh4"]="Forza Horizon 4 FH4 极限竞速 地平线4 dpx4",
+        ["fh5"]="Forza Horizon 5 FH5 极限竞速 dpx5",
+        ["fh6"]="Forza Horizon 6 FH6 极限竞速 dpx6",
+        ["fm2023"]="Forza Motorsport 8 FM8 FM2023 废渣8 fjjs",
+        ["ets2"]="Euro Truck Simulator 2 ETS2 欧卡2 ozkcmn",
+        ["ats"]="American Truck Simulator 美卡 mgkcmn",
+        ["ac"]="AC Assetto Corsa slks",
+        ["acc"]="ACC Assetto Corsa Competizione slksjjb",
+        ["acevo"]="ACE ACEVO Assetto Corsa EVO slksevo",
+        ["beamng"]="BeamNG BNG 车祸模拟器",
+        ["ams2"]="AMS2 Automobilista 2",
+        ["pcars2"]="PCARS2 Project CARS 2 赛车计划2",
+        ["eawrc"]="EAWRC 世界拉力锦标赛",
+        ["dirtrally"]="DiRT Rally 尘埃拉力赛",
+        ["dirt2"]="DiRT Rally 2.0 尘埃拉力赛2",
+        ["dirt4"]="DiRT 4 尘埃4", ["dirt5"]="DiRT 5 尘埃5",
+        ["lmu"]="Le Mans Ultimate 勒芒终极赛 lmzjs",
+        ["gridlegends"]="GRID Legends 超级房车赛传奇 cjfcs cq",
+        ["wrc9"]="世界拉力锦标赛9 WRC9", ["wrc10"]="世界拉力锦标赛10 WRC10",
+        ["wrcg"]="世界拉力锦标赛世代 WRC Generations",
+        ["nfsunbound"]="极品飞车22 不羁 NFS22 jpfc22 bj",
+        ["nfsheat"]="极品飞车21 热度 NFS21 jpfc21 rd",
+        ["nfspayback"]="极品飞车20 复仇 NFS20 jpfc20 fc",
+        ["nfs2015"]="极品飞车19 NFS19 jpfc19",
+        ["nfsmw2012"]="极品飞车17 最高通缉 NFS17 jpfc17",
+        ["nfsrivals"]="极品飞车18 宿敌 NFS18 jpfc18",
+        ["nfshotpursuitr"]="极品飞车14 热力追踪 重制版 NFS14 jpfc14",
+        ["nfshotpursuit"]="极品飞车14 热力追踪 NFS14 jpfc14",
+        ["nfsshift"]="极品飞车13 变速 NFS13 jpfc13",
+        ["nfsshift2"]="极品飞车15 变速2 NFS15 jpfc15"
+    };
+    internal static bool Search(GameProfile game,string query)
+    {
+        if(string.IsNullOrWhiteSpace(query))return true;
+        string[] haystack=[game.Id,game.Name,..ProcessNames(game), SearchAliases.GetValueOrDefault(game.Id,"")];
+        string[] terms=query.Trim().Split(' ',StringSplitOptions.RemoveEmptyEntries);
+        return terms.All(q=>haystack.Any(h=>h.Contains(q,StringComparison.OrdinalIgnoreCase))) ||
+            haystack.Any(h=>h.Replace(" ","").Contains(query.Replace(" ",""),StringComparison.OrdinalIgnoreCase)) ||
+            haystack.Any(h=>string.Concat(h.Split(' ',StringSplitOptions.RemoveEmptyEntries)
+                .Where(word=>char.IsAsciiLetterOrDigit(word[0])).Select(word=>word[0])).Equals(query,StringComparison.OrdinalIgnoreCase));
+    }
 }
 
 internal sealed record Preferences(bool Light = false, bool Freeze = true, bool AutoSwitch = true,
@@ -123,6 +170,8 @@ internal sealed class Profiles
     private const int Schema = 1;
     private readonly string root;
     private readonly List<GameProfile> games = [];
+    private readonly HashSet<string> savedGameIds = new(StringComparer.Ordinal);
+    internal bool HasSavedGame(string id) => savedGameIds.Contains(id);
     internal string Root => root;
     internal IReadOnlyList<GameProfile> Games => games;
     internal Preferences Settings { get; private set; }
@@ -133,7 +182,7 @@ internal sealed class Profiles
     internal static bool SameDevices(DeviceMap first, DeviceMap second) =>
         ReferenceEquals(first, second) || first != null && second != null && DeviceJson(first) == DeviceJson(second);
 
-    private (DeviceMap Saved, string Token, bool Invalid) DeviceSnapshot()
+    private (DeviceMap Saved, string Token, bool Invalid, bool Present) DeviceSnapshot()
     {
         string text = null;
         try
@@ -142,12 +191,24 @@ internal sealed class Profiles
             text = Read(Path.Combine(root, "devices.json"));
             var saved = JsonSerializer.Deserialize<DeviceMap>(text);
             if (saved is not { Valid: true }) throw new JsonException();
-            return (saved, "valid:" + DeviceJson(saved), false);
+            return (saved, "valid:" + DeviceJson(saved), false, true);
         }
         catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
-        { return (DeviceMap.Default, "valid:" + DeviceJson(DeviceMap.Default), false); }
+        { return (DeviceMap.Default, "valid:" + DeviceJson(DeviceMap.Default), false, false); }
         catch (JsonException) when (text != null)
-        { return (DeviceMap.Empty, "invalid:" + text, true); }
+        { return (DeviceMap.Empty, "invalid:" + text, true, true); }
+    }
+
+    internal bool HasExplicitIsolationMap(DeviceMap expected)
+    {
+        try
+        {
+            var snapshot = DeviceSnapshot();
+            return snapshot.Present && !snapshot.Invalid && expected is { Valid: true } &&
+                SameDevices(expected, snapshot.Saved);
+        }
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException or System.Security.SecurityException)
+        { return false; }
     }
 
     internal void VerifyDevicesUnchanged(DeviceMap expected)
@@ -205,10 +266,51 @@ internal sealed class Profiles
     private sealed record StoredProfile(int Schema, GameProfile Profile);
     private sealed record StoredSettings(int Schema, Preferences Preferences);
 
+    private bool HasLegacyConfiguration()
+    {
+        // Only valid previously persisted app state preserves legacy implicit
+        // defaults. Corrupt/unrelated files never authorize all game outputs.
+        bool Known(Func<bool> read)
+        {
+            try { return read(); }
+            catch(Exception e) when(e is IOException or UnauthorizedAccessException or JsonException or System.Security.SecurityException) { return false; }
+        }
+        if(Known(()=>File.Exists(Path.Combine(root,GuideMarker)) && Read(Path.Combine(root,GuideMarker)).Trim()=="1"))
+            return true;
+        if(Known(()=>File.Exists(Path.Combine(root,"settings.json")) &&
+            JsonSerializer.Deserialize<StoredSettings>(Read(Path.Combine(root,"settings.json"))) is {Preferences:{ } prefs} settings && settings.Schema==Schema && ValidKey(prefs.Hotkey)))
+            return true;
+        if(Known(()=>File.Exists(Path.Combine(root,"devices.json")) && !DeviceSnapshot().Invalid))
+            return true;
+        if(Known(()=>ReadInputAttempt()!=null))return true;
+        if(Known(()=>Directory.EnumerateFiles(root,"game-*.json").Any(path=>Known(()=>
+            JsonSerializer.Deserialize<StoredProfile>(Read(path)) is {Profile:{ } profile} entry && entry.Schema==Schema && Valid(profile) && path==GamePath(profile.Id)))))
+            return true;
+        return Known(()=>Directory.EnumerateFiles(root,"removed-*.json").Any(path=>Known(()=>
+            JsonSerializer.Deserialize<StoredProfile>(Read(path)) is {Profile:{ } profile} entry && entry.Schema==Schema && Valid(profile) && IsCustom(profile.Id) &&
+            Path.GetFileName(path).StartsWith("removed-"+profile.Id+"-",StringComparison.Ordinal))));
+    }
+
     internal Profiles(string root)
     {
         this.root = root;
-        games.AddRange([Forza, Truck]);
+        const string defaultsMarker = "game-defaults-v2";
+        string marker = Path.Combine(root, defaultsMarker);
+        bool optIn = true;
+        try
+        {
+            if(Directory.Exists(root))
+            {
+                RequireSafeDirectory();
+                // Normal startup writes g7pro-trace.txt before constructing Profiles.
+                // Trace files (and unrelated files) are NOT evidence of legacy consent.
+                optIn = File.Exists(marker) || !HasLegacyConfiguration();
+            }
+            if(optIn && !File.Exists(marker)) Write(marker,"1");
+        }
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        { optIn=true; }
+        games.AddRange([Forza with{Allowed=!optIn}, Truck with{Allowed=!optIn}]);
         if (Directory.Exists(root))
         {
             // Old persisted custom entries take priority over new built-in defaults,
@@ -265,7 +367,7 @@ internal sealed class Profiles
             // an automatically enabled default on this upgrade.
             if(File.Exists(GamePath(profile.Id)) || games.Any(g=>g.Id==profile.Id || SameProcess(g,profile)) ||
                entry.Processes.Any(removed.Contains))continue;
-            games.Add(profile);
+            games.Add(profile with{Allowed=false});
         }
         try
         {
@@ -337,7 +439,7 @@ internal sealed class Profiles
     internal static bool ValidKey(string key) => key?.Length == 1 && key[0] is >= 'A' and <= 'Z';
 
     private static bool Valid(GameProfile game) =>
-        game is not null && (GameCatalog.IsBuiltIn(game.Id) || IsCustom(game.Id)) &&
+        game is not null && Enum.IsDefined(game.Platform) && (GameCatalog.IsBuiltIn(game.Id) || IsCustom(game.Id)) &&
         (!GameCatalog.IsExpanded(game.Id) || GameCatalog.ValidIdentity(game)) &&
         (game.Guide == null || GameCatalog.IsExpanded(game.Id) && GameCatalog.ValidIdentity(game) ||
          IsCustom(game.Id) && (game.Guide is "fh5" or "beam") && (!game.Allowed || game.Executable != null)) &&
@@ -374,6 +476,7 @@ internal sealed class Profiles
         clearIsolation();
         File.Move(path, Path.Combine(root, $"removed-{game.Id}-{Guid.NewGuid():N}.json"));
         games.Remove(game);
+        savedGameIds.Remove(game.Id);
         if (Settings.Selected == game.Id) Settings = Settings with { Selected = Forza.Id };
     }
 
@@ -387,6 +490,7 @@ internal sealed class Profiles
 
     private void Upsert(GameProfile game)
     {
+        savedGameIds.Add(game.Id);
         int index = games.FindIndex(p => p.Id == game.Id);
         if (index < 0) games.Add(game);
         else games[index] = game;
@@ -440,7 +544,7 @@ internal sealed record Routing(GameProfile[] Games, bool Auto, string Selected, 
             (!Profiles.IsCustom(match.Id) || string.IsNullOrEmpty(match.Executable) || !Path.IsPathFullyQualified(match.Executable)))return null;
         // Keep established FH4/ETS2 semantics; custom and expanded presets with
         // an explicitly selected path continue to require that exact foreground file.
-        return match.Executable is null || match.Id is "fh4" or "ets2" ||
+        return match.Executable is null || match.Platform==GamePlatform.Unknown && (match.Id is "fh4" or "ets2") ||
             GameCatalog.Same(Path.GetFileName(match.Executable),name) && GameCatalog.Same(match.Executable,executable?.Invoke()) ? match:null;
     }
 }

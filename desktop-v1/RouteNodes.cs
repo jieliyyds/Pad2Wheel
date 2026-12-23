@@ -80,7 +80,7 @@ internal sealed partial class MainWindow
     {
         var dialog=Dialog("常用预设  /  只修改草稿",627,490);
         var body=(Canvas)dialog.Content;
-        Add(body,Text("与首页使用同一组方案。先选用途，保存并启用时再核对实体设备。",15,colors.Muted),24,67,571,44);
+        Add(body,Text("先选用途，启用时再核对实体。专用体感及专用油刹方案只支持已兼容的型号。",15,colors.Muted),24,67,571,44);
         var display=new CheckBox { Content="手机显示仪表", IsChecked=Work.Dashboard==Source.Phone,
             Foreground=colors.Ink,FontSize=16,VerticalContentAlignment=VerticalAlignment.Center };
         Add(body,display,25,116,570,34);

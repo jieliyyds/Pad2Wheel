@@ -157,6 +157,8 @@ internal sealed partial class MainWindow : Window
         if (page == "home") Home();
         else if (page == "settings") Settings();
         else if (page == "devices") Devices();
+        else if (page == "games") GameLanding();
+        else if (page == "game-setup") GameTargetPage();
         else
         {
             var game = store.Games.FirstOrDefault(profile => profile.Id == page);
@@ -177,9 +179,9 @@ internal sealed partial class MainWindow : Window
 
     internal string VerifyCurrentPage => page;
 
-    internal Window GameChooser()
+    internal Window GameChooser(bool existingOnly=false)
     {
-        var dialog=Dialog("选择游戏",544,487);
+        var dialog=Dialog(existingOnly?"已有游戏配置":"选择游戏",544,487);
         var body=(Canvas)dialog.Content;
         var search=Input("","搜索游戏或程序名",90);
         Add(body,search,24,70,496,35);
@@ -187,12 +189,12 @@ internal sealed partial class MainWindow : Window
         void Filter()
         {
             stack.Children.Clear();
-            foreach(var game in store.Games.Where(g=>GameCatalog.Search(g,search.Text)))
+            foreach(var game in store.Games.Where(g=>(!existingOnly || store.HasSavedGame(g.Id)) && GameCatalog.Search(g,search.Text)))
             {
                 string status=GameCatalog.Status(game)+(game.Allowed?" · 已启用":" · 已关闭");
                 string tip=GameCatalog.Names(game)+"\n"+status;
                 if(game.Executable!=null)tip+="\n已选路径："+game.Executable;
-                var item=Action(game.Name,()=>{dialog.Close();Navigate(game.Id);},page==game.Id,nav:true,tip:tip);
+                var item=Action(game.Name,()=>{dialog.Close();if(existingOnly)Navigate(game.Id);else OpenGameTarget(game);},page==game.Id,nav:true,tip:tip);
                 item.Height=55;item.Margin=new Thickness(0,0,0,6);
                 var content=new StackPanel();
                 content.Children.Add(Text(Short(game.Name,35),16,item.Foreground,strong:true));
@@ -200,12 +202,12 @@ internal sealed partial class MainWindow : Window
                 item.Content=content;
                 stack.Children.Add(item);
             }
-            if(stack.Children.Count==0)stack.Children.Add(Text("未找到匹配游戏，可添加自定义。",14,colors.Muted));
+            if(stack.Children.Count==0)stack.Children.Add(Text(existingOnly?"暂无已保存的游戏，或没有搜索结果。":"未找到匹配游戏，可添加自定义。",14,colors.Muted));
         }
         search.TextChanged+=(_,_)=>Filter();
         Filter();
         Add(body,Scroller(stack),24,115,496,285);
-        PitAction(body,"＋ 添加新游戏",()=>{dialog.Close();AddGame();},340,420,180);
+        if(!existingOnly)PitAction(body,"＋ 添加新游戏",()=>{dialog.Close();AddGame();},340,420,180);
         return dialog;
     }
 
@@ -263,12 +265,11 @@ internal sealed partial class MainWindow : Window
     {
         bool forza = game.Id == "fh4";
         bool truck = game.Id == "ets2";
-        PitTitle("03",Short(game.Name,22), forza ? "Steam 版  /  ForzaHorizon4.exe" : truck
-            ? "eurotrucks2.exe  /  待目标机首次绑定验收" : game.Process.Length > 0 ? GameCatalog.Status(game)+"  /  "+game.Process : "请在游戏配置里选择主程序");
+        PitTitle("03",Short(game.Name,22), GameCatalog.PlatformName(game.Platform)+"  /  "+game.Process);
         sessionCaption.Width=465;
         var chooser=PitAction(canvas,"游戏列表  ▾",ChooseGame,696,35,142,43);
         Identify(chooser,"choose-game");
-        PitAction(canvas,"＋ 添加游戏",AddGame,850,35,137,43);
+        PitAction(canvas,"修改平台 / 路径",()=>OpenGameTarget(game,true),850,35,137,43);
         if (Profiles.IsCustom(game.Id))
         {
             Add(canvas, Action("修改名称与程序", () => EditGame(Find(game.Id))), 1040, 35, 182, 43);
@@ -292,7 +293,7 @@ internal sealed partial class MainWindow : Window
         Canvas environment = Panel(canvas, 42, 112, 1516, 89);
         (string title, string value)[] statuses =
         [
-            ("Steam 输入", forza ? game.SteamInputOff ? "已手动确认关闭" : "请核对仅本游戏关闭" : "按各游戏设置"),
+            (game.Platform==GamePlatform.Steam ? "Steam 输入" : "游戏平台", game.Platform==GamePlatform.Steam ? game.SteamInputOff ? "已手动确认关闭" : "请核对仅本游戏关闭" : GameCatalog.PlatformName(game.Platform)),
             ("虚拟方向盘", diagnostics),
             ("方向帽与力回馈", hats),
             ("赛车控制器标记", racing),
@@ -303,7 +304,7 @@ internal sealed partial class MainWindow : Window
             int x = 30 + 299 * i;
             if (i > 0) Add(environment, new Border { Background = colors.Edge }, x - 22, 17, 1, 55);
             Add(environment, Text(statuses[i].title, 15, strong: true), x, 12, 255);
-            if (i == 0 && forza)
+            if (i == 0 && game.Platform==GamePlatform.Steam)
             {
                 Add(environment, Action(game.SteamInputOff ? "已手动确认关闭" : "核对后确认已关闭",
                     () => SaveGame(Find(game.Id) with { SteamInputOff = !Find(game.Id).SteamInputOff }),
@@ -394,7 +395,7 @@ internal sealed partial class MainWindow : Window
         Identify(share, "share-game-profile");
         Add(setup, share, 427, 9, 197, 36);
         var rows = GuideRow.Build(Map, forza);
-        var binding = new Canvas { Width = 623, Height = (game.Id=="acevo" ? 281 : 257) + rows.Length * 45 };
+        var binding = new Canvas { Width = 623, Height = (game.Id=="acevo" ? 335 : 311) + rows.Length * 45 };
         var fallback = new ScrollViewer { Content = binding, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         Identify(fallback, "game-guide");
@@ -448,7 +449,8 @@ internal sealed partial class MainWindow : Window
             "按游戏要求补齐其他按键。打勾仅代表手动核对，不会写入游戏。";
         int helpHeight=game.Id=="acevo" ? 76 : 52;
         Add(binding, Text(help, 14, colors.Muted), 25, bottom, 571, helpHeight);
-        if (game.Done != 0) Add(binding, Text("旧版勾选已保留为历史，请按动作重新核对。", 13, colors.Muted), 25, bottom+helpHeight+2, 460);
+        Add(binding, Text("GameInput 备用通道的菜单/返回顺序与 XInput 不同，请在游戏内按实际键确认。", 13, colors.Warm), 25, bottom+helpHeight+2, 571, 42);
+        if (game.Done != 0) Add(binding, Text("旧版勾选已保留为历史，请按动作重新核对。", 13, colors.Muted), 25, bottom+helpHeight+44, 460);
     }
 
     private GameProfile Find(string id) => store.Games.First(g => g.Id == id);
@@ -530,7 +532,7 @@ internal sealed partial class MainWindow : Window
         AddGlobalGrip();
         Canvas protection = Panel(canvas, 42, 579, 1516, 137);
         Add(protection, Text("安全与恢复", 22, strong: true), 23, 14, 390);
-        Add(protection, Text("读取使用微软原厂 Xbox 驱动。切到桌面或其他游戏时，方向盘自动回中并释放输出。", 15),
+        Add(protection, Text("手柄按已核对的输入通道工作。切到桌面或其他游戏时，方向盘自动回中并释放输出。", 15),
             23, 45, 1074);
         Add(protection, Text("彻底卸载只移除本版本的手动采样服务及其运行文件。原厂驱动与 Windows 安全设置无须改动。", 14, colors.Muted),
             23, 69, 1074);

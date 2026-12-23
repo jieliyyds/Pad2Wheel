@@ -25,14 +25,19 @@ internal sealed partial class MainWindow
     internal Window GameEditor(GameProfile current)
     {
         bool creating = current is null;
-        Window dialog = Dialog(creating ? "添加新游戏" : "修改名称与程序", 628, 520);
+        Window dialog = Dialog(creating ? "添加新游戏" : "修改名称与程序", 628, 575);
         Canvas body = (Canvas)dialog.Content;
         var saved = creating ? null : isolation.Saved(current.Id);
         string originalExecutable = saved?.File ?? current?.Executable;
         string executable = originalExecutable;
         string lastSuggested = "";
 
-        Add(body, Text("正在运行的窗口", 14, strong: true), 24, 74, 122);
+        Add(body, Text("PC 发行平台", 15, strong:true),24,73,122);
+        var platforms=new ComboBox { ItemsSource=new[]{GamePlatform.Steam,GamePlatform.Xbox,GamePlatform.Epic,GamePlatform.Other},
+            SelectedItem=current?.Platform is GamePlatform value && value!=GamePlatform.Unknown ? (object)value : null, TabIndex=0 };
+        Identify(platforms,"custom-game-platform");
+        Add(body,platforms,152,69,450,35);
+        Add(body, Text("正在运行的窗口", 14, strong: true), 24, 129, 122);
         var running = new ListBox { DisplayMemberPath = nameof(GameExecutable.RunningProgram.Label), FontSize = 14,
             Background = colors.Recess, Foreground = colors.Ink, BorderBrush = colors.Edge };
         ScrollViewer.SetHorizontalScrollBarVisibility(running, ScrollBarVisibility.Disabled);
@@ -41,25 +46,25 @@ internal sealed partial class MainWindow
         itemStyle.Setters.Add(new Setter(ToolTipProperty, new Binding(nameof(GameExecutable.RunningProgram.File))));
         itemStyle.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(8, 5, 8, 5)));
         running.ItemContainerStyle = itemStyle;
-        Add(body, running, 152, 69, 346, 103);
+        Add(body, running, 152, 124, 346, 103);
         running.TabIndex = 0;
 
-        Add(body, Text("游戏主程序", 15, strong: true), 24, 191, 121);
+        Add(body, Text("游戏主程序", 15, strong: true), 24, 246, 121);
         var path = Text(executable ?? "请选择游戏的 .exe 文件", 13, colors.Muted);
         path.TextWrapping = TextWrapping.NoWrap;
         path.ToolTip = executable;
-        Add(body, path, 152, 191, 346, 24);
+        Add(body, path, 152, 246, 346, 24);
         var hint = Text("先打开游戏再从列表选择，或直接浏览游戏安装目录。", 12, colors.Muted);
-        Add(body, hint, 152, 225, 446, 38);
+        Add(body, hint, 152, 280, 446, 38);
 
-        Add(body, Text("游戏名称", 15, strong: true), 24, 272, 121);
+        Add(body, Text("游戏名称", 15, strong: true), 24, 327, 121);
         var name = Input(current?.Name ?? "", "游戏名称", 48);
         name.TabIndex = 3;
-        Add(body, name, 152, 267, 450, 33);
-        Add(body, Text("程序文件名", 15, strong: true), 24, 316, 121);
+        Add(body, name, 152, 322, 450, 33);
+        Add(body, Text("程序文件名", 15, strong: true), 24, 371, 121);
         var process = Input(current?.Process ?? "", "程序文件名", 255);
         process.TabIndex = 4;
-        Add(body, process, 152, 311, 450, 33);
+        Add(body, process, 152, 366, 450, 33);
         var preset = new ComboBox
         {
             ItemsSource = creating ? new[] { "竞速街机 · 540°", "拟真卡车 · 900°", "空白自定义", "FH5 · PC 参考 · 540°", "BeamNG.drive · PC 参考 · 900°" }
@@ -67,22 +72,23 @@ internal sealed partial class MainWindow
             SelectedIndex = current?.Guide switch { "fh5"=>1, "beam"=>2, _=>0 },
             TabIndex = 5
         };
-        Add(body, Text(creating ? "软件预设" : "绑定向导", 15, strong:true),24,359,121);
-        Add(body, preset, 152,352,450,37);
+        Add(body, Text(creating ? "软件预设" : "绑定向导", 15, strong:true),24,414,121);
+        Add(body, preset, 152,407,450,37);
         var allowed = new CheckBox { Content = "加入白名单自动切换", IsChecked = current?.Allowed == true,
             Foreground = colors.Ink, TabIndex = 8 };
-        Add(body, allowed, 152, 402, 450, 28);
+        Add(body, allowed, 152, 457, 450, 28);
 
         var errorText = Text("", 12, colors.Bad);
-        Add(body, errorText, 24, 432, 578, 33);
+        Add(body, errorText, 24, 487, 578, 33);
         var cancel = Action("取消", dialog.Close);
         cancel.TabIndex = 9;
-        Add(body, cancel, 386, 467, 92, 36);
+        Add(body, cancel, 386, 522, 92, 36);
         var save = Action(creating ? "添加游戏" : "保存修改", () =>
         {
             try
             {
                 string processName = process.Text.Trim();
+                if(platforms.SelectedItem is not GamePlatform selectedPlatform)throw new InvalidOperationException("请先选择游戏平台。");
                 if (!GameExecutable.ValidFileName(processName) && (creating || processName.Length > 0 || allowed.IsChecked == true))
                     throw new InvalidOperationException("请选择游戏主程序，或填写正确的 .exe 文件名。");
                 int template = preset.SelectedIndex;
@@ -96,7 +102,7 @@ internal sealed partial class MainWindow
                     throw new InvalidOperationException("请先回到游戏页关闭这款游戏的防抢，再换程序。新路径会自动带到防抢开关。");
                 if (guide != null && allowed.IsChecked == true && file == null)
                     throw new InvalidOperationException("请先选定实际游戏程序，再为参考预设开启白名单。");
-                next = next with { Executable = file, Guide = guide };
+                next = next with { Executable = file, Guide = guide, Platform=selectedPlatform, SteamInputOff=next.Platform==selectedPlatform && next.SteamInputOff };
                 if (current != null && (!string.Equals(current.Process,processName,StringComparison.OrdinalIgnoreCase) || current.Guide != guide))
                     next = next with { CheckedActions = null };
                 store.Save(next);
@@ -106,17 +112,17 @@ internal sealed partial class MainWindow
             }
             catch (Exception error) { errorText.Text = ConfigError(error); }
         }, true);
-        save.IsEnabled = !creating;
+        save.IsEnabled = !creating && platforms.SelectedItem is GamePlatform;
         save.IsDefault = true;
         save.TabIndex = 10;
-        Add(body, save, 488, 467, 114, 36);
+        Add(body, save, 488, 522, 114, 36);
         Button refresh = null;
         refresh = Action("刷新列表", () => _ = LoadRunning());
         refresh.TabIndex = 1;
-        Add(body, refresh, 508, 69, 94, 34);
+        Add(body, refresh, 508, 124, 94, 34);
         var browse = Action("浏览文件…", Browse, tip: "选游戏程序或桌面快捷方式");
         browse.TabIndex = 2;
-        Add(body, browse, 508, 184, 94, 35);
+        Add(body, browse, 508, 239, 94, 35);
 
         async Task LoadRunning()
         {
@@ -167,6 +173,7 @@ internal sealed partial class MainWindow
             if (running.SelectedItem is GameExecutable.RunningProgram program) Choose(program.File, program.Name);
         };
         process.TextChanged += (_, _) => UpdateProgramHint();
+        platforms.SelectionChanged += (_,_) => UpdateProgramHint();
 
         void UpdateProgramHint()
         {
@@ -178,7 +185,7 @@ internal sealed partial class MainWindow
             hint.Text = value.Contains("launcher", StringComparison.OrdinalIgnoreCase) ?
                 "如果这是启动器，可进游戏后从正在运行的窗口重选游戏本体。" :
                 "从列表选择游戏窗口，也可以浏览游戏程序或桌面快捷方式。";
-            save.IsEnabled = !creating || GameExecutable.ValidFileName(value);
+            save.IsEnabled = platforms.SelectedItem is GamePlatform && (!creating || GameExecutable.ValidFileName(value));
         }
 
         dialog.Loaded += async (_, _) =>

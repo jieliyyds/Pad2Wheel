@@ -95,7 +95,7 @@ jobs:
           if ($guide.ExitCode -ne 0 -or (Get-Content -LiteralPath $guideReports[0].FullName -Raw) -notmatch '(?m)^PASS') { throw 'Guide verification failed' }
           if ((Get-FileHash -LiteralPath $env:P2W_RELEASE_ZIP -Algorithm SHA256).Hash -ne $env:P2W_RELEASE_SHA) { throw 'Archive changed during tests' }
           $manifest = Get-Content -LiteralPath artifacts/source-identity.json -Raw | ConvertFrom-Json
-          $manifest | Add-Member -NotePropertyName automatic_tests -NotePropertyValue @('G7 input and mapping persistence','Expanded WPF input report','WPF game catalogue','8K probe report guard (synthetic)','WPF local game input sharing','WPF onboarding current-state guide','WPF FH4 Steam and Xbox target picker','WPF 1004 fallback picker and independent input capture') -Force
+          $manifest | Add-Member -NotePropertyName automatic_tests -NotePropertyValue @('G7 input and mapping persistence','Expanded WPF input report','WPF game catalogue and entry screenshots','WPF guarded vJoy setup (fixtures only)','8K probe report guard (synthetic)','WPF local game input sharing','Input isolation recovery and external rule protection (fake driver)','WPF onboarding current-state guide','WPF FH4 Steam and Xbox target picker','WPF 1004 fallback picker and independent input capture') -Force
           $manifest | ConvertTo-Json | Set-Content -LiteralPath artifacts/source-identity.json -Encoding utf8
       - name: Run source-level G7 input and update rules
         shell: pwsh
@@ -128,6 +128,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Pad2Wheel-Windows-release-verification
-          path: ${{ runner.temp }}/p2w-release-verification/*.txt
+          path: |
+            ${{ runner.temp }}/p2w-release-verification/*.txt
+            ${{ runner.temp }}/p2w-release-verification/game-entry-*.png
           if-no-files-found: ignore
           retention-days: 14

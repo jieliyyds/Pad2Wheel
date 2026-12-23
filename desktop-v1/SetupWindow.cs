@@ -26,8 +26,11 @@ internal sealed partial class MainWindow
         if (store.NeedsSetupGuide()) SetupChecklist(true);
     }
 
+    private bool autoVJoyAttempted;
     internal void SetupChecklist(bool first = false, Func<string> readAxes = null,
-        Func<GuideDrivers.Card> readHide = null, Action openGameChooser = null, int initialStep = 0)
+        Func<GuideDrivers.Card> readHide = null, Action openGameChooser = null, int initialStep = 0,
+        Func<VJoyFirstSetup.Snapshot> readFirstSetup = null,
+        Func<Task<VJoyFirstSetup.Result>> applyFirstSetup = null, Func<bool> confirmFirstSetup = null)
     {
         var dialog = new Window
         {
@@ -75,7 +78,10 @@ internal sealed partial class MainWindow
         string[] subtitles = ["应用解压即用，下面只读检查。", "设备与通道 → 选角色 → 保存分配。",
             "只校准负责转向的设备。", "校准完成，不代表游戏已经绑好方向盘。"];
         int step = Math.Clamp(initialStep, 0, 3), variant = Map.Steering == Source.Phone ? 1 : 0;
-        bool alive = true, checking = false, narrow = false, visitGameSettings = false;
+        bool alive = true, checking = false, narrow = false, visitGameSettings = false, configuringVJoy = false;
+        VJoyFirstSetup.Snapshot firstSetup = null;
+        string firstSetupResult = null;
+        bool SetupBusy() => engine.Busy || isolationBusy || changingHost || clearing || RoutingCleanupUnconfirmed;
         Action follow = null;
         GuideDrivers.Card joy = null, hide = null;
         StackPanel driverStage = null;
@@ -120,8 +126,8 @@ internal sealed partial class MainWindow
 
         Button back = null, next = null;
         TextBlock hint = null;
-        back = Button("‹  上一步",()=>{if(step>0){step--;ShowStep();}},false,102);
-        next = Button("下一步  ›",()=>{if(step==3)dialog.Close();else{step++;ShowStep();}},true,116);
+        back = Button("‹  上一步",()=>{if(!configuringVJoy && step>0){step--;ShowStep();}},false,102);
+        next = Button("下一步  ›",()=>{if(configuringVJoy)return;if(step==3)dialog.Close();else{step++;ShowStep();}},true,116);
         var skip = Button("跳过",dialog.Close,false,67);
         ToolTipService.SetToolTip(skip,"关闭后不再自动弹出；可从全局设置重新打开。");
         DockPanel.SetDock(next,Dock.Right); footer.Children.Add(next);
@@ -227,7 +233,7 @@ internal sealed partial class MainWindow
             {
                 Line("1. 没有重复输入就不用开","「已安装 · 未开启隐藏」是正常状态。只有游戏同时收到真实手柄和虚拟方向盘输入，才考虑防抢。");
                 Line("2. G7 Pro 2.4G：优先用软件的防抢入口","退出游戏，先安全停止底座，再到对应的「游戏配置」页，找到「防抢 · 仅 G7 Pro 2.4G」。核对游戏程序和接收器，再按页面提示开启。");
-                Line("3. 已经在 HidHide 配过规则？","Pad2Wheel 不接管外部规则。请在 Windows 开始菜单打开 HidHide Configuration Client，核对 Applications 中本目录的 Pad2Wheel.exe 和 G7Pro.Motion.exe 是否获准读取手柄。不要清空原规则，也不要隐藏 vJoy。");
+                Line("3. 已经在 HidHide 配过规则？","Pad2Wheel 不接管外部规则。请在 原工具核对：普通模式须放行本目录的 Pad2Wheel.exe 和 G7Pro.Motion.exe，不要放行游戏。反向模式则相反，名单是要屏蔽的程序。不要清空原规则或隐藏 vJoy。");
                 Line("4. 确认结果","返回这里点「重新检测」。最后进游戏，确认虚拟方向盘仍可用，并且一次操作不会响应两次。");
             }
             layout.Children.Add(new ScrollViewer { Content=helpContent, VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
@@ -258,9 +264,24 @@ internal sealed partial class MainWindow
                 cards.Children.Add(joyCard); cards.Children.Add(hideCard);
             }
             driverStage.Children.Add(cards);
+            if (!checking && !configuringVJoy && !autoVJoyAttempted && !SetupBusy() &&
+                firstSetup != null && VJoyFirstSetup.Plan(firstSetup)==VJoyFirstSetup.Decision.CreateMissing)
+            {
+                var init=Button("自动创建缺失的 vJoy 设备 1",()=>_ = CreateVJoy());
+                AutomationProperties.SetName(init,"自动创建缺失的 vJoy 设备 1");
+                init.Margin=new Thickness(0,10,0,0); init.HorizontalAlignment=HorizontalAlignment.Left;
+                driverStage.Children.Add(init);
+                var scope=Text("仅当原驱动没有任何已配置设备时可用；创建 X/Y/Z、16 键、1 个 POV 与虚拟力反馈能力（非物理力反馈）。需要管理员授权。",12,colors.Muted);
+                scope.Margin=new Thickness(0,5,0,0);driverStage.Children.Add(scope);
+            }
+            if (firstSetupResult!=null || configuringVJoy)
+            {
+                var outcome=Text(configuringVJoy?"正在等待官方 vJoy 配置工具…":firstSetupResult,13,colors.Muted);
+                outcome.Margin=new Thickness(0,9,0,0);driverStage.Children.Add(outcome);
+            }
             var statusFooter = new DockPanel { LastChildFill = true, Margin = new Thickness(0,11,0,0) };
             var scan = Button(checking ? "正在检测…" : "↻  重新检测",()=>_ = Check(),false,117);
-            scan.IsEnabled = !checking;
+            scan.IsEnabled = !checking && !configuringVJoy;
             scan.Margin = new Thickness(9,0,0,0); DockPanel.SetDock(scan,Dock.Right);
             statusFooter.Children.Add(scan);
             var callout = Text("HidHide 按需安装；只有游戏同时响应真实手柄和虚拟方向盘时，才考虑防抢。已有规则请在原工具核对。",12.5,colors.Muted);
@@ -303,7 +324,7 @@ internal sealed partial class MainWindow
                 var jump = new Button { Content = segment, Padding = new Thickness(0), BorderThickness = new Thickness(0),
                     Background = Brushes.Transparent, HorizontalContentAlignment = HorizontalAlignment.Stretch, Cursor = Cursors.Hand };
                 AutomationProperties.SetName(jump, $"查看第{i+1}步：{names[i]}");
-                jump.Click += (_,_) => { step=target; ShowStep(); };
+                jump.Click += (_,_) => { if(!configuringVJoy){step=target; ShowStep();} };
                 progress.Children.Add(jump);
             }
             var title=Text(titles[step],narrow ? 24 : 30,strong:true);
@@ -322,17 +343,17 @@ internal sealed partial class MainWindow
                     content.Children.Add(driverStage); ShowDrivers();
                     break;
                 case 1:
-                    Row("00","先把手柄接好","开机并将 2.4G 无线接收器插入电脑，等手柄指示灯显示已连接。手机转向可以直接扫码。","link");
-                    Row("01","只用 G7 Pro","G7 Pro 2.4G 体感转向，原扳机和按键照常用。","pad");
-                    Row("02","G7 Pro + 手机仪表","保留手柄分配；手机选仪表。同一局域网内扫「连接手机仪表」。","phone");
+                    Row("00","先把手柄接好","开机并按设备说明连接电脑；无线接收器需插好。手机转向可以直接扫码。","link");
+                    Row("01","只用手柄","检测到支持体感的手柄时，可选择体感转向，扳机和按键照常用。","pad");
+                    Row("02","手柄 + 手机仪表","保留手柄分配；手机选仪表。同一局域网内扫「连接手机仪表」。","phone");
                     Row("03","手机转向 + 手柄油刹","手机选转向，也可兼任仪表。手柄继续管油刹和按键。","link");
-                    content.Children.Add(Text("普通 Xbox 手柄可用按键和扳机，不按 G7 体感使用。未识别到时，保持接收器插入且手柄开机，直接导出诊断；不用另跑 BAT。",12,colors.Muted));
+                    content.Children.Add(Text("XInput 通道可用按键和扳机，不代表体感受支持。未识别到时，保持设备连接、手柄开机，直接导出诊断；不用另跑 BAT。",12,colors.Muted));
                     if (!engine.Busy) Follow("连接设备  ›",()=>{Navigate("home");OpenHomeConnections();});
                     Follow("查看并导出诊断",ShowInputReport);
                     break;
                 case 2:
                     var tabs = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0,0,0,12) };
-                    var a = Button("G7 Pro 体感",()=>{variant=0;ShowStep();},variant==0,121);
+                    var a = Button("手柄体感",()=>{variant=0;ShowStep();},variant==0,121);
                     a.Margin = new Thickness(0,0,8,0);
                     tabs.Children.Add(a);
                     tabs.Children.Add(Button("手机转向",()=>{variant=1;ShowStep();},variant==1,108));
@@ -356,13 +377,13 @@ internal sealed partial class MainWindow
                         actions.Children.Add(Text("③  回正、松扳机，点「完成并回中」",15,strong:true));
                         if(narrow) Grid.SetRow(actions,1); else Grid.SetColumn(actions,1);
                         matrix.Children.Add(actions); content.Children.Add(matrix);
-                        var jump = Text("首页启动后，打开「60° 手持快速校准」。上面的动画只做示范。",12,colors.Muted);
+                        var jump = Text("已支持的 G7 Pro 专用体感通道：启动后打开「60° 手持快速校准」。动画仅作示范。",12,colors.Muted);
                         jump.Margin = new Thickness(0,10,0,0); content.Children.Add(jump);
                     }
                     else
                     {
                         Row("01","手机摆正，点「回中」","扫码并允许运动访问。屏幕朝自己，停半秒，再松开扳机和按键。不用右转 60°。","phone");
-                        Row("02","只用仪表就不用校准","仪表只显示画面。如果 G7 Pro 负责转向，用它的校准步骤。","wheel");
+                        Row("02","只用仪表就不用校准","仪表只显示画面。如果手柄负责转向，按对应的校准提示操作。","wheel");
                     }
                     if (engine.Busy && Map.Steering == Source.G7)
                         Follow("打开 60° 手持快速校准  ›",()=>{Navigate("home");Calibrate();});
@@ -401,11 +422,35 @@ internal sealed partial class MainWindow
             scroller.ScrollToTop();
         }
 
+        async Task CreateVJoy()
+        {
+            if (configuringVJoy || checking || !alive || autoVJoyAttempted || SetupBusy() || firstSetup==null ||
+                VJoyFirstSetup.Plan(firstSetup)!=VJoyFirstSetup.Decision.CreateMissing) return;
+            bool confirmed = verifying ? confirmFirstSetup?.Invoke()==true :
+                MessageBox.Show(dialog,"仅创建当前不存在的 vJoy 设备 1：X/Y/Z、16 键、1 个 POV，启用虚拟设备的全部力反馈效果（不代表手柄或方向盘有物理力反馈）。已有设备和 HidHide 不会更改。Windows 将请求管理员授权。是否继续？","确认创建 vJoy 设备 1",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)==MessageBoxResult.Yes;
+            if (!confirmed) return;
+            autoVJoyAttempted=true; configuringVJoy=true; ShowDrivers();
+            try
+            {
+                var result=verifying
+                    ? (applyFirstSetup!=null ? await applyFirstSetup() : new VJoyFirstSetup.Result(false,"测试未提供创建操作。"))
+                    : await VJoyFirstSetup.CreateMissingAsync(true,SetupBusy);
+                firstSetupResult=result.Detail;
+            }
+            catch { firstSetupResult="未确认 vJoy 配置完成；请检查原工具后重新检测，不要重复创建。"; }
+            finally
+            {
+                configuringVJoy=false;
+                if(alive) { ShowDrivers();await Check(); }
+            }
+        }
+
         async Task Check()
         {
-            if (checking || !alive) return;
-            if (engine.Busy)
+            if (checking || configuringVJoy || !alive) return;
+            if (SetupBusy())
             {
+                firstSetup=null;
                 joy = inputReport.Current?.VJoyChecked == true
                     ? new("本次已通过启动检查","正在使用 vJoy，安全停止后可重新检查配置。",GuideDrivers.State.Ready)
                     : new("运行中 · 未重新检测","请先安全停止，再检查驱动。",GuideDrivers.State.Advice);
@@ -423,6 +468,8 @@ internal sealed partial class MainWindow
                 catch { joy = new("暂无法确认","可用 Configure vJoy 核对，随后重新检测。",GuideDrivers.State.Advice); }
                 try { hide = await probeHide; }
                 catch { hide = GuideDrivers.HidHideFailure(false,false,null); }
+                // Avoid concurrent attempts to inspect vJoy SDK state.
+                try { firstSetup=await Task.Run(() => verifying ? readFirstSetup?.Invoke() : VJoyFirstSetup.Read(false)); } catch { firstSetup=null; }
             }
             finally { checking = false; if(alive) {ShowDrivers();RefreshEvidence();} }
         }
@@ -455,6 +502,7 @@ internal sealed partial class MainWindow
         dialog.ContentRendered += (_,_)=>Arrange();
         dialog.DpiChanged += (_,_)=>dialog.Dispatcher.InvokeAsync(Arrange,DispatcherPriority.Loaded);
         dialog.PreviewKeyDown += (_,args)=>{if(args.Key==Key.Escape){args.Handled=true;dialog.Close();}};
+        dialog.Closing += (_,args)=>{if(configuringVJoy)args.Cancel=true;};
         dialog.Closed += (_,_)=>{alive=false;evidenceTimer.Stop();rotation.BeginAnimation(RotateTransform.AngleProperty,null);if(first)store.DismissSetupGuide();};
         ShowStep();
         ShowOwnedDimmed(dialog);

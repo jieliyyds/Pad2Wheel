@@ -40,7 +40,7 @@ internal static class Program
             finally
             {
                 // Delete only our known marker and only an empty directory; never recurse.
-                try { File.Delete(Path.Combine(scratch,"welcome-guide.seen")); Directory.Delete(scratch); }
+                try { File.Delete(Path.Combine(scratch,"welcome-guide.seen")); File.Delete(Path.Combine(scratch,"game-defaults-v2")); Directory.Delete(scratch); }
                 catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
         }

@@ -16,11 +16,18 @@ internal sealed partial class MainWindow
     private readonly InputIsolation isolation;
     private bool isolationBusy;
     private const string ExternalIsolationHelp =
-        "HidHide 当前使用外部设置。请在原设置工具查看或关闭规则，Pad2Wheel 的开关只控制从本软件开启的防抢。";
+        "HidHide 当前使用外部设置，Pad2Wheel 不会覆盖。请在原工具核对模式：普通模式只放行读实体手柄的程序，不要把游戏当放行项；反向模式才列要屏蔽的游戏。不要隐藏 vJoy。";
+
+    private const string IsolationHelp =
+        "先试游戏。若手柄 / 方向盘提示来回切，同时出现转向被打断或按一次走两格，游戏可能同时收到了两套输入。只偶尔换图标、操作正常，可以不处理。\n\n" +
+        "① 先在游戏里用虚拟方向盘操作。若仍重复，退出游戏，在 Pad2Wheel 停止试车。\n" +
+        "② 本页「开启」会复用所选游戏路径，确认后只对该游戏隐藏指定实体手柄，不隐藏 vJoy。设置游戏白名单并不会自动开启防抢。\n" +
+        "③ 自动设置目前只认 G7 Pro 2.4G（3537:1004）。其他设备或已有自己的 HidHide 规则，请勿照抄：可先导出输入诊断，不需要运行脚本。\n\n" +
+        "改完重开游戏再试；退出游戏后可在本页关闭。没有「方向盘」或提示「无效方向盘配置」不等于抢输入，先检查游戏自己的设备和必填绑定。";
 
     private void SetupActions(Canvas binding, GameProfile game)
     {
-        if (game.Id is "fh4" or "ets2")
+        if (game.Id=="ets2" || game.Id=="fh4" && game.Platform is GamePlatform.Unknown or GamePlatform.Steam or GamePlatform.Xbox)
         {
             Add(binding, Text("游戏配置", 22, strong: true), 24, 16, 460);
             var write = Action("写入游戏配置…", () => OpenGameConfig(game), true);
@@ -56,27 +63,32 @@ internal sealed partial class MainWindow
         }
 
         Add(binding, new Border { Background = colors.Edge }, 24, 132, 479, 1);
-        Add(binding, Text("防抢 · 仅 G7 Pro 2.4G", 17, strong: true), 24, 148, 263);
+        Add(binding, Text("重复输入 · 按需处理", 17, strong: true), 24, 148, 182);
+        var help = Action("按键图标来回跳？", () => MessageBox.Show(this, IsolationHelp, "按一次却响应两次？",
+            MessageBoxButton.OK, MessageBoxImage.Information), tip: "图标在手柄与方向盘之间切换，或按一次走两格时查看。");
+        Identify(help, "game-input-conflict-help");
+        Add(binding, help, 215, 145, 183, 36);
         var state = IsolationState(game.Id, out string error);
-        var summary = Text(error ?? (state.Paused && state.Configured ? "已配置 · 总闸已暂停" :
-            state.Configured ? "已配置" : "关闭 · 按需开启"), 12, error is null ? colors.Muted : colors.Warm);
-        Add(binding, summary, 24, 173, 380, 32);
+        var summary = Text(error ?? (state.Interrupted ? "上次切换中断 · 请恢复原规则" : state.Paused && state.Configured ? "已配置 · 总闸已暂停" :
+            state.Configured ? "已为这款游戏配置防抢" : "游戏正常就不用开；自动设置仅限 G7 Pro 2.4G（1004）。"), 12, error is null ? colors.Muted : colors.Warm);
+        Add(binding, summary, 24, 183, 479, 22);
         string executable = state.File ?? game.Executable;
         var path = Text(executable is null ? "未选择主程序" : "已记住主程序：" + Path.GetFileName(executable), 13, colors.Muted);
         path.TextWrapping = TextWrapping.NoWrap;
         path.ToolTip = executable;
         Add(binding, path, 24, 212, 246, 25);
         bool external = false;
-        var toggle = Action(state.Configured ? "关闭" : "开启", () =>
+        var toggle = Action(state.Interrupted ? "恢复" : state.Configured ? "关闭" : "开启", () =>
         {
-            if (external) Banner(ExternalIsolationHelp);
+            if (state.Interrupted) RepairIsolation();
+            else if (external) Banner(ExternalIsolationHelp);
             else ChangeIsolation(game.Id, false);
-        }, state.Configured, tip: state.Configured ? "关闭这款游戏的防抢输入" : "开启这款游戏的防抢输入");
-        toggle.IsEnabled = error is null && game.Process.Length > 0;
+        }, state.Configured, tip: state.Interrupted ? "仅恢复本软件上次切换前的规则" : state.Configured ? "关闭这款游戏的防抢输入" : "遇到重复输入时再开启");
+        toggle.IsEnabled = error is null && (state.Interrupted || game.Process.Length > 0);
         if (!toggle.IsEnabled) toggle.ToolTip = error ?? "请先为这款游戏选择主程序。";
         ToolTipService.SetShowOnDisabled(toggle, true);
         Add(binding, toggle, 423, 145, 80, 38);
-        if (!verifying && error is null) binding.Loaded += async (_, _) =>
+        if (!verifying && error is null && !state.Interrupted) binding.Loaded += async (_, _) =>
         {
             try
             {
@@ -92,6 +104,15 @@ internal sealed partial class MainWindow
                     toggle.IsEnabled = true;
                 }
             }
+            catch (Exception failure) when (!state.Configured &&
+                failure.InnerException is System.ComponentModel.Win32Exception {NativeErrorCode: 2 or 3})
+            {
+                summary.Text = "HidHide 驱动未就绪 · 没有重复输入可以跳过。";
+                summary.Foreground = colors.Muted;
+                summary.ToolTip = ConfigError(failure);
+                toggle.IsEnabled = false;
+                toggle.ToolTip = "遇到重复输入再点下方官方页面安装；已安装的先按安装提示重启。";
+            }
             catch (Exception failure)
             {
                 summary.Text = ConfigError(failure);
@@ -100,7 +121,7 @@ internal sealed partial class MainWindow
             }
             try
             {
-                if (executable is null && await Task.Run(() => GameExecutable.Discover(game)) is { } found)
+                if (executable is null && await Task.Run(() => GameExecutable.DiscoverTargets(game,game.Platform).Select(x=>x.File).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray() is {Length:1} foundPaths ? foundPaths[0] : null) is { } found)
                 {
                     path.Text = Path.GetFileName(found) + " · 自动找到";
                     path.ToolTip = found;
@@ -117,7 +138,7 @@ internal sealed partial class MainWindow
             }
             else ChangeIsolation(game.Id, true);
         });
-        choose.IsEnabled = error is null;
+        choose.IsEnabled = error is null && !state.Interrupted;
         Add(binding, choose, 271, 206, 91, 31);
         Add(binding, Action("HidHide 官方页面", () =>
             Process.Start(new ProcessStartInfo(InputIsolation.DownloadPage) { UseShellExecute = true })), 370, 206, 133, 31);
@@ -142,20 +163,21 @@ internal sealed partial class MainWindow
     {
         var state = IsolationState(null, out string error);
         Add(host, Text("防抢总闸", 14, strong: true), 20, 12, 170);
-        var summary = Text(error is not null ? "防抢备份需要检查" : !state.HasGames ? "Pad2Wheel 尚未管理防抢" :
+        var summary = Text(error is not null ? "防抢备份需要检查" : state.Interrupted ? "上次切换中断 · 请恢复原规则" : !state.HasGames ? "Pad2Wheel 尚未管理防抢" :
             state.Paused ? "已暂停 · 保留游戏名单" : "生效中", 12, error is null ? colors.Muted : colors.Warm);
         Add(host, summary, 20, 42, 206, 42);
         bool external = false;
-        var toggle = Action(state.Paused ? "恢复" : "暂停", () =>
+        var toggle = Action(state.Interrupted ? "恢复" : state.Paused ? "恢复" : "暂停", () =>
         {
-            if (external) Banner(ExternalIsolationHelp);
+            if (state.Interrupted) RepairIsolation();
+            else if (external) Banner(ExternalIsolationHelp);
             else ToggleIsolationMaster();
-        }, tip: state.HasGames ? "暂停或恢复 Pad2Wheel 管理的游戏防抢" : "可在游戏页面开启 Pad2Wheel 防抢。");
-        toggle.IsEnabled = state.HasGames && error is null;
+        }, tip: state.Interrupted ? "仅恢复本软件上次切换前的规则" : state.HasGames ? "暂停或恢复 Pad2Wheel 管理的游戏防抢" : "可在游戏页面开启 Pad2Wheel 防抢。");
+        toggle.IsEnabled = (state.HasGames || state.Interrupted) && error is null;
         if (error is not null) toggle.ToolTip = error;
         ToolTipService.SetShowOnDisabled(toggle, true);
         Add(host, toggle, 219, 15, 85, 35);
-        if (!verifying && error is null && !state.HasGames) host.Loaded += async (_, _) =>
+        if (!verifying && error is null && !state.HasGames && !state.Interrupted) host.Loaded += async (_, _) =>
         {
             try
             {
@@ -176,12 +198,25 @@ internal sealed partial class MainWindow
         };
     }
 
+    private async void RepairIsolation()
+    {
+        if (MessageBox.Show(this, "恢复到上次中断前的防抢规则。请先关闭相关游戏；检测到其他工具改过的规则时不会覆盖。",
+            "恢复防抢规则？", MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
+        await RunIsolation(() => Task.Run(() => WithIsolationLock(() =>
+            isolation.RecoverInterrupted(requireStopped: ServiceAccess.RequireStopped))));
+    }
+
     private async void ToggleIsolationMaster()
     {
         await RunIsolation(async () =>
         {
+            var pause = !isolation.Saved(null).Paused;
+            string requiredRoot = pause ? null : RequireIsolationSource(store, homeRunMap, isolationTicket);
+            if (!pause && MessageBox.Show(this,
+                "仅对以前勾选的游戏隐藏原来的 G7 Pro 2.4G（1004）；其他设备不变。恢复后可再次暂停。",
+                "恢复已保存的游戏防抢？",MessageBoxButton.OKCancel,MessageBoxImage.Question,MessageBoxResult.Cancel) != MessageBoxResult.OK) return null;
             return await Task.Run(() => WithIsolationLock(() =>
-                isolation.Pause(!isolation.Saved(null).Paused, requireStopped: ServiceAccess.RequireStopped)));
+                isolation.Pause(pause, requireStopped: ServiceAccess.RequireStopped, requiredRoot: requiredRoot)));
         });
     }
 
@@ -201,7 +236,7 @@ internal sealed partial class MainWindow
             }
 
             if (!reselect && (!GameExecutable.IsMatch(game, file) || !File.Exists(file)))
-                file = await Task.Run(() => GameExecutable.Discover(game));
+                file = await Task.Run(() => GameExecutable.DiscoverTargets(game,game.Platform).Select(x=>x.File).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray() is {Length:1} foundPaths ? foundPaths[0] : null);
             if (reselect || file is null)
             {
                 var picker = new OpenFileDialog
@@ -219,22 +254,45 @@ internal sealed partial class MainWindow
                 SaveExecutable(id, file);
                 return "已记住这款游戏的主程序。";
             }
+            string requiredRoot = RequireIsolationSource(store, homeRunMap, isolationTicket);
             if (await Task.Run(isolation.HasExternalRules)) return ExternalIsolationHelp;
             var devices = saved.Paused ? null : await Task.Run(isolation.InspectReceiver);
+            if (devices != null) InputIsolation.RequireSelectedRoot(devices, requiredRoot);
             string target = devices == null ? "总闸已暂停，仅更新名单。恢复后才会对已登记的接收器生效。" :
-                "与防抢名单内其他游戏共用同一只接收器。以下是设备节点：\n" + string.Join("\n",devices);
+                "对这款游戏隐藏 G7 Pro 2.4G 实体接收器（3537:1004），保留 vJoy。其他未设置的游戏不变；可在本页关闭。";
             if (MessageBox.Show(this, file + "\n\n" + target, "确认游戏与 G7 Pro 2.4G 防抢范围",
                 MessageBoxButton.OKCancel, MessageBoxImage.Information, MessageBoxResult.Cancel) != MessageBoxResult.OK) return null;
             string result = await Task.Run(() => WithIsolationLock(() =>
             {
                 if (devices != null && !HideRules.SetEquals(devices,isolation.InspectReceiver()))
                     throw new InvalidOperationException("接收器已变化，请重新核对。");
-                return isolation.Change(game, file, true, devices, requireStopped: ServiceAccess.RequireStopped);
+                return isolation.Change(game, file, true, devices, requireStopped: ServiceAccess.RequireStopped, requiredRoot: requiredRoot);
             }));
             try { SaveExecutable(id, file); }
             catch (Exception failure) { result += "\n防抢名单已记住路径。另存到游戏配置时遇到问题：" + ConfigError(failure); }
             return result;
         });
+    }
+
+    // A plugged-in but unused 1004 must not be chosen when the user is on a
+    // different input route, even if it is the only 1004 Windows enumerates.
+    internal static bool EligibleIsolationSource(DeviceMap map) => map?.Steering == Source.G7 ||
+        (map?.Steering == Source.Phone && map.PadPlan == "g7" && map.UsesPad);
+
+    internal static string RequireIsolationSource(Profiles profiles, DeviceMap chosen, HomeInputTicket ticket)
+    {
+        // No sample/preview map and no imaginary "default G7" on first run.
+        string error = "尚未确认使用这只手柄。请在首页选择 G7 Pro 连接方案，其他型号不会自动开启防抢。";
+        var map = chosen ?? profiles.Devices;
+        if (!EligibleIsolationSource(map)) throw new InvalidOperationException(error);
+        if (chosen is not null && ticket?.Kind != HomeInputKind.Configured)
+        {
+            if (ticket is { Kind: HomeInputKind.G7 or HomeInputKind.G7PhonePad, Product: 0x1004 } &&
+                G7Probe.TargetIdentity.ValidFingerprint(ticket.Root)) return ticket.Root;
+            throw new InvalidOperationException(error);
+        }
+        if (!profiles.HasExplicitIsolationMap(map)) throw new InvalidOperationException(error);
+        return null; // Persisted role, not persisted device identity. Inspect + confirm the exact live unit.
     }
 
     private static string WithIsolationLock(Func<string> change)
@@ -389,8 +447,8 @@ internal sealed partial class MainWindow
                 Identify(platform,"game-profile-platform");
                 Add(body,platform,24,107,732,34);
                 platform.SelectionChanged+=(_,_)=>RebuildChoices();
-                var found=variants.Where(v=>choices.Any(c=>c.Platform==v)).ToArray();
-                if(found.Length==1) platform.SelectedIndex=Array.IndexOf(variants,found[0]);
+                if(game.Platform==GamePlatform.Steam){platform.SelectedIndex=0;platform.IsEnabled=false;}
+                else if(game.Platform==GamePlatform.Xbox){platform.SelectedIndex=1;platform.IsEnabled=false;}
             }
             RebuildChoices();
             Add(body,manual,24,forza?392:328,163,38);
