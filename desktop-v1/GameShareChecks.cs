@@ -15,7 +15,7 @@ internal static class GameShareChecks
         var unknown=GameCatalog.Find("acc").Profile;
         string Put(string relative,string value)
         {
-            string path=Path.Combine(root,relative);
+            string path=Path.GetFullPath(Path.Combine(root,relative));
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             File.WriteAllText(path,value);
             return path;
