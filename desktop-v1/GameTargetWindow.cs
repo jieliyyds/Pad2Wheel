@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using Microsoft.Win32;
 
 namespace G7Pro;
@@ -62,13 +63,21 @@ internal sealed partial class MainWindow
         if(current is null){GameLanding();return;}
         PitTitle("03",Short(current.Name,22),"确认游戏版本 / 主程序");
         var panel=Panel(canvas,42,112,1516,690);
-        Add(panel,Text("1. 选择 PC 发行平台",22,strong:true),36,30,1000);
-        var platforms=new ComboBox{ItemsSource=new[]{ GamePlatform.Steam,GamePlatform.Xbox,GamePlatform.Epic,GamePlatform.Other },
-            FontSize=17,SelectedItem=current.Platform==GamePlatform.Unknown?null:(object)current.Platform};
-        // Enum labels are readable; Xbox here means Xbox App for PC, not a console.
-        Identify(platforms,"game-target-platform");
-        Add(panel,platforms,36,74,510,44);
-        Add(panel,Text("Xbox 代表 Windows Xbox App / 微软商店；其他代表独立版本。",13,colors.Muted),570,87,860);
+        Add(panel,Text("1. 选择发行平台",22,strong:true),36,30,1000);
+        var platformChoices=new (GamePlatform Kind,string Name)[]{
+            (GamePlatform.Steam,"Steam"),(GamePlatform.Xbox,"Xbox App / 微软商店"),
+            (GamePlatform.Epic,"Epic Games"),(GamePlatform.Other,"其他 / 独立版")};
+        RadioButton[] platforms=platformChoices.Select(choice=>new RadioButton{
+            Content=choice.Name,Tag=choice.Kind,GroupName="GameTargetPlatform",FontSize=16,
+            FontWeight=FontWeights.SemiBold,Foreground=colors.Ink,Background=colors.Recess,
+            BorderBrush=colors.Edge,Template=(ControlTemplate)Templates["PlatformRadioFrame"],Cursor=Cursors.Hand,
+            Focusable=true,IsTabStop=true,IsChecked=current.Platform==choice.Kind}).ToArray();
+        for(int i=0;i<platforms.Length;i++)
+        {
+            Identify(platforms[i],"game-target-platform-"+platformChoices[i].Kind);
+            Add(panel,platforms[i],36+i*334,74,316,44);
+        }
+        Add(panel,Text("请选择电脑上的游戏版本；不是 Xbox 主机。",13,colors.Muted),36,123,1320);
         Add(panel,Text("2. 确认游戏主程序",22,strong:true),36,147,1150);
         var candidates=new ListBox{Background=colors.Recess,Foreground=colors.Ink,BorderBrush=colors.Edge,DisplayMemberPath=nameof(GameExecutable.RunningProgram.Label)};
         Identify(candidates,"game-target-candidates");
@@ -79,7 +88,7 @@ internal sealed partial class MainWindow
         Add(panel,note,36,468,1330,70);
         string path=current.Executable;
         CheckBox useName=null;
-        GamePlatform Platform()=>platforms.SelectedItem is GamePlatform value?value:GamePlatform.Unknown;
+        GamePlatform Platform()=>platforms.FirstOrDefault(x=>x.IsChecked==true)?.Tag is GamePlatform value?value:GamePlatform.Unknown;
         void ShowPath()
         {
             chosen.Text=path??"未选择主程序；选择候选或浏览文件。";
@@ -137,13 +146,13 @@ internal sealed partial class MainWindow
         void Update()
         {
             bool ready=Platform()!=GamePlatform.Unknown;
-            scan.IsEnabled=browse.IsEnabled=useName.IsEnabled=save.IsEnabled=allow.IsEnabled=ready;
-            note.Text=ready?"自动查找只检查已运行游戏及该平台常见库；找不到可浏览游戏目录。":"先选择平台。";
+            scan.IsEnabled=browse.IsEnabled=useName.IsEnabled=save.IsEnabled=allow.IsEnabled=candidates.IsEnabled=ready;
+            note.Text=ready?"自动查找只检查已运行游戏及该平台常见库；找不到可浏览游戏目录。":"先选择上方发行平台，才能查找或选择游戏程序。";
         }
         void OutputLabel() => save.Content=allow.IsChecked==true?"允许输出并进入配置":"暂不输出，进入配置";
         allow.Checked+=(_,_)=>OutputLabel();
         allow.Unchecked+=(_,_)=>OutputLabel();
-        platforms.SelectionChanged+=(_,_)=>{candidates.ItemsSource=null;path=null;useName.IsChecked=false;ShowPath();Update();};
+        foreach(var option in platforms)option.Checked+=(_,_)=>{candidates.ItemsSource=null;path=null;useName.IsChecked=false;ShowPath();Update();};
         ShowPath();Update();OutputLabel();
         async Task Scan()
         {

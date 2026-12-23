@@ -73,6 +73,41 @@
           </ControlTemplate.Triggers>
         </ControlTemplate>
 
+    <!-- Native radio selection and arrow/space keyboard behavior, same Pit palette in either theme. -->
+    <ControlTemplate x:Key="PlatformRadioFrame" TargetType="RadioButton">
+        <Grid>
+            <Border Name="Shape" CornerRadius="4" SnapsToDevicePixels="True"
+                    Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"/>
+            <Grid Margin="14,0,14,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="28"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Ellipse Name="Ring" Width="14" Height="14" HorizontalAlignment="Left" VerticalAlignment="Center"
+                         Stroke="{TemplateBinding BorderBrush}" StrokeThickness="1.5"/>
+                <Ellipse Name="Dot" Width="8" Height="8" HorizontalAlignment="Left" Margin="3,0,0,0"
+                         VerticalAlignment="Center" Fill="{DynamicResource PitAccent}" Visibility="Hidden"/>
+                <ContentPresenter Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Left"/>
+            </Grid>
+        </Grid>
+        <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Shape" Property="BorderBrush" Value="{DynamicResource PitAccent}"/>
+            </Trigger>
+            <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Shape" Property="BorderBrush" Value="{DynamicResource PitAccent}"/>
+                <Setter TargetName="Shape" Property="BorderThickness" Value="2"/>
+                <Setter TargetName="Ring" Property="Stroke" Value="{DynamicResource PitAccent}"/>
+                <Setter TargetName="Dot" Property="Visibility" Value="Visible"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Shape" Property="BorderBrush" Value="{Binding RelativeSource={RelativeSource TemplatedParent},Path=Foreground}"/>
+                <Setter TargetName="Shape" Property="BorderThickness" Value="3"/>
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.55"/></Trigger>
+        </ControlTemplate.Triggers>
+    </ControlTemplate>
+
     <ControlTemplate x:Key="ChecklistFrame" TargetType="CheckBox">
           <Grid Background="Transparent">
             <ContentPresenter Margin="25,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center"/>

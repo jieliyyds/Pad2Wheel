@@ -84,11 +84,15 @@ internal static partial class Verification
                     foreach(var node in WalkTarget(child))yield return node;
             }
             Render((FrameworkElement)window.Content,folder,"game-entry-02-platform-empty.png");
-            var platform=WalkTarget(targetPage).OfType<ComboBox>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-target-platform");
+            var platform=WalkTarget(targetPage).OfType<RadioButton>().Where(x=>AutomationProperties.GetAutomationId(x).StartsWith("game-target-platform-")).ToArray();
             var confirm=WalkTarget(targetPage).OfType<Button>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-target-confirm");
             var allowOutput=WalkTarget(targetPage).OfType<CheckBox>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-target-allow-output");
-            Require(platform.SelectedIndex==-1 && !confirm.IsEnabled && allowOutput.IsChecked==false,"no default platform, auto-confirm or implicit output");
-            platform.SelectedItem=GamePlatform.Xbox;
+            Require(platform.Length==4 && platform.All(x=>x.IsChecked==false && x.Focusable&&x.IsTabStop) && !confirm.IsEnabled && allowOutput.IsChecked==false,
+                "all platform cards unselected and keyboard-focusable; no auto-confirm or implicit output");
+            var candidates=WalkTarget(targetPage).OfType<ListBox>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-target-candidates");
+            Require(!candidates.IsEnabled,"process list disabled until platform selected");
+            platform.Single(x=>Equals(x.Tag,GamePlatform.Xbox)).IsChecked=true;
+            Require(candidates.IsEnabled && platform.Count(x=>x.IsChecked==true)==1,"selecting one platform enables only next step");
             var nameOnly=WalkTarget(targetPage).OfType<CheckBox>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-target-name-only");
             nameOnly.IsChecked=true;
             confirm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -114,7 +118,7 @@ internal static partial class Verification
             WalkTarget(entryPage).OfType<TextBox>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-entry-query").Text="地平线4";
             WalkTarget(entryPage).OfType<Button>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-entry-fh4").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             targetPage=(Canvas)window.VerifyPage("game-setup",new Telemetry("未启动"));
-            WalkTarget(targetPage).OfType<ComboBox>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-target-platform").SelectedItem=GamePlatform.Steam;
+            WalkTarget(targetPage).OfType<RadioButton>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-target-platform-Steam").IsChecked=true;
             WalkTarget(targetPage).OfType<CheckBox>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-target-name-only").IsChecked=true;
             WalkTarget(targetPage).OfType<CheckBox>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-target-allow-output").IsChecked=true;
             WalkTarget(targetPage).OfType<Button>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-target-confirm").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -137,6 +141,18 @@ internal static partial class Verification
                 Require(!Walk(page).OfType<Button>().Any(b=>AutomationProperties.GetAutomationId(b)=="write-game-profile"),
                     id+" does not offer an unverified profile writer");
             }
+            store.Save(store.Settings with { Light=true });
+            entryPage=(Canvas)window.VerifyPage("games",new Telemetry("未启动"));
+            WalkTarget(entryPage).OfType<TextBox>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-entry-query").Text="勒芒终极赛";
+            WalkTarget(entryPage).OfType<Button>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-entry-lmu").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            targetPage=(Canvas)window.VerifyPage("game-setup",new Telemetry("未启动"));
+            var lightCards=WalkTarget(targetPage).OfType<RadioButton>().Where(x=>AutomationProperties.GetAutomationId(x).StartsWith("game-target-platform-")).ToArray();
+            Require(lightCards.Length==4&&lightCards.All(x=>x.IsChecked==false)&&
+                lightCards.All(x=>Equals(x.Background.ToString(),new Colorset(store.Settings).Recess.ToString())),
+                "platform cards inherit light theme; no platform selected");
+            Render((FrameworkElement)window.Content,folder,"game-entry-05-platform-light.png");
+            lightCards.Single(x=>Equals(x.Tag,GamePlatform.Epic)).IsChecked=true;
+            Render((FrameworkElement)window.Content,folder,"game-entry-06-platform-light-selected.png");
             string isolationScratch=Path.Combine(scratch,"isolation-fixtures");
             Directory.CreateDirectory(isolationScratch);
             var isolationChecks=new List<string>();
