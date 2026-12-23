@@ -127,7 +127,7 @@ internal static partial class GameConfig
     private static XElement Slot(string source)
     {
         using var reader=XmlReader.Create(new StringReader(source),new XmlReaderSettings
-            {DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=MaxBytes});
+            {DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=MaxBytes,IgnoreWhitespace=true});
         var matches = XDocument.Load(reader).Descendants("RawGameControllerInputMappingProfile")
             .Where(e => (string)e.Attribute("UserFacingName") == "IDS_CustomWheelProfile_1").ToArray();
         var match = WheelBlock.Matches(source);
