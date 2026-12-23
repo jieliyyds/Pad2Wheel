@@ -96,7 +96,7 @@ internal static partial class Verification
                             }
                             if(manualSelect){manualPath=file;browse.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}
                             else targets.SelectedIndex=Index(file);
-                            Require(preview.IsEnabled,"explicit compatible target enables review");
+                            Require(preview.IsEnabled,"explicit compatible target enables review; platform="+platformIndex+"; manual="+manualSelect+"; selected="+targets.SelectedItem+"; format="+GameConfig.TargetStatus(Profiles.Forza,file)+"; status="+string.Join(" | ",host.Children.OfType<TextBlock>().Select(t=>t.Text)));
                             preview.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                             Require(reviewCompleted,"actual picker action reaches real review and commit");
                             pickerCompleted=true;
