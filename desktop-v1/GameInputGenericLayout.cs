@@ -13,18 +13,20 @@ internal sealed record GenericControllerLabels(int[] Axes, int[] Buttons, Generi
 internal sealed class GameInputGenericLayout
 {
     private readonly int left, right, dpad;
+    private readonly bool leftInvert,rightInvert;
     private readonly int[] keys;
     private readonly int[] learnedSwitches;
     private readonly int learnedNeutral;
     internal bool NeedsCapture { get; }
+    internal bool NeedsAxisCapture => NeedsCapture && left<0;
     internal bool Captured => learnedSwitches != null;
     internal int AxisCount {get;}
     internal int ButtonCount {get;}
     internal int SwitchCount {get;}
-    private GameInputGenericLayout(GenericControllerLabels labels, int left, int right, int[] keys, int dpad, bool needsCapture=false, int[] learnedSwitches=null, int learnedNeutral=-1)
+    private GameInputGenericLayout(GenericControllerLabels labels, int left, int right, int[] keys, int dpad, bool needsCapture=false, int[] learnedSwitches=null, int learnedNeutral=-1,bool leftInvert=false,bool rightInvert=false)
     {
         AxisCount=labels.Axes.Length; ButtonCount=labels.Buttons.Length; SwitchCount=labels.Switches.Length;
-        this.left=left; this.right=right; this.keys=keys; this.dpad=dpad; NeedsCapture=needsCapture; this.learnedSwitches=learnedSwitches; this.learnedNeutral=learnedNeutral;
+        this.left=left; this.right=right; this.keys=keys; this.dpad=dpad; NeedsCapture=needsCapture; this.learnedSwitches=learnedSwitches; this.learnedNeutral=learnedNeutral; this.leftInvert=leftInvert; this.rightInvert=rightInvert;
     }
 
     // Each semantic role needs exactly one label from its allowed explicit aliases.
@@ -83,20 +85,51 @@ internal sealed class GameInputGenericLayout
     internal static GameInputGenericLayout Probe109C(GenericControllerLabels l) =>
         ExactUnlabelled(l) ? new(l,4,5,Enumerable.Repeat(-1,14).ToArray(),-1,true) : null;
 
+    // The 1004 report confirms only array shape. Until the user captures BOTH
+    // trigger axes, no ordinal or polarity is assumed and no Pad can be read.
+    internal static GameInputGenericLayout Probe1004(GenericControllerLabels l) =>
+        ExactUnlabelled(l) ? new(l,-1,-1,Enumerable.Repeat(-1,14).ToArray(),-1,true) : null;
+
+    internal readonly record struct TriggerAxis(int Index,bool Invert)
+    {
+        internal bool Valid=>Index is >=0 and <6;
+        internal float Value(float[] values)=>Invert?1-values[Index]:values[Index];
+    }
+    internal static bool ValidAxes(float[] values)=>values is {Length:6}&&values.All(x=>float.IsFinite(x)&&x is >=0 and <=1);
+    internal static bool Near(float[] a,float[] b,float tolerance=.06f)
+        => ValidAxes(a)&&ValidAxes(b)&&Enumerable.Range(0,6).All(i=>Math.Abs(a[i]-b[i])<=tolerance);
+    // Exactly one axis, resting at one endpoint, reaching the opposite endpoint.
+    // Centered sticks, partial movements and correlated axes never qualify.
+    internal static TriggerAxis? ObserveTrigger(float[] neutral,float[] pushed)
+    {
+        if(!ValidAxes(neutral)||!ValidAxes(pushed))return null;
+        var moved=Enumerable.Range(0,6).Where(i=>Math.Abs(neutral[i]-pushed[i])>.10f).ToArray();
+        if(moved.Length!=1)return null;
+        int at=moved[0];
+        return neutral[at]<=.05f&&pushed[at]>=.90f ? new TriggerAxis(at,false) :
+            neutral[at]>=.95f&&pushed[at]<=.10f ? new TriggerAxis(at,true) : null;
+    }
+    internal static bool DualTrigger(float[] neutral,float[] pushed,TriggerAxis left,TriggerAxis right)
+        => ValidAxes(neutral)&&ValidAxes(pushed)&&left.Valid&&right.Valid&&left.Index!=right.Index&&
+            left.Value(neutral)<=.05f&&right.Value(neutral)<=.05f&&left.Value(pushed)>=.90f&&right.Value(pushed)>=.90f&&
+            Enumerable.Range(0,6).Where(i=>i!=left.Index&&i!=right.Index).All(i=>Math.Abs(neutral[i]-pushed[i])<=.10f);
+    internal static bool Released(float[] axes,TriggerAxis left,TriggerAxis right)
+        => ValidAxes(axes)&&left.Valid&&right.Valid&&left.Index!=right.Index&&left.Value(axes)<=.05f&&right.Value(axes)<=.05f;
+
     // Map ten buttons, then the four D-pad cardinal directions. A direction
     // may be a unique button or a unique switch state. No guessed ordinals.
     // Codes 0..15 identify buttons; 16..24 identify observed switch values.
-    internal static GameInputGenericLayout FromCapture(int[] codes, int neutral)
+    internal static GameInputGenericLayout FromCapture(int[] codes, int neutral,int left=4,int right=5,bool leftInvert=false,bool rightInvert=false)
     {
-        if(codes==null||codes.Length!=14||neutral is <0 or >8||
+        if(left is <0 or >=6 || right is <0 or >=6 || left==right || codes==null||codes.Length!=14||neutral is <0 or >8||
            codes.Take(10).Any(x=>x is <0 or >15)||codes.Skip(10).Any(x=>x is <0 or >24)||
            codes.Distinct().Count()!=14||codes.Contains(16+neutral))return null;
         var allButtons=codes.Skip(10).All(x=>x<16);
         var allSwitch=codes.Skip(10).All(x=>x>=16);
         if(!allButtons&&!allSwitch)return null;
         var labels=new GenericControllerLabels(new int[6],new int[16],[new(-1,new int[8])]);
-        return new(labels,4,5,codes.Select(x=>x<16?x:-1).ToArray(),-1,false,
-            allSwitch?codes.Skip(10).Select(x=>x-16).ToArray():[],neutral);
+        return new(labels,left,right,codes.Select(x=>x<16?x:-1).ToArray(),-1,false,
+            allSwitch?codes.Skip(10).Select(x=>x-16).ToArray():[],neutral,leftInvert,rightInvert);
     }
 
     internal static int CaptureCode(byte[] buttons, int state, int neutral, bool allowSwitch)
@@ -110,9 +143,9 @@ internal sealed class GameInputGenericLayout
     internal bool Read(ReadOnlySpan<float> axes, ReadOnlySpan<byte> buttons, ReadOnlySpan<int> switches, out Pad pad,bool requireCapturedNeutral=false)
     {
         pad=default;
-        if(axes.Length!=AxisCount || buttons.Length!=ButtonCount || switches.Length!=SwitchCount)return false;
+        if(NeedsAxisCapture || axes.Length!=AxisCount || buttons.Length!=ButtonCount || switches.Length!=SwitchCount)return false;
         if(requireCapturedNeutral && Captured && (switches[0]!=learnedNeutral || buttons.ContainsAnyExcept((byte)0)))return false;
-        float l=axes[left],r=axes[right];
+        float l=leftInvert?1-axes[left]:axes[left],r=rightInvert?1-axes[right]:axes[right];
         if(!float.IsFinite(l)||!float.IsFinite(r)||l is <0 or >1||r is <0 or >1)return false;
         uint flags=0;
         for(int i=0;i<keys.Length;i++)

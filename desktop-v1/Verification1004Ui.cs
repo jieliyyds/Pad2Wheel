@@ -1,0 +1,114 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using G7Probe;
+
+namespace G7Pro;
+
+internal static partial class Verification
+{
+    internal static int Verify1004Ui(string folder)
+    {
+        Directory.CreateDirectory(folder);
+        string report=Path.Combine(folder,"g7-1004-ui.txt");
+        string root=Path.Combine(folder,"g7-1004-fixture-"+Guid.NewGuid().ToString("N"));
+        Application.Current.ShutdownMode=ShutdownMode.OnExplicitShutdown;
+        MainWindow window=null;
+        try
+        {
+            var store=new Profiles(Path.Combine(root,"app"));
+            window=new MainWindow(store,true);
+            var receiver=new HomeReceiver(0x1004,TargetIdentity.Fingerprint(@"USB\VID_3537&PID_1004\fixture"));
+            var labels=new GenericControllerLabels(new int[6],new int[16],[new(-1,new int[8])]);
+            var summary=new GameInputProbeSummary(2,2,0,[new(0,0,0xF,GameInputEndpointResult.UnprovenTopology),
+                new(0x045E,0x02FF,0xF,GameInputEndpointResult.GenericCaptureRequired,labels)],1);
+            var ready=new HomeInputScan([receiver],[],true,receiver.Root,true,GameInputProbe:summary);
+            var missing=ready with {ProvenGameInput=null};
+            var changed=ready with {Slots=[0],HasAnotherXbox=false};
+            Require(MainWindow.Verify1004Receipt(ready.G7()),"1004 fallback UAC selection hint preserves -1 route and revalidation");
+            static IEnumerable<DependencyObject> All(DependencyObject node)
+            {
+                yield return node;
+                foreach(var child in LogicalTreeHelper.GetChildren(node).OfType<DependencyObject>())
+                    foreach(var item in All(child))yield return item;
+            }
+            void Picker(HomeInputScan first,HomeInputScan second,bool expectSelected,bool expectChange)
+            {
+                window.VerifyPage("home",new Telemetry("未启动"));
+                HomeInputTicket ticket=null;Exception failure=null;int probes=0,tries=0;bool clicked=false,checkedUi=false;
+                var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(30)};
+                timer.Tick+=(_,_) =>
+                {
+                    var d=Application.Current.Windows.OfType<Window>().FirstOrDefault(w=>w.IsVisible&&w.Title=="连接设备");
+                    if(d==null)return;
+                    try
+                    {
+                        if(++tries>200)throw new InvalidOperationException("Picker verification timed out.");
+                        var controls=All(d).OfType<Button>().ToArray();
+                        Button Find(string id)=>controls.SingleOrDefault(b=>AutomationProperties.GetAutomationId(b)==id);
+                        var row=Find("device-found-G7");var start=Find("home-connect-start");var refresh=Find("home-connect-refresh");
+                        if(row==null||start==null||refresh?.IsEnabled!=true)return;
+                        if(!clicked)
+                        {
+                            Require(row.IsEnabled==(first.G7()?.UsesGameInput==true),"actual detected receiver row eligibility");
+                            if(first.G7()==null)
+                            {
+                                Require(!start.IsEnabled,"missing proof cannot start");
+                                checkedUi=true;timer.Stop();d.Close();return;
+                            }
+                            Require(AutomationProperties.GetName(row).Contains("双扳机"),"actual picker displays first-use trigger capture");
+                            row.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                            start.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));clicked=true;checkedUi=true;
+                        }
+                        else if(expectChange)
+                        {
+                            Require(!Find("home-connect-start").IsEnabled&&All(d).OfType<TextBlock>().Any(t=>t.Text.Contains("输入已变化")),
+                                "changed route requires reselect, no automatic XInput substitution");
+                            timer.Stop();d.Close();
+                        }
+                    }
+                    catch(Exception ex){failure=ex;timer.Stop();d.Close();}
+                };
+                timer.Start();
+                window.VerifyHomeConnections(_=>Interlocked.Increment(ref probes)==1?first:second,selected=>ticket=selected);
+                timer.Stop();
+                if(failure!=null)throw failure;
+                Require(checkedUi&&(expectSelected?ticket==first.G7():ticket==null),"actual home picker returns only the verified route");
+            }
+            Picker(ready,ready,true,false);
+            Picker(missing,missing,false,false);
+            Picker(ready,changed,false,true);
+
+            // Actual WPF capture dialog with synthetic samples. No native reads,
+            // no game or output service, writes go only into a fresh temp profile.
+            int frame=0;var frames=G7InputCapture.FixtureFrames();
+            bool Read(out float[] axes,out byte[] buttons,out int state)
+            {
+                var sample=frames[Math.Min(frame++,frames.Length-1)];
+                axes=sample.Axes;buttons=sample.Buttons;state=sample.State;return true;
+            }
+            bool saved=false;
+            var signature=G7CaptureStorage.MakeSignature(0,1,5,TargetIdentity.Fingerprint("fixture endpoint"),0x1004);
+            Require(window.ShowG7Capture(true,Read,(codes,neutral,left,right)=>
+            {
+                Require(left?.Index==1&&left?.Invert==true&&right?.Index==3&&right?.Invert==false,
+                    "actual wizard learned physically exercised trigger indices and polarity");
+                G7CaptureStorage.Save(root,receiver.Root,signature,codes,neutral,left,right);saved=true;
+            })&&saved,"actual no-output WPF capture reaches persisted semantic mapping");
+            var mapped=G7CaptureStorage.Load(root,receiver.Root,signature);
+            Require(mapped!=null&&mapped.Read([.5f,0,.5f,1,.5f,.5f],new byte[16],[1],out var dual)&&dual.Brake==255&&dual.Throttle==255,
+                "reopened capture persists independent two-trigger mapping");
+            byte[] prior=File.ReadAllBytes(Path.Combine(root,"g7-1004-input-map.json"));
+            window.VerifyG7CaptureOpened=dialog=>dialog.Loaded+=(_,_)=>All(dialog).OfType<Button>().Single(b=>Equals(b.Content,"取消（不启动）")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Require(!window.ShowG7Capture(true,Read,(_,_,_,_)=>throw new InvalidOperationException("Cancelled wizard saved")) &&
+                File.ReadAllBytes(Path.Combine(root,"g7-1004-input-map.json")).SequenceEqual(prior),
+                "cancelled capture does not modify prior mapping or start output");
+            File.WriteAllText(report,"PASS: actual home picker, same-root 1004 GameInput fallback, missing proof refused, route-change reselection, UAC hint, full WPF LT/RT/dual/buttons capture, restart persistence and cancellation. Synthetic samples only; no hardware or output.");
+            return 0;
+        }
+        catch(Exception ex){File.WriteAllText(report,"FAIL: "+ex);return 1;}
+        finally{window?.Close();if(Directory.Exists(root))Directory.Delete(root,true);}
+    }
+}

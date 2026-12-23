@@ -134,7 +134,7 @@ internal sealed class Engine(InputReport inputReport = null, Action preflightFix
             mixer.Pedals.Open();
             mixer.Buttons.Open();
             if (source is G7ProMotionSource g7)
-                inputReport?.G7Controls(g7.UsesAlternatePad ? G7ControlsRoute.GameInput109C :
+                inputReport?.G7Controls(g7.UsesAlternatePad ? (g7.AlternateProduct==0x1004?G7ControlsRoute.GameInput1004:G7ControlsRoute.GameInput109C) :
                     mixer.GripSlot >= 0 ? G7ControlsRoute.XInput : G7ControlsRoute.NotConfirmed);
             token.ThrowIfCancellationRequested();
             motion = source;

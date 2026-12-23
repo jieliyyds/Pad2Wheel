@@ -11,7 +11,6 @@ internal sealed partial class MainWindow
     private DeviceMap homeRunMap;
     private bool homeConnectOpen;
     private HomeInputTicket resumeAfterPhonePair;
-#if P2W_HOME_CONNECTION_VERIFY
     private Func<CancellationToken, HomeInputScan> homeScanFixture;
     private Action<HomeInputTicket> homeSelectedFixture;
 
@@ -35,12 +34,9 @@ internal sealed partial class MainWindow
         }
     }
 
-#endif
 
     private bool ReadPhoneSteering() =>
-#if P2W_HOME_CONNECTION_VERIFY
         homePhoneSteeringFixture ??
-#endif
         (phoneHost is { Steering: true, Connected: true });
     private sealed record PendingConnect(ConnectPlan Plan, DeviceMap Layout, HomeInputTicket Ticket);
     private PendingConnect pairedPlan;
@@ -59,10 +55,8 @@ internal sealed partial class MainWindow
         var saved = store.Devices;
         bool haveSaved = System.IO.File.Exists(System.IO.Path.Combine(store.Root,"devices.json")) || hasCustomLaunch;
         var pending = resumeAfterPhonePair != null && ReadPhoneSteering() ? pairedPlan : null;
-#if P2W_HOME_CONNECTION_VERIFY
         if (pending == null && resumeAfterPhonePair is { } testResume && homeScanFixture != null)
             pending = new(ConnectPlan.Saved,saved,testResume);
-#endif
         pairedPlan = null;
         resumeAfterPhonePair = null;
         if (afterAdmin && receipt != null) pending = ParseG7Receipt(receipt,saved);
@@ -70,16 +64,12 @@ internal sealed partial class MainWindow
         hasCustomLaunch = false;
         HomeInputScan Probe(CancellationToken cancel)
         {
-#if P2W_HOME_CONNECTION_VERIFY
-            if (homeScanFixture != null) return homeScanFixture(cancel);
-#endif
+            if (verifying && homeScanFixture != null) return homeScanFixture(cancel);
             return HomeInputScan.Read(cancel,describeIssue:e => InputReport.FaultText(InputReport.Classify(e,InputPhase.ChannelBinding)));
         }
         bool AdminNeeded()
         {
-#if P2W_HOME_CONNECTION_VERIFY
-            if (homeSelectedFixture != null) return false;
-#endif
+            if (verifying && homeSelectedFixture != null) return false;
             return !ServiceAccess.Admin;
         }
         // A successful, explicitly requested QR/UAC handoff is re-scanned
@@ -101,9 +91,7 @@ internal sealed partial class MainWindow
         CancellationTokenSource scan = null;
         var dialog = Dialog("连接设备", 842, 572);
         if (dialog.Owner == null && IsVisible) dialog.Owner = this;
-#if P2W_HOME_CONNECTION_VERIFY
         if (verifying && homeSelectedFixture != null) { dialog.ShowActivated = false; dialog.Opacity = 0; }
-#endif
         var body = (Canvas)dialog.Content;
         Add(body,Text("电脑找到了什么？",19,strong:true),24,73,305,32);
         Add(body,Text("选择使用方案",19,strong:true),371,73,441,32);
@@ -291,30 +279,32 @@ internal sealed partial class MainWindow
         {Banner("当前手机连接的用途与新方案不同。请先关闭手机配对，再启用新方案。");return;}
         homeRunMap=accepted.Layout;
         Rebuild();
-#if P2W_HOME_CONNECTION_VERIFY
         // Test callbacks intercept only network listen and driving, not navigation,
         // route application or creation of the real pairing panel.
         bool VerificationBoundary()
         {
-            if(homeSelectedFixture==null)return false;
+            if(!verifying||homeSelectedFixture==null)return false;
             LastConnectionMapForTest=Map;
             homeSelectedFixture(accepted.Ticket);return true;
         }
-#endif
         if(homeRunMap.Steering==Source.Phone&&!ReadPhoneSteering())
         {
             resumeAfterPhonePair=accepted.Ticket;pairedPlan=accepted;OpenPhonePanel();
-#if P2W_HOME_CONNECTION_VERIFY
             if(VerificationBoundary())return;
-#endif
             if(selectedLan!=null && phoneHost==null)_=StartPhone();
             return;
         }
-#if P2W_HOME_CONNECTION_VERIFY
         if(VerificationBoundary())return;
-#endif
         try{BeginHardware(true,accepted.Ticket.Kind is HomeInputKind.Phone or HomeInputKind.Configured?null:accepted.Ticket,accepted.Plan==ConnectPlan.Saved);}
         catch(Exception e){Banner(Engine.Friendly(e));}
+    }
+
+    internal static bool Verify1004Receipt(HomeInputTicket ticket)
+    {
+        var layout=DeviceMap.Default;
+        var hint=G7Receipt(new PendingConnect(ConnectPlan.G7,layout,ticket),layout);
+        return ParseG7Receipt(hint,layout)?.Ticket==ticket &&
+            ParseG7Receipt(hint.Replace(":1004:-1:",":1004:-2:"),layout)==null;
     }
 
     // Receipt is a bounded *hint*, not authority. Program accepts it only in an
@@ -330,7 +320,7 @@ internal sealed partial class MainWindow
         if(value.Length>160 || value.Split(':') is not [var mode,var dash,var pid,var slot,var root,var stamp] ||
             mode is not ("S" or "G") || dash is not ("1" or "0") || pid is not ("1004" or "109C") ||
             !G7Probe.TargetIdentity.ValidFingerprint(root) || stamp!=MapStamp(saved) ||
-            !int.TryParse(slot,out int n) || (pid=="1004" ? n is <0 or >3 : n!=-1))return null;
+            !int.TryParse(slot,out int n) || (pid=="1004" ? n is <-1 or >3 : n!=-1))return null;
         var plan=mode=="S"?ConnectPlan.Saved:ConnectPlan.G7;
         var map=ConnectionPlan.Layout(plan,saved,dash=="1");
         if(map.Steering!=Source.G7 || (map.Dashboard==Source.Phone)!=(dash=="1"))return null;

@@ -4,7 +4,7 @@ namespace G7Pro;
 
 // Owns one COM reference for each distinct, proven candidate until a completed
 // observation transfers exactly one. Device paths never enter logs.
-internal sealed class G7Discovery(Func<nint, int> retain, Func<nint, int> release) : IDisposable
+internal sealed class G7Discovery(Func<nint, int> retain, Func<nint, int> release, ushort product=0x109C) : IDisposable
 {
     private readonly object sync = new();
     private readonly Dictionary<nint, string> seen = new();
@@ -15,7 +15,7 @@ internal sealed class G7Discovery(Func<nint, int> retain, Func<nint, int> releas
 
     internal void Connected(nint device, string physicalRoot)
     {
-        if (device == 0 || !TargetIdentity.OwnPhysicalDevice(physicalRoot, 0x109C)) return;
+        if (device == 0 || product is not (0x1004 or 0x109C) || !TargetIdentity.OwnPhysicalDevice(physicalRoot, product)) return;
         lock (sync)
         {
             if (complete) return;

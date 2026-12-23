@@ -27,31 +27,39 @@ internal sealed unsafe partial class G7GameInput : IDisposable
     private readonly GameInputGenericLayout generic;
     private readonly string captureSignature;
     internal bool NeedsCapture => generic?.NeedsCapture==true;
-    internal void RememberCapture(int[] codes,int neutral)
+    internal bool NeedsAxisCapture => generic?.NeedsAxisCapture==true;
+    internal ushort ReceiverProduct {get;}
+    private long identityChecked=long.MinValue;
+    private bool identityLost,hadCaptureReading;
+
+    internal void RememberCapture(int[] codes,int neutral,GameInputGenericLayout.TriggerAxis? left=null,GameInputGenericLayout.TriggerAxis? right=null)
     {
         if(!NeedsCapture || captureSignature==null)
             throw new UserIssue("当前设备不需要按键识别。");
-        G7CaptureStorage.Save(Diagnostics.Root,Fingerprint,captureSignature,codes,neutral);
+        G7CaptureStorage.Save(Diagnostics.Root,Fingerprint,captureSignature,codes,neutral,left,right);
     }
     private static GameInputGenericLayout CaptureFor(string fingerprint,string signature) =>
         G7CaptureStorage.Load(Diagnostics.Root,fingerprint,signature);
     internal string Fingerprint { get; }
 
-    private G7GameInput(nint source, nint target, string fingerprint, GameInputGenericLayout generic,string captureSignature=null)
+    private G7GameInput(nint source, nint target, string fingerprint, GameInputGenericLayout generic,string captureSignature=null,ushort product=0x109C)
     {
         this.generic = generic; this.captureSignature=captureSignature;
         input = source;
         device = target;
-        Fingerprint = fingerprint;
+        Fingerprint = fingerprint; ReceiverProduct=product;
     }
 
-    internal static G7GameInput Open(CancellationToken cancel, Action<GameInputProbeSummary> observe = null, bool allowUnmapped=false)
+    internal static G7GameInput Open(CancellationToken cancel, Action<GameInputProbeSummary> observe = null, bool allowUnmapped=false,ushort product=0x109C)
     {
         cancel.ThrowIfCancellationRequested();
         if (!Environment.Is64BitProcess)
             throw new UserIssue("这版 G7 Pro GameInput 通道仅支持 Windows x64。");
         var inventory = DeviceTopology.PresentGameSirReceivers();
-        if (!inventory.Contains((ushort)0x109C))
+        if(product is not (0x1004 or 0x109C))throw new UserIssue("不支持此接收器的 GameInput 路线。");
+        if(product==0x1004 && !NoLiveXInput())
+            throw InputReport.Issue(InputFault.GameInputTopologyRejected,"未确认四个 XInput 插槽全部断开；不能改用 1004 GameInput。");
+        if (!inventory.Contains(product))
         {
             if (inventory.Contains((ushort)0x6701))
                 throw new UserIssue("当前只看到 G7 Pro 的 HID 模式，不能开启这条体感输入。");
@@ -62,7 +70,7 @@ internal sealed unsafe partial class G7GameInput : IDisposable
             throw new UserIssue("Xbox 接口没有找到手柄；已装的 Microsoft GameInput 不支持所需的 v3 接口。未启动体感，也未输出。");
         try
         {
-            G7Discovery.Match match = Discover(api, cancel, observe);
+            G7Discovery.Match match = Discover(api, cancel, observe,product);
             G7GameInput target = null;
             try
             {
@@ -70,26 +78,29 @@ internal sealed unsafe partial class G7GameInput : IDisposable
                 // Re-read metadata on the acquired device; don't trust discovery-time buffers.
                 DeviceInfo* info = null;
                 if (((delegate* unmanaged[Stdcall]<nint, DeviceInfo**, int>)Method(match.Device,3))(match.Device,&info)<0 || info==null ||
-                    !string.Equals(DeviceTopology.GameSirReceiver(Marshal.PtrToStringUTF8(info->Path)),match.PhysicalRoot,StringComparison.OrdinalIgnoreCase))
+                    !string.Equals(DeviceTopology.GameSirReceiver(Marshal.PtrToStringUTF8(info->Path),product),match.PhysicalRoot,StringComparison.OrdinalIgnoreCase))
                     throw InputReport.Issue(InputFault.GameInputTopologyRejected,"识别后接收器发生变化。");
                 var labels=(info->Supported & Gamepad)==0 ? ReadGenericLabels(info):null;
-                var generic = (info->Supported & Gamepad)==0 ? GameInputGenericLayout.Bind(labels) : null;
+                if(product==0x1004 && !Exact1004(info->Vendor,info->Product,info->Supported,info->UsagePage,info->UsageId,labels))
+                    throw InputReport.Issue(InputFault.GameInputTopologyRejected,"1004 输入接口类型或元数据已变化。");
+                var generic = product==0x109C && (info->Supported & Gamepad)==0 ? GameInputGenericLayout.Bind(labels) : null;
                 string fingerprint=TargetIdentity.Fingerprint(match.PhysicalRoot);
                 string signature=null;
-                if(generic==null && Exact109C(info->Vendor,info->Product,info->Supported,labels))
+                if(generic==null && (product==0x1004 || Exact109C(info->Vendor,info->Product,info->Supported,labels)))
                 {
-                    signature=CaptureSignature(info);
+                    signature=CaptureSignature(info,product);
                     generic=CaptureFor(fingerprint,signature);
-                    if(generic==null && allowUnmapped) generic=GameInputGenericLayout.Probe109C(labels);
+                    if(generic==null && allowUnmapped) generic=product==0x1004?GameInputGenericLayout.Probe1004(labels):GameInputGenericLayout.Probe109C(labels);
                 }
                 if ((info->Supported & Gamepad)==0 && generic==null)
                     throw InputReport.Issue(InputFault.GameInputGenericMapping,"未确认通用手柄的按键映射。请在连接设备中完成首次按键识别。");
-                target = new G7GameInput(api, match.Device, fingerprint,generic,signature);
+                target = new G7GameInput(api, match.Device, fingerprint,generic,signature,product);
                 api = 0; // the new session now owns both references
                 for (int attempt = 0; attempt < 8; attempt++)
                 {
                     cancel.ThrowIfCancellationRequested();
-                    if (target.TryRead(out var pad, requireCapturedNeutral:true) && (generic==null || (pad.Brake<=12 && pad.Throttle<=12)))
+                    if (target.NeedsAxisCapture ? target.TryCaptureRaw(out _,out _,out _) :
+                        target.TryRead(out var pad, requireCapturedNeutral:true) && (generic==null || (pad.Brake<=12 && pad.Throttle<=12)))
                     {
                         G7GameInput ready = target;
                         target = null;
@@ -115,9 +126,9 @@ internal sealed unsafe partial class G7GameInput : IDisposable
 
     // Shared by live Open after the physical receiver check and by the
     // hardware-free CI reflection check. Never starts motion or output by itself.
-    private static G7Discovery.Match Discover(nint api, CancellationToken cancel, Action<GameInputProbeSummary> observe)
+    private static G7Discovery.Match Discover(nint api, CancellationToken cancel, Action<GameInputProbeSummary> observe,ushort product=0x109C)
     {
-        using var discovery = new G7Discovery(Marshal.AddRef, Marshal.Release);
+        using var discovery = new G7Discovery(Marshal.AddRef, Marshal.Release,product);
         int callbacks = 0, connectedCallbacks = 0, metadataRejected = 0, typeRejected = 0, topologyRejected = 0, provenMissingGamepad = 0, genericMappingRejected = 0;
         var endpoints = new HashSet<GameInputEndpoint>();
         DeviceCallback visit = (_, _, dev, _, current, _) =>
@@ -141,16 +152,17 @@ internal sealed unsafe partial class G7GameInput : IDisposable
                 }
                 // Endpoint identity is not the receiver identity. Resolve the official
                 // GameInput PnP path to its real 109C ancestor before allowing any input.
-                string candidate = DeviceTopology.GameSirReceiver(Marshal.PtrToStringUTF8(info->Path));
-                var result = ClassifyEndpoint(info->Supported, candidate);
+                string candidate = DeviceTopology.GameSirReceiver(Marshal.PtrToStringUTF8(info->Path),product);
+                var result = ClassifyEndpoint(info->Supported, candidate,receiverProduct:product);
                 GenericControllerLabels labels = null;
                 if(result==GameInputEndpointResult.MissingGamepad && (info->Supported & 6)==6)
                 {
                     labels=ReadGenericLabels(info);
-                    result=ClassifyEndpoint(info->Supported,candidate,labels,true);
-                    if(result==GameInputEndpointResult.GenericMappingUnavailable &&
-                        Exact109C(info->Vendor,info->Product,info->Supported,labels))
-                        result=CaptureFor(TargetIdentity.Fingerprint(candidate),CaptureSignature(info))!=null?GameInputEndpointResult.ProvenGeneric:GameInputEndpointResult.GenericCaptureRequired;
+                    result=ClassifyEndpoint(info->Supported,candidate,labels,true,product);
+                    bool exact=product==0x1004?Exact1004(info->Vendor,info->Product,info->Supported,info->UsagePage,info->UsageId,labels)
+                        :Exact109C(info->Vendor,info->Product,info->Supported,labels);
+                    if(result==GameInputEndpointResult.GenericMappingUnavailable && exact)
+                        result=CaptureFor(TargetIdentity.Fingerprint(candidate),CaptureSignature(info,product))!=null?GameInputEndpointResult.ProvenGeneric:GameInputEndpointResult.GenericCaptureRequired;
                 }
                 lock (endpoints)
                     if (endpoints.Count < 16) endpoints.Add(new(info->Vendor, info->Product, info->Supported, result,labels));
@@ -197,17 +209,24 @@ internal sealed unsafe partial class G7GameInput : IDisposable
             topologyRejected != 0 ? InputFault.GameInputTopologyRejected : InputFault.GameInputNoMatch,
             "Xbox 接口没有找到手柄，GameInput 也没有找到可与体感配对的 G7 Pro 2.4G 接收器。");
 
-    private static string CaptureSignature(DeviceInfo* info) =>
+    private static string CaptureSignature(DeviceInfo* info,ushort product=0x109C) =>
         G7CaptureStorage.MakeSignature(info->Revision,info->UsagePage,info->UsageId,
-            TargetIdentity.Fingerprint(Marshal.PtrToStringUTF8(info->Path)));
+            TargetIdentity.Fingerprint(Marshal.PtrToStringUTF8(info->Path)),product);
 
     private static bool Exact109C(ushort vendor,ushort product,uint kinds,GenericControllerLabels labels) =>
         vendor==0x045E && product==0x02FF && kinds==0xF && GameInputGenericLayout.ExactUnlabelled(labels);
 
+    private static bool Exact1004(ushort vendor,ushort product,uint kinds,ushort usagePage,ushort usageId,GenericControllerLabels labels) =>
+        vendor==0x045E && product==0x02FF && kinds==0xF && usagePage==1 && usageId==5 && GameInputGenericLayout.ExactUnlabelled(labels);
+
     private static GameInputEndpointResult ClassifyEndpoint(uint supported, string physicalRoot,
-        GenericControllerLabels labels=null, bool genericInspected=false)
+        GenericControllerLabels labels=null, bool genericInspected=false,ushort receiverProduct=0x109C)
     {
-        if(!TargetIdentity.OwnPhysicalDevice(physicalRoot,0x109C))return GameInputEndpointResult.UnprovenTopology;
+        if(receiverProduct is not (0x1004 or 0x109C) || !TargetIdentity.OwnPhysicalDevice(physicalRoot,receiverProduct))return GameInputEndpointResult.UnprovenTopology;
+        // 1004 only has one newly proven candidate shape. No Gamepad or
+        // labeled-layout inference is added under this legacy shared PID.
+        if(receiverProduct==0x1004)
+            return genericInspected?GameInputEndpointResult.GenericMappingUnavailable:GameInputEndpointResult.MissingGamepad;
         if((supported & Gamepad)!=0)return GameInputEndpointResult.ProvenGamepad;
         if((supported & 6)==6 && genericInspected)
             return GameInputGenericLayout.Bind(labels)!=null ? GameInputEndpointResult.ProvenGeneric : GameInputEndpointResult.GenericMappingUnavailable;
@@ -222,7 +241,16 @@ internal sealed unsafe partial class G7GameInput : IDisposable
         // Reconstruct the reported 045E:02FF 0xF with hypothetical valid
         // label evidence. An unrelated 0000 endpoint can NEVER qualify.
         var actual=new GenericControllerLabels(new int[6],new int[16],[new(-1,new int[8])]);
-        return Exact109C(0x045E,0x02FF,0xF,actual) &&
+        const string receiver1004=@"USB\VID_3537&PID_1004\fixture";
+        return Exact1004(0x045E,0x02FF,0xF,1,5,actual) &&
+            !Exact1004(0,0,0xF,1,4,actual) && !Exact1004(0x045E,0x02FF,0xF,1,4,actual) &&
+            !Exact1004(0x045E,0x02FF,0xE,1,5,actual) &&
+            !Exact1004(0x045E,0x02FF,0xF,1,5,actual with{Axes=new int[3]}) &&
+            ClassifyEndpoint(0xF,receiver1004,actual,true,0x1004)==GameInputEndpointResult.GenericMappingUnavailable &&
+            ClassifyEndpoint(0xF,@"BTHENUM\VID_3537&PID_1022\fixture",actual,true,0x1004)==GameInputEndpointResult.UnprovenTopology &&
+            ClassifyEndpoint(0xF,@"ROOT\VJOY\fixture",actual,true,0x1004)==GameInputEndpointResult.UnprovenTopology &&
+            ClassifyEndpoint(0xF,receiver,actual,true,0x1004)==GameInputEndpointResult.UnprovenTopology &&
+            Exact109C(0x045E,0x02FF,0xF,actual) &&
             !Exact109C(0,0,0xF,actual) && !Exact109C(0x045E,0x02FF,0xE,actual) &&
             !Exact109C(0x045E,0x02FF,0xF,actual with{Buttons=new int[15]}) &&
             ClassifyEndpoint(0xF,receiver,labels,true)==GameInputEndpointResult.ProvenGeneric &&
@@ -385,11 +413,42 @@ internal sealed unsafe partial class G7GameInput : IDisposable
             Exercise(0x02FF, fixtureControllerAxis, verifiedParent, InputFault.GameInputMissingGamepad, advertisedVendor:0x045E);
     }
 
+    private static bool NoLiveXInput()
+    {
+        try { return Enumerable.Range(0,4).All(i=>!Pad.ReadSlot((uint)i).HasValue); }
+        catch(UserIssue){return false;}
+    }
+
+    // The acquired COM device is never replaced in this session. A lost
+    // endpoint, changed physical root, different signature, or newly available
+    // XInput route permanently ends the new fallback session.
+    private bool StillSelected()
+    {
+        if(identityLost||device==0)return false;
+        if(ReceiverProduct!=0x1004)return true;
+        long now=Environment.TickCount64;
+        if(identityChecked!=long.MinValue&&now-identityChecked<500)return true;
+        identityChecked=now;
+        try
+        {
+            var ticket=new HomeInputTicket(HomeInputKind.G7,Fingerprint,ReceiverProduct);
+            DeviceInfo* info=null;
+            if(HomeInputScan.Read(default,gameInput:false).Matches(ticket,forProbe:false) &&
+                ((delegate* unmanaged[Stdcall]<nint,DeviceInfo**,int>)Method(device,3))(device,&info)>=0&&info!=null &&
+                Exact1004(info->Vendor,info->Product,info->Supported,info->UsagePage,info->UsageId,ReadGenericLabels(info)) &&
+                CaptureSignature(info,ReceiverProduct)==captureSignature &&
+                DeviceTopology.GameSirReceiver(Marshal.PtrToStringUTF8(info->Path),ReceiverProduct) is string root &&
+                TargetIdentity.Fingerprint(root)==Fingerprint)return true;
+        }
+        catch(Exception){}
+        identityLost=true; return false;
+    }
+
     internal bool TryRead(out Pad pad,bool requireCapturedNeutral=false)
     {
         pad = default;
-        if (device == 0 || (((delegate* unmanaged[Stdcall]<nint, uint>)Method(device, 5))(device) & Connected) == 0)
-            return false;
+        if (!StillSelected() || (((delegate* unmanaged[Stdcall]<nint, uint>)Method(device, 5))(device) & Connected) == 0)
+        { if(ReceiverProduct==0x1004)identityLost=true; return false; }
         nint reading = 0;
         if (((delegate* unmanaged[Stdcall]<nint, uint, nint, nint*, int>)Method(input, 4))(input, generic==null ? Gamepad : Controller, device, &reading) < 0 ||
             reading == 0) return false;
@@ -404,20 +463,27 @@ internal sealed unsafe partial class G7GameInput : IDisposable
         finally { Marshal.Release(reading); }
     }
 
-    internal bool TryCaptureSample(out byte[] buttons,out int state)
+    internal bool TryCaptureRaw(out float[] axes,out byte[] buttons,out int state)
     {
-        buttons=null;state=-1;
-        if(!NeedsCapture || device==0 || (((delegate* unmanaged[Stdcall]<nint,uint>)Method(device,5))(device)&Connected)==0)return false;
+        axes=null;buttons=null;state=-1;
+        if(!NeedsCapture||!StillSelected()||(((delegate* unmanaged[Stdcall]<nint,uint>)Method(device,5))(device)&Connected)==0)
+        {if(ReceiverProduct==0x1004)identityLost=true;return false;}
         nint reading=0;
-        if(((delegate* unmanaged[Stdcall]<nint,uint,nint,nint*,int>)Method(input,4))(input,Controller,device,&reading)<0||reading==0)return false;
+        if(((delegate* unmanaged[Stdcall]<nint,uint,nint,nint*,int>)Method(input,4))(input,Controller,device,&reading)<0||reading==0)
+        {if(ReceiverProduct==0x1004&&hadCaptureReading)identityLost=true;return false;}
         try
         {
             float[] a=new float[6];byte[] b=new byte[16];int[] c=new int[1];
-            if(!ReadGenericArrays(reading,a,b,c) || !float.IsFinite(a[4])||!float.IsFinite(a[5])||
-                a[4] is <0 or >.05f || a[5] is <0 or >.05f || c[0] is <0 or >8)return false;
-            buttons=b;state=c[0];return true;
+            if(!ReadGenericArrays(reading,a,b,c)||!GameInputGenericLayout.ValidAxes(a)||b.Any(x=>x>1)||c[0] is <0 or >8)return false;
+            axes=a;buttons=b;state=c[0];hadCaptureReading=true;return true;
         }
         finally{Marshal.Release(reading);}
+    }
+    internal bool TryCaptureSample(out byte[] buttons,out int state)
+    {
+        if(!TryCaptureRaw(out var axes,out buttons,out state)||axes[4] is <0 or >.05f||axes[5] is <0 or >.05f)
+        {buttons=null;state=-1;return false;}
+        return true;
     }
 
     private bool ReadGeneric(nint reading, out Pad pad,bool requireCapturedNeutral)
@@ -613,6 +679,7 @@ internal sealed unsafe partial class G7GameInput : IDisposable
             foreach (string id in new string(ids).Split('\0', StringSplitOptions.RemoveEmptyEntries))
             {
                 if (TargetIdentity.OwnPhysicalDevice(id, 0x109C)) result.Add(0x109C);
+                if (TargetIdentity.OwnPhysicalDevice(id, 0x1004)) result.Add(0x1004);
                 if (TargetIdentity.OwnPhysicalDevice(id, 0x6701) ||
                     id.StartsWith(TargetIdentity.HardwareId(0x6701) + @"&MI_00", StringComparison.OrdinalIgnoreCase))
                     result.Add(0x6701);
@@ -620,7 +687,7 @@ internal sealed unsafe partial class G7GameInput : IDisposable
             return result;
         }
 
-        internal static string GameSirReceiver(string path)
+        internal static string GameSirReceiver(string path,ushort product=0x109C)
         {
             if (string.IsNullOrEmpty(path) || !path.StartsWith(@"\\?\", StringComparison.Ordinal)) return null;
             nint list = SetupDiCreateDeviceInfoList(0, 0);
@@ -646,14 +713,27 @@ internal sealed unsafe partial class G7GameInput : IDisposable
                     var id = new StringBuilder(256);
                     if (CM_Get_Device_IDW(node, id, id.Capacity, 0) != 0) return null;
                     string instance = id.ToString();
-                    if (TargetIdentity.OwnPhysicalDevice(instance, 0x109C))
+                    if (TargetIdentity.OwnPhysicalDevice(instance, product))
                     {
                         byte[] service = new byte[256];
                         uint bytes = (uint)service.Length;
                         if (CM_Get_DevNode_Registry_PropertyW(node, 5, out uint type, service, ref bytes, 0) != 0 ||
                             type != 1 || bytes < 2 || bytes > service.Length) return null;
-                        return Encoding.Unicode.GetString(service, 0, (int)bytes).TrimEnd('\0')
-                            .Equals("dc1-controller", StringComparison.OrdinalIgnoreCase) ? instance : null;
+                        string driver=Encoding.Unicode.GetString(service,0,(int)bytes).TrimEnd('\0');
+                        if(!driver.Equals("dc1-controller",StringComparison.OrdinalIgnoreCase))return null;
+                        if(product==0x1004)
+                        {
+                            // Shared VID/PID: keep the existing motion helper's
+                            // hardware revision approval, not merely the driver name.
+                            byte[] hardware=new byte[4096];uint length=(uint)hardware.Length;
+                            if(CM_Get_DevNode_Registry_PropertyW(node,2,out uint kind,hardware,ref length,0)!=0||
+                                kind!=7||length<2||length>hardware.Length)return null;
+                            string[] ids=Encoding.Unicode.GetString(hardware,0,(int)length).Split('\0',StringSplitOptions.RemoveEmptyEntries);
+                            var inventory=new TargetIdentity.Inventory(true);
+                            inventory.Inspect(instance,ids,driver,null);
+                            if(inventory.Select().Instance!=instance)return null;
+                        }
+                        return instance;
                     }
                     if (CM_Get_Parent(out uint parent, node, 0) != 0 || parent == node) return null;
                     node = parent;

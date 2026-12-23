@@ -79,6 +79,7 @@ jobs:
             if ($p.ExitCode -ne 0 -or (Get-Content -LiteralPath $report -Raw) -notmatch '(?m)^PASS') { throw "$mode failed" }
           }
           Invoke-P2WTest '--verify-g7-input' 'g7-input-smoke.txt'
+          Invoke-P2WTest '--verify-g7-1004-ui' 'g7-1004-ui.txt'
           Invoke-P2WTest '--verify-input-report' 'input-report-smoke.txt'
           Invoke-P2WTest '--verify-game-catalog-ui' 'game-catalog-ui.txt'
           Invoke-P2WTest '--verify-8k-probe' 'g7-8k-probe-smoke.txt'
@@ -94,7 +95,7 @@ jobs:
           if ($guide.ExitCode -ne 0 -or (Get-Content -LiteralPath $guideReports[0].FullName -Raw) -notmatch '(?m)^PASS') { throw 'Guide verification failed' }
           if ((Get-FileHash -LiteralPath $env:P2W_RELEASE_ZIP -Algorithm SHA256).Hash -ne $env:P2W_RELEASE_SHA) { throw 'Archive changed during tests' }
           $manifest = Get-Content -LiteralPath artifacts/source-identity.json -Raw | ConvertFrom-Json
-          $manifest | Add-Member -NotePropertyName automatic_tests -NotePropertyValue @('G7 input and mapping persistence','Expanded WPF input report','WPF game catalogue','8K probe report guard (synthetic)','WPF local game input sharing','WPF onboarding current-state guide','WPF FH4 Steam and Xbox target picker') -Force
+          $manifest | Add-Member -NotePropertyName automatic_tests -NotePropertyValue @('G7 input and mapping persistence','Expanded WPF input report','WPF game catalogue','8K probe report guard (synthetic)','WPF local game input sharing','WPF onboarding current-state guide','WPF FH4 Steam and Xbox target picker','WPF 1004 fallback picker and independent input capture') -Force
           $manifest | ConvertTo-Json | Set-Content -LiteralPath artifacts/source-identity.json -Encoding utf8
       - name: Run source-level G7 input and update rules
         shell: pwsh

@@ -198,7 +198,7 @@ internal sealed class XInputPad
         if (bound) return;
         switch (selected?.Kind)
         {
-            case HomeInputKind.G7 when selected.Product == 0x109C && g7 != null:
+            case HomeInputKind.G7 when selected.UsesGameInput && g7 != null:
                 // A genuine, matched G7 receiver takes precedence. Xbox slots
                 // cannot veto it or supply its throttle/brake.
                 g7.OpenAlternatePad();
@@ -280,19 +280,20 @@ internal sealed class G7ProMotionSource(bool wireless, CancellationToken openCan
     private bool serviceTouched;
 
     internal bool UsesAlternatePad => alternatePad != null;
+    internal ushort AlternateProduct => alternatePad?.ReceiverProduct ?? 0;
     internal void OpenAlternatePad()
     {
-        if (selected != null && (!HomeInputScan.Read(openCancellation, gameInput: false, xinput: false)
-                .Matches(selected, forProbe: false) || selected.Product != 0x109C))
+        if (selected != null && (!selected.UsesGameInput || !HomeInputScan.Read(openCancellation, gameInput:false,xinput:selected.Product==0x1004)
+                .Matches(selected, forProbe:false)))
             throw new UserIssue("所选 G7 Pro 接收器已变化。未启动。");
-        var pad = G7GameInput.Open(openCancellation);
+        var pad = G7GameInput.Open(openCancellation,product:selected?.Product ?? 0x109C);
         if (selected != null && !string.Equals(pad.Fingerprint, selected.Root, StringComparison.Ordinal))
         {
             pad.Dispose();
             throw new UserIssue("按键和油刹并不属于所选的 G7 Pro 接收器。未启动。");
         }
         alternatePad = pad;
-        Diagnostics.Write("G7 2.4G GameInput identity verified (3537:109C)");
+        Diagnostics.Write($"G7 2.4G GameInput identity verified (3537:{pad.ReceiverProduct:X4})");
     }
     internal bool TryReadAlternatePad(out Pad pad) => alternatePad.TryRead(out pad);
 
@@ -301,7 +302,7 @@ internal sealed class G7ProMotionSource(bool wireless, CancellationToken openCan
     public void Open(CancellationToken token)
     {
         if (selected?.Kind == HomeInputKind.G7 &&
-            !HomeInputScan.Read(token, gameInput: false, xinput: selected.Product != 0x109C).Matches(selected, forProbe: false))
+            !HomeInputScan.Read(token, gameInput: false, xinput: selected.Product == 0x1004 || !selected.UsesGameInput).Matches(selected, forProbe: false))
             throw new UserIssue("所选 G7 Pro 接收器已变化。未启动。");
         serviceTouched = true;
         Diagnostics.Write("starting motion service");
@@ -310,7 +311,7 @@ internal sealed class G7ProMotionSource(bool wireless, CancellationToken openCan
             ServiceAccess.Run("start", wireless ? "wireless" : "wired", Environment.ProcessId.ToString());
         else
         {
-            ushort product = alternatePad != null ? (ushort)0x109C : selected.Product;
+            ushort product = alternatePad?.ReceiverProduct ?? selected.Product;
             ServiceAccess.Run("start", "wireless", Environment.ProcessId.ToString(), product.ToString("X4"), verifiedReceiver);
         }
         string scratch = Path.Combine(Install.Root, MotionStream.FileName);

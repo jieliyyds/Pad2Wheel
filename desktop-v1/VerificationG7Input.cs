@@ -144,7 +144,56 @@ internal static partial class Verification
             !Select(new([oldReceiver],[0,1],true,null,false)) &&
             !Select(new([oldReceiver],[0],true,null,true)),
             "1004 picker keeps the original single-slot guard");
-        Require(G7GameInput.ExpectedX64Layout(), "v3 public GameInput output and PnP structure widths");
+        string originalFp=TargetIdentity.Fingerprint(Instance(0x1004));
+        var original=new HomeReceiver(0x1004,originalFp);
+        var fallback=new HomeInputScan([original],[],true,originalFp,true);
+        Require(fallback.G7() is {Product:0x1004,Slot:-1,UsesGameInput:true} && fallback.G7PhonePad()==null &&
+            fallback.Matches(fallback.G7(),forProbe:false)&&!new HomeInputScan([original],[],true,originalFp,false,XInputComplete:false).Matches(fallback.G7(),false) &&
+            new HomeInputScan([original],[0],true,originalFp,false).G7() is {Slot:0,UsesGameInput:false} &&
+            new HomeInputScan([original],[0],true,originalFp,true).G7()==null &&
+            new HomeInputScan([original],[],true,null,false).G7()==null &&
+            new HomeInputScan([original],[],true,fingerprint,false).G7()==null &&
+            new HomeInputScan([original,new(0x109C,fingerprint)],[],true,originalFp,false).G7()==null,
+            "1004 alternate ticket requires unique same-root proof and successful four-slot absence; legacy XInput wins, phone path remains XInput-only");
+        Require(HomeInputScan.ProbeProduct([original],[],true,true)==0x1004 &&
+            HomeInputScan.ProbeProduct([original],[],true,false)==0 &&
+            HomeInputScan.ProbeProduct([original],[0],true,true)==0 &&
+            HomeInputScan.ProbeProduct([candidate],[0],true,false)==0x109C,
+            "1004 fallback only after verified no live XInput; 109C route preserved");
+        int refs1004=0;
+        using(var native1004=new G7Discovery(_=>++refs1004,_=>--refs1004,0x1004))
+        {
+            native1004.Connected(1,@"BTHENUM\VID_3537&PID_1022\fixture");
+            native1004.Connected(2,@"ROOT\VJOY\fixture");
+            native1004.Connected(3,Instance(0x109C));
+            native1004.Connected(4,Instance(0x1004));
+            native1004.Connected(4,Instance(0x1004).ToLowerInvariant());
+            Require(native1004.Count==1&&native1004.Take(default).Device==4,"1004 accepts exact receiver only, unrelated BT/vJoy/109C ignored");
+            refs1004--;
+        }
+        using(var collision1004=new G7Discovery(_=>++refs1004,_=>--refs1004,0x1004))
+        {
+            collision1004.Connected(1,Instance(0x1004));collision1004.Connected(2,Instance(0x1004));
+            bool blocked=false;try{collision1004.Take(default);}catch(UserIssue){blocked=true;}
+            Require(blocked,"two eligible 1004 endpoints never arbitrarily acquire one");
+        }
+        Require(refs1004==0,"1004 retains/releases exact references");
+        var sequence=new G7InputCapture(true);
+        foreach(var sample in G7InputCapture.FixtureFrames())sequence.Sample(sample.Axes,sample.Buttons,sample.State);
+        Require(sequence.Complete&&sequence.Left.Index==1&&sequence.Left.Invert&&sequence.Right.Index==3&&!sequence.Right.Invert &&
+            GameInputGenericLayout.FromCapture(sequence.Codes,sequence.Neutral,sequence.Left.Index,sequence.Right.Index,sequence.Left.Invert,sequence.Right.Invert)!=null,
+            "1004 learns independently shuffled axes/polarity, simultaneous presses and 14 semantic keys");
+        float[] rest=[.5f,1,.5f,0,.5f,.5f];
+        Require(GameInputGenericLayout.ObserveTrigger(rest,[0,1,.5f,0,.5f,.5f])==null&&
+            GameInputGenericLayout.ObserveTrigger(rest,[.5f,0,.5f,1,.5f,.5f])==null&&
+            !GameInputGenericLayout.DualTrigger(rest,[.5f,0,.5f,0,.5f,.5f],new(1,true),new(3,false)),
+            "centered stick, coupled/multiple axes, and no simultaneous proof rejected");
+        var interruptedCapture=new G7InputCapture(true);
+        foreach(var sample in G7InputCapture.FixtureFrames().Take(15))interruptedCapture.Sample(sample.Axes,sample.Buttons,sample.State);
+        interruptedCapture.Missing();
+        Require(!interruptedCapture.Complete&&interruptedCapture.Neutral==-1&&interruptedCapture.Codes.All(c=>c==-1),
+            "capture interruption discards partial proof");
+                Require(G7GameInput.ExpectedX64Layout(), "v3 public GameInput output and PnP structure widths");
         Require(G7GameInput.Decode(0x400 | 0x8 | 0x200, 1f, 0.5f, out var simultaneous) &&
             simultaneous.Throttle == 128 && simultaneous.Brake == 255 && simultaneous.Buttons == ((1u << 4) | (1u << 1) | (1u << 13)),
             "independent simultaneous LT/RT and existing LB/B/d-pad button assignments");
