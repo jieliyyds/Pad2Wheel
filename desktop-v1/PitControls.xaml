@@ -73,6 +73,17 @@
           </ControlTemplate.Triggers>
         </ControlTemplate>
 
+    <!-- Explicit list surface avoids the Windows disabled ListBox white background. -->
+    <ControlTemplate x:Key="GameCandidateListFrame" TargetType="ListBox">
+        <Border Name="Shape" CornerRadius="4" Background="{TemplateBinding Background}"
+                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" SnapsToDevicePixels="True">
+            <ScrollViewer Background="Transparent" Padding="8" Focusable="False" CanContentScroll="True"
+                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto">
+                <ItemsPresenter/>
+            </ScrollViewer>
+        </Border>
+    </ControlTemplate>
+
     <!-- Native radio selection and arrow/space keyboard behavior, same Pit palette in either theme. -->
     <ControlTemplate x:Key="PlatformRadioFrame" TargetType="RadioButton">
         <Grid>

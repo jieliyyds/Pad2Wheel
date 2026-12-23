@@ -79,9 +79,18 @@ internal sealed partial class MainWindow
         }
         Add(panel,Text("请选择电脑上的游戏版本；不是 Xbox 主机。",13,colors.Muted),36,123,1320);
         Add(panel,Text("2. 确认游戏主程序",22,strong:true),36,147,1150);
-        var candidates=new ListBox{Background=colors.Recess,Foreground=colors.Ink,BorderBrush=colors.Edge,DisplayMemberPath=nameof(GameExecutable.RunningProgram.Label)};
+        var candidates=new ListBox{Background=colors.Recess,Foreground=colors.Ink,BorderBrush=colors.Edge,
+            Template=(ControlTemplate)Templates["GameCandidateListFrame"],DisplayMemberPath=nameof(GameExecutable.RunningProgram.Label)};
         Identify(candidates,"game-target-candidates");
-        Add(panel,candidates,36,193,1320,170);
+        var candidateBox=new Grid();
+        var emptyCandidates=Text("",16,colors.Muted,align:TextAlignment.Center);
+        emptyCandidates.HorizontalAlignment=HorizontalAlignment.Center;
+        emptyCandidates.VerticalAlignment=VerticalAlignment.Center;
+        emptyCandidates.IsHitTestVisible=false;
+        Identify(emptyCandidates,"game-target-candidates-empty");
+        candidateBox.Children.Add(candidates);
+        candidateBox.Children.Add(emptyCandidates);
+        Add(panel,candidateBox,36,193,1320,170);
         var chosen=Text("未选择",14,colors.Muted);
         Add(panel,chosen,36,379,1330,35);
         var note=Text("",14,colors.Muted);
@@ -143,11 +152,19 @@ internal sealed partial class MainWindow
         Add(panel,Action("返回查找",()=>Navigate("games")),36,600,165,54);
         if(current.Platform!=GamePlatform.Unknown || IsolationState(current.Id,out _).Configured)Add(panel,Action("保留旧配置",()=>Navigate(current.Id)),218,600,185,54);
         candidates.SelectionChanged+=(_,_)=>{if(candidates.SelectedItem is GameExecutable.RunningProgram item){SelectPath(item.File);useName.IsChecked=false;}};
+        void UpdateEmpty()
+        {
+            emptyCandidates.Text=Platform()==GamePlatform.Unknown
+                ?"请先选择上方发行平台，再自动查找游戏程序。"
+                :"点击自动查找，或浏览游戏 EXE。";
+            emptyCandidates.Visibility=candidates.Items.Count==0?Visibility.Visible:Visibility.Collapsed;
+        }
         void Update()
         {
             bool ready=Platform()!=GamePlatform.Unknown;
             scan.IsEnabled=browse.IsEnabled=useName.IsEnabled=save.IsEnabled=allow.IsEnabled=candidates.IsEnabled=ready;
             note.Text=ready?"自动查找只检查已运行游戏及该平台常见库；找不到可浏览游戏目录。":"先选择上方发行平台，才能查找或选择游戏程序。";
+            UpdateEmpty();
         }
         void OutputLabel() => save.Content=allow.IsChecked==true?"允许输出并进入配置":"暂不输出，进入配置";
         allow.Checked+=(_,_)=>OutputLabel();
@@ -162,7 +179,7 @@ internal sealed partial class MainWindow
             {
                 var found=await Task.Run(()=>GameExecutable.DiscoverTargets(current,platform));
                 if(page!="game-setup"||pendingGame!=current.Id||Platform()!=platform)return;
-                candidates.ItemsSource=found;
+                candidates.ItemsSource=found;UpdateEmpty();
                 note.Text=found.Length==0?"未找到匹配主程序。打开游戏后重试，或浏览 EXE 文件。":"找到 "+found.Length+" 个候选；请核对来源及完整路径，再确认其中一个。";
             }
             catch(Exception error){if(page=="game-setup")note.Text=ConfigError(error);}

@@ -90,9 +90,16 @@ internal static partial class Verification
             Require(platform.Length==4 && platform.All(x=>x.IsChecked==false && x.Focusable&&x.IsTabStop) && !confirm.IsEnabled && allowOutput.IsChecked==false,
                 "all platform cards unselected and keyboard-focusable; no auto-confirm or implicit output");
             var candidates=WalkTarget(targetPage).OfType<ListBox>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-target-candidates");
-            Require(!candidates.IsEnabled,"process list disabled until platform selected");
+            var emptyList=WalkTarget(targetPage).OfType<TextBlock>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-target-candidates-empty");
+            candidates.ApplyTemplate();
+            var listSurface=(Border)candidates.Template.FindName("Shape",candidates);
+            Require(!candidates.IsEnabled && emptyList.Visibility==Visibility.Visible && emptyList.Text.Contains("先选择") &&
+                listSurface.Background.ToString()==new Colorset(store.Settings).Recess.ToString(),
+                "disabled process list retains theme surface and explains next step");
             platform.Single(x=>Equals(x.Tag,GamePlatform.Xbox)).IsChecked=true;
-            Require(candidates.IsEnabled && platform.Count(x=>x.IsChecked==true)==1,"selecting one platform enables only next step");
+            Require(candidates.IsEnabled && platform.Count(x=>x.IsChecked==true)==1 &&
+                emptyList.Visibility==Visibility.Visible && emptyList.Text.Contains("点击自动查找"),
+                "selecting one platform enables only next step with empty-list hint");
             var nameOnly=WalkTarget(targetPage).OfType<CheckBox>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-target-name-only");
             nameOnly.IsChecked=true;
             confirm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -150,6 +157,10 @@ internal static partial class Verification
             Require(lightCards.Length==4&&lightCards.All(x=>x.IsChecked==false)&&
                 lightCards.All(x=>Equals(x.Background.ToString(),new Colorset(store.Settings).Recess.ToString())),
                 "platform cards inherit light theme; no platform selected");
+            var lightList=WalkTarget(targetPage).OfType<ListBox>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-target-candidates");
+            lightList.ApplyTemplate();
+            Require(!lightList.IsEnabled && ((Border)lightList.Template.FindName("Shape",lightList)).Background.ToString()
+                ==new Colorset(store.Settings).Recess.ToString(),"light disabled candidate surface uses theme color");
             Render((FrameworkElement)window.Content,folder,"game-entry-05-platform-light.png");
             lightCards.Single(x=>Equals(x.Tag,GamePlatform.Epic)).IsChecked=true;
             Render((FrameworkElement)window.Content,folder,"game-entry-06-platform-light-selected.png");
