@@ -233,9 +233,9 @@ internal static partial class Verification
                 Equals(Combo(restored,"support-feedback-platform").SelectedValue,GamePlatform.Xbox),
                 "Return to questionnaire restores only previously accepted finite choices");restored.Close();
             bool revised=false;
-            var original=win.VerifyInputReportWindow(_=>{},evidence,answer:originalAnswer,revise:()=>revised=true);
-            RenderSupportDialog(original,folder,"support-feedback-03-preview.png");
-            Walk(original).OfType<Button>().Single(b=>Equals(b.Content,"返回修改选择")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var previewToRevise=win.VerifyInputReportWindow(_=>{},evidence,answer:originalAnswer,revise:()=>revised=true);
+            RenderSupportDialog(previewToRevise,folder,"support-feedback-03-preview.png");
+            Walk(previewToRevise).OfType<Button>().Single(b=>Equals(b.Content,"返回修改选择")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(revised,"Returning from preview makes a new report necessary");
             int guidedSaves=0,guidedLaunches=0;string guidedSaved=null;Uri guidedUri=null;bool guidedConsent=false;
             var guided=win.VerifyInputReportWindow(s=>{guidedSaves++;guidedSaved=s;},evidence,u=>{guidedLaunches++;guidedUri=u;},SupportMailbox.Recipient,
