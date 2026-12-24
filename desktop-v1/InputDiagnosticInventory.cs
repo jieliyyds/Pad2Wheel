@@ -32,7 +32,7 @@ internal static unsafe class InputDiagnosticInventory
         var match=IdPart.Match(model);
         return new(bus,FixedGroup(match),FixedGroup(match,2),FixedGroup(MiPart.Match(model)),FixedGroup(ColPart.Match(model)));
     }
-    private static string InstanceFromInterface(string path)
+    internal static string InstanceFromInterface(string path)
     {
         if(path == null || !path.StartsWith(@"\\?\",StringComparison.Ordinal))return null;
         string[] p=path[4..].Split('#');
@@ -52,6 +52,7 @@ internal static unsafe class InputDiagnosticInventory
     // matching name. Known tokens become fixed family labels instead.
     private static string ConnectionEvidence(Id id) => (id.Bus,id.Vid,id.Pid) switch
     {
+        ("USB","20DD","515C") => "北通鲲鹏40D 接收器候选（公开 USB ID；存在不等于已配对）",
         ("USB","3537","10FC") => "GameSir G7 Pro 天王星 8K，已知 2.4G 接收器型号（存在不等于体感已连接）",
         ("USB","3537","1004" or "109C") => "GameSir G7 Pro，已知 2.4G 接收器型号（存在不等于手柄配对）",
         ("BTHENUM" or "BTHLEDEVICE",_,_) => "Windows 蓝牙枚举节点（未确认与当前手柄绑定）",
@@ -64,6 +65,8 @@ internal static unsafe class InputDiagnosticInventory
         if(Regex.IsMatch(s,@"(?i)G7[ -]*Pro[ -]*8K|G7[ -]*Pro.*天王星")) return "GameSir G7 Pro 8K";
         if(Regex.IsMatch(s,@"(?i)G7[ -]*Pro"))return "GameSir G7 Pro";
         if(Regex.IsMatch(s,@"(?i)GameSir|盖世小鸡"))return "GameSir";
+        if(Regex.IsMatch(s,@"(?i)BTP[ -]*KP40|Kun[ -]*Peng[ -]*40|鲲鹏[ -]*40"))return "北通鲲鹏40（名称线索）";
+        if(Regex.IsMatch(s,@"(?i)Beitong|Betop|北通"))return "北通（名称线索）";
         if(Regex.IsMatch(s,@"(?i)Flydigi|Direwolf|IceWolf|Vader|飞智"))return "Flydigi";
         if(Regex.IsMatch(s,@"(?i)DualSense|DualShock|PlayStation"))return "PlayStation";
         if(Regex.IsMatch(s,@"(?i)Xbox|XInput|XUSB"))return "Xbox / XInput";
@@ -72,7 +75,7 @@ internal static unsafe class InputDiagnosticInventory
         return "未确认/未导出原始名称";
     }
     private static bool GameUsage(string u)=>u is "0001:0004" or "0001:0005" or "0001:0008";
-    private static bool VendorKnown(Id i)=>i.Vid is "3537" or "37D7" || (i.Vid=="04B4" && i.Pid=="2412");
+    private static bool VendorKnown(Id i)=>i.Vid is "3537" or "37D7" or "20BC" or "20DD" || (i.Vid=="04B4" && i.Pid=="2412");
     private static bool Candidate(Node n)
     {
         var id=ParseId(n.Id);
@@ -162,7 +165,7 @@ internal static unsafe class InputDiagnosticInventory
         return lines.ToArray();
     }
 
-    private static IEnumerable<Node> ReadNodes()
+    internal static IEnumerable<Node> ReadNodes()
     {
         const uint present=0x100;
         for(int retry=0;retry<2;retry++){
@@ -254,7 +257,7 @@ internal static unsafe class InputDiagnosticInventory
             foreach(var d in devices.Take((int)count).Where(x=>x.Type==2)){
                 var info=new RawInfo{Size=(uint)sizeof(RawInfo)};uint bytes=info.Size;
                 if(GetRawInputDeviceInfoW(d.Handle,0x2000000b,&info,ref bytes)==uint.MaxValue || info.Type!=2){unknown++;continue;}
-                if(!(info.Vendor is 0x3537 or 0x37D7 || info.Vendor==0x04B4 && info.Product==0x2412 || info.UsagePage==1 && info.Usage is 4 or 5 or 8))continue;
+                if(!(info.Vendor is 0x3537 or 0x37D7 or 0x20BC or 0x20DD || info.Vendor==0x04B4 && info.Product==0x2412 || info.UsagePage==1 && info.Usage is 4 or 5 or 8))continue;
                 string link="未确认";uint chars=0;
                 if(GetRawInputDeviceInfoW(d.Handle,0x20000007,null,ref chars)!=uint.MaxValue&&chars is >0 and <=32768){
                     char[] path=new char[chars];
@@ -327,14 +330,15 @@ internal static unsafe class InputDiagnosticInventory
         const string other=@"USB\VID_AAAA&PID_BBBB\test-user";
         const string keyboard=@"HID\VID_1234&PID_4567\test-user";
         const string known=@"USB\VID_3537&PID_1004\secret2";
+        const string betop=@"HID\VID_20DD&PID_515C&MI_01\secret-betop";
         Guid group=Guid.NewGuid();
         var x=new Inventory([new(root,null,group,"usbccgp","G7 Pro 8K secret-user",[],0),
             new(hid,root,group,"hidusb","custom private-user",["HID_DEVICE_UP:0001_U:0005"],0),
             new(other,null,Guid.Empty,"xusb22","custom private-user",[],null),
             new(keyboard,null,Guid.Empty,"hidusb","unknown",["HID_DEVICE_UP:0001_U:0006"],0),
-            new(known,null,Guid.NewGuid(),"dc1-controller","G7 Pro",[],0)]);
+            new(known,null,Guid.NewGuid(),"dc1-controller","G7 Pro",[],0),new(betop,null,Guid.NewGuid(),"hidusb","unrecognized private-name",["HID_DEVICE_UP:FF80_U:0001"],0)]);
         string text=string.Join("\n",x.Lines());
-        return x.Total==4 && text.Contains("PID=10FC")&&text.Contains("MI=01 COL=02")&&text.Contains("VID=AAAA PID=BBBB")&&text.Contains("PID=1004")&&
+        return x.Total==5 && text.Contains("PID=515C") && text.Contains("FF80:0001") && !text.Contains("private-name") && text.Contains("PID=10FC")&&text.Contains("MI=01 COL=02")&&text.Contains("VID=AAAA PID=BBBB")&&text.Contains("PID=1004")&&
             text.Contains("0001:0005")&&!text.Contains("PID=4567")&&!text.Contains("secret")&&!text.Contains("private-user")&&!text.Contains("test-user")&&
             !text.Contains(group.ToString())&& x.Link(@"\\?\HID#VID_3537&PID_10FC&MI_01&COL02#secret-child#{4d1e55b2-f16f-11cf-88cb-001111000030}").StartsWith("#")&&
             x.Link("unproven")=="未确认"&&new Inventory([]).Total==0&&ParseId(@"HID\UNRELATED\VID_3537&PID_10FC").Vid=="--";

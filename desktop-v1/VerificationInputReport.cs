@@ -23,6 +23,7 @@ internal static partial class Verification
         {
             var lab = new Profiles(Path.Combine(folder, "diag-"+Guid.NewGuid().ToString("N")));
             var recorder = new InputReport(lab);
+            Check(BetopMotionDiagnostic.VerifyFixtures(), "KP40: exact candidate IDs, USB ancestry, ambiguous targets, descriptor policy and privacy-preserving differential aggregate fixtures");
             Check(InputDiagnosticInventory.VerifyFixtures(), "All relevant USB/HID IDs, unknown model, multi-controller, no device, privacy and anonymous topology fixtures pass");
             Check(recorder.Preview(InputRunRoute.G7, null).Contains("本次打开软件尚未启动"), "No stale telemetry invented before clicking start");
             recorder.CapturePreflight(new HomeInputScan(

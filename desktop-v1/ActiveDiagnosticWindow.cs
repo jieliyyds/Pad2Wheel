@@ -35,8 +35,8 @@ internal sealed partial class MainWindow
         var dialog=Dialog("可选 · 输入动作检测",660,370);
         var body=(Canvas)dialog.Content;
         Add(body,Text("一次检测，按屏幕提示转动手柄、按扳机和按键。",19,strong:true),24,69,610,36);
-        Add(body,Text("先退出游戏；只保留本次要测的手柄。检测不会启动方向盘输出，也不会保存按键映射。仅把变化摘要写入报告，不记录逐帧数据。若检测到唯一 8K 接收器，体感项会使用现有临时心跳探测。",14,colors.Muted),24,112,610,65);
-        var status=Text("约 15–35 秒。普通手柄体感若尚未开启，只测可读按键；可在退出游戏后开启体感再试。不方便操作可跳过。",15);
+        Add(body,Text("先退出游戏；只保留本次要测的手柄。检测不会启动方向盘输出，也不会保存按键映射。仅保存变化摘要。北通鲲鹏40候选只读采样，不向设备发送命令；唯一 8K 接收器仍使用原有临时心跳探测。",14,colors.Muted),24,112,610,65);
+        var status=Text("约 15–35 秒。北通鲲鹏40用户请先停止方向盘输出，并关闭手机转向以免混淆。其他手柄若尚未开启体感，只测可读按键；可跳过。",15);
         Add(body,status,24,192,610,83);
         var cancel=new CancellationTokenSource();bool running=false,closePending=false;
         Button startButton=null,skipButton=null;
@@ -91,6 +91,13 @@ internal sealed partial class MainWindow
         {
             if(engine.Busy)return ["主动动作检测：体感程序已启动，本次未测。"];
             var scan=HomeInputScan.Read(token);
+            if(answer.Category==SupportCategory.Motion)
+            {
+                // Separate opt-in experiment; the route is read-only and never selects a
+                // steering or pedal provider. A matched candidate returns only evidence.
+                var betop=BetopMotionDiagnostic.TryRun(scan,phone!=null,prompt,token,()=>engine.Busy);
+                if(betop!=null)return betop;
+            }
             var selected=scan.G7();
             string[] motionEvidence=[];
             if(answer.Category==SupportCategory.Motion && scan.Complete && scan.Receivers is [{Product:0x10FC} eightK])
