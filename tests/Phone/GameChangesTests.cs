@@ -139,7 +139,7 @@ internal static partial class Verification
             if(OperatingSystem.IsWindows())
             {
                 string Put(string rel,string content="fixture")
-                { string path=Path.Combine(root,rel);Directory.CreateDirectory(Path.GetDirectoryName(path)!);File.WriteAllText(path,content);return path; }
+                { string path=Path.GetFullPath(Path.Combine(root,rel));Directory.CreateDirectory(Path.GetDirectoryName(path)!);File.WriteAllText(path,content);return path; }
                 string race=Put("Steam/steamapps/common/Assetto Corsa/acs.exe");
                 string menu=Put("Steam/steamapps/common/Assetto Corsa/AssettoCorsa.exe");
                 string xbox=Put("XboxGames/Forza Motorsport/Content/"+fmXbox);
