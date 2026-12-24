@@ -3,7 +3,7 @@ namespace G7Pro;
 // Deliberately absent from public validation builds. Never infer an address from a report or player input.
 internal static class SupportMailbox
 {
-    internal const string Recipient = null;
+    internal const string Recipient = "abu20@dotmail.com";
     internal static System.Uri Compose(string fixedRecipient)
     {
         if(string.IsNullOrEmpty(fixedRecipient) || !System.Text.RegularExpressions.Regex.IsMatch(fixedRecipient,
