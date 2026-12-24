@@ -131,5 +131,6 @@ jobs:
           path: |
             ${{ runner.temp }}/p2w-release-verification/*.txt
             ${{ runner.temp }}/p2w-release-verification/game-entry-*.png
+            ${{ runner.temp }}/p2w-release-verification/support-feedback-*.png
           if-no-files-found: ignore
           retention-days: 14
