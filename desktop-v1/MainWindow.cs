@@ -392,7 +392,7 @@ internal sealed partial class MainWindow : Window
             if(left>240)Canvas.SetLeft(control,left+120);
             else if(control.Width>221 && Canvas.GetTop(control)!=148)control.Width+=120;
         }
-        var share = Action("分享游戏配置…", () => OpenGameProfileShare(game), tip: "导出单独的游戏输入配置，仅本地保存 ZIP。");
+        var share = Action("分享游戏配置…", () => OpenGuidedCommunityShare(game), tip: "勾选已实际玩通的游戏，逐款核对后投稿。");
         Identify(share, "share-game-profile");
         Add(setup, share, 427, 9, 197, 36);
         var locate=Action("查找配置位置…",()=>OpenConfigLocations(game),tip:"自动发现玩家输入文件和安装资源；未验证模板不会写入。");

@@ -11,7 +11,7 @@ internal sealed partial class MainWindow
 {
     private bool openingGameProfileShare;
     internal Func<GameProfile,Window> VerifyShareWindow { get; set; }
-    private async void OpenGameProfileShare(GameProfile game)
+    private async void OpenGameProfileShare(GameProfile game,string preferredPath=null)
     {
         if(verifying && VerifyShareWindow!=null) { VerifyShareWindow(game).ShowDialog(); return; }
         if (openingGameProfileShare) return;
@@ -22,7 +22,9 @@ internal sealed partial class MainWindow
             try { files = await Task.Run(() => GameProfileShare.Discover(game)); }
             catch (Exception) { files = []; }
             if (closing) return;
-            ShowOwnedDimmed(GameProfileShareDialog(game, files));
+            if(preferredPath!=null&&GameConfigLocations.Safe(preferredPath)&&File.Exists(preferredPath))
+                files=files.Append(GameProfileShare.Manual(game,preferredPath)).DistinctBy(x=>x.Path,StringComparer.OrdinalIgnoreCase).ToArray();
+            ShowOwnedDimmed(GameProfileShareDialog(game,files,privateOnly:true,preferredPath:preferredPath));
         }
         finally { openingGameProfileShare = false; }
     }
@@ -30,9 +32,9 @@ internal sealed partial class MainWindow
     // Fixture delegates only substitute local file pickers; production UI still
     // performs the exact preview, consent and write operations exercised by tests.
     internal Window GameProfileShareDialog(GameProfile game, GameProfileShare.Candidate[] files,
-        Func<string> chooseFixture = null, Func<string> saveFixture = null)
+        Func<string> chooseFixture = null, Func<string> saveFixture = null,bool privateOnly=false,string preferredPath=null)
     {
-        var dialog=Dialog("分享游戏输入配置", 740, 760);
+        var dialog=Dialog(privateOnly?"私下导出游戏输入配置":"分享游戏输入配置", 740, privateOnly?610:760);
         var body=(Canvas)dialog.Content;
         Add(body,Text(game.Name+" · 先在游戏内完成绑定并保存，完全退出游戏后再导出。",15,strong:true),24,65,692,34);
         Add(body,Text(GameProfileShare.Guidance(game),13,colors.Muted),24,102,692,53);
@@ -94,6 +96,7 @@ internal sealed partial class MainWindow
         GameProfileShare.Snapshot snapshot=null;
         var issue=Action("打开 GitHub 投稿页",() =>
         {
+            if(privateOnly)return;
             // No query parameters, IDs, file paths, credentials or attachment data leave the app.
             if(MessageBox.Show(dialog,"GitHub 公开附件在拖入网页时即上传。请确认 ZIP 仅含愿意公开的配置，不含个人信息。现在只打开投稿页，不上传。","打开公开投稿页",MessageBoxButton.OKCancel,MessageBoxImage.Warning)!=MessageBoxResult.OK)return;
             string url="https://github.com/jieliyyds/Pad2Wheel/issues/new?title="+Uri.EscapeDataString("[配置投稿] 游戏名称 / 平台")+"&body="+Uri.EscapeDataString("请附上刚才导出的社区投稿 ZIP。\n此配置是玩家自报可用，等待维护者审核，不是官方模板。");
@@ -105,7 +108,7 @@ internal sealed partial class MainWindow
         GameProfileShare.CommunityMetadata Metadata()=>new(platform.SelectedItem as string,version.Text.Trim(),played.IsChecked==true);
         void Save(bool community)
         {
-            if(snapshot==null || consent.IsChecked!=true)return;
+            if(snapshot==null || consent.IsChecked!=true || privateOnly&&community)return;
             try
             {
                 var metadata=community ? Metadata():null;
@@ -139,7 +142,7 @@ internal sealed partial class MainWindow
         {
             save.IsEnabled=snapshot!=null && consent.IsChecked==true;
             communitySave.IsEnabled=false;
-            if(!save.IsEnabled)return;
+            if(!save.IsEnabled||privateOnly)return;
             try{snapshot.CheckCommunity(Metadata());communitySave.IsEnabled=true;}catch(InvalidOperationException){}
         }
         AutomationProperties.SetName(save,"导出游戏输入配置 ZIP");
@@ -168,7 +171,19 @@ internal sealed partial class MainWindow
             }
             catch(Exception error){note.Text=ConfigError(error);preview.Text="未通过验证，不可导出。";}
         };
-        if(files.Length==1) choices.SelectedIndex=0;
+        if(privateOnly)
+        {
+            // The public path is exclusively the guided, verified-play batch flow.
+            foreach(FrameworkElement child in body.Children)
+                if(Canvas.GetTop(child)>=538)child.Visibility=Visibility.Collapsed;
+            Add(body,Text("只保存本地 ZIP；请核对内容后私下交给开发者。不会自动发送。",12,colors.Muted),24,540,692,24);
+            save.Visibility=Visibility.Visible; Canvas.SetTop(save,565);Canvas.SetLeft(save,530);
+            var close=Action("取消",dialog.Close);Add(body,close,24,565,100,36);
+            communitySave.IsEnabled=false;issue.IsEnabled=false;
+        }
+        if(preferredPath!=null)choices.SelectedItem=((IEnumerable<GameProfileShare.Candidate>)choices.ItemsSource)
+            .FirstOrDefault(x=>x.Path.Equals(preferredPath,StringComparison.OrdinalIgnoreCase));
+        else if(files.Length==1) choices.SelectedIndex=0;
         return dialog;
     }
 }

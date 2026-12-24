@@ -182,6 +182,25 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
         internal static long Millis(long at) => (long)(at * (1000.0 / Stopwatch.Frequency));
     }
 
+    private static int PeerCause(WebSocket socket)
+    {
+        int peer = (int)(socket.CloseStatus ?? WebSocketCloseStatus.Empty);
+        return peer is 1000 or >= 4201 and <= 4207 ? peer : 1006;
+    }
+
+    private static bool TransportFailure(Exception e) =>
+        e is WebSocketException or IOException or OperationCanceledException or InvalidOperationException;
+
+    // Reads may still be pending when a protocol deadline expires. .NET permits
+    // CloseOutputAsync during a receive, but cancelling the receive would abort
+    // the entire WebSocket, preventing transmission of our close code.
+    private static void ObserveFault(Task task)
+    {
+        if (task != null)
+            _ = task.ContinueWith(t => { _ = t.Exception; }, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
     private async Task Serve(HttpContext context)
     {
         var r = context.Request;
@@ -204,182 +223,221 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
 
         using var socket = await context.WebSockets.AcceptWebSocketAsync();
         using var token = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, context.RequestAborted);
+        using var producerStop = new CancellationTokenSource();
         bool owns = false;
-        long pairedAt = 0, lastRx = 0, lastMotion = 0, waitingSince = 0, waitingForSync = 0;
+        long pairedAt = 0, lastRx = 0, lastMotion = 0;
+        Task send = null;
+        Task<ValueWebSocketReceiveResult> receive = null;
+        RemoteCenter press = null;
         int cause = 1006;
         double echoAge = -1, sensorGap = -1;
         try
         {
             var data = new byte[1024];
-            token.CancelAfter(5000);
-            var hello = await ReadMessage(socket, data, token.Token);
-            if (!hello.EndOfMessage || hello.MessageType != WebSocketMessageType.Text) return;
-            string supplied = System.Text.Encoding.UTF8.GetString(data, 0, hello.Count);
-            bool byPin = supplied.Length == 8 && Volatile.Read(ref pinUsed) == 0 &&
-                Interlocked.Increment(ref attempts) <= 5 && supplied == PairCode;
-            if (!(supplied == key || byPin) || Interlocked.CompareExchange(ref occupied, 1, 0) != 0)
+            // Only an unauthenticated handshake may abort its own socket on timeout.
+            // After pairing, the protocol deadline must not cancel a WebSocket operation.
+            using (var authDeadline = CancellationTokenSource.CreateLinkedTokenSource(token.Token))
             {
-                await socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, "pairing", token.Token);
-                return;
-            }
-            owns = true;
-            Interlocked.Exchange(ref pinUsed, 1);
-            pairedAt = Stopwatch.GetTimestamp();
-            if (steering) Input.Interrupt();
-            await socket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(new { key, steering, dashboard }),
-                WebSocketMessageType.Text, true, token.Token);
-            RemoteCenter press = null;
-            var feedback = new Feedback { ResumeAfter = pairedAt };
-            var send = SendDashboard(socket, token.Token, feedback, () => Volatile.Read(ref press));
-            try
-            {
-                long lastSeq = 0;
-                double lastTime = -1, lastAngle = 0;
-                long lastCenter = 0, lastEcho = 0, lastId = 0;
-                while (!send.IsCompleted && socket.State == WebSocketState.Open)
+                authDeadline.CancelAfter(5000);
+                var hello = await ReadMessage(socket, data, authDeadline.Token);
+                if (!hello.EndOfMessage || hello.MessageType != WebSocketMessageType.Text) return;
+                string supplied = System.Text.Encoding.UTF8.GetString(data, 0, hello.Count);
+                bool byPin = supplied.Length == 8 && Volatile.Read(ref pinUsed) == 0 &&
+                    Interlocked.Increment(ref attempts) <= 5 && supplied == PairCode;
+                if (!(supplied == key || byPin) || Interlocked.CompareExchange(ref occupied, 1, 0) != 0)
                 {
-                    waitingSince = Stopwatch.GetTimestamp();
-                    waitingForSync = feedback.Hold;
-                    int remaining = waitingForSync == 0 ? 2000 : 2000 - (int)Feedback.Millis(waitingSince - waitingForSync);
-                    if (remaining <= 0) { cause = 4101; break; }
-                    token.CancelAfter(remaining);
-                    var msg = await ReadMessage(socket, data, token.Token);
-                    long now = Stopwatch.GetTimestamp();
-                    if (msg.MessageType == WebSocketMessageType.Close)
-                    {
-                        int peer = (int)(socket.CloseStatus ?? WebSocketCloseStatus.Empty);
-                        cause = peer is 1000 or >= 4201 and <= 4207 ? peer : 1006;
-                        break;
-                    }
-                    if (!msg.EndOfMessage || msg.MessageType != WebSocketMessageType.Text)
-                    { cause = 4107; break; }
-                    lastRx = now;
-                    var packet = JsonSerializer.Deserialize<double[]>(data.AsSpan(0, msg.Count));
-                    if (packet == null || packet.Length < 2 || !double.IsFinite(packet[0]) || packet[0] < 0 ||
-                        packet[0] > 9007199254740991L) { cause = 4107; break; }
-                    long echo = (long)packet[0];
-                    double ahead = now * (1000.0 / Stopwatch.Frequency) - echo;
-                    echoAge = ahead;
-                    if (echo == 0 || (lastEcho == 0 && ahead >= 250)) { cause = 4101; break; }
-                    if (echo < lastEcho || ahead < -1 || echo > feedback.LastSent) { cause = 4102; break; }
-                    long hold = feedback.Hold;
-                    if (hold != 0 && Frame.Seconds(now, hold) >= 2) { cause = 4101; break; }
-                    bool clientPaused = packet.Length == 2 && packet[1] == -1;
-                    if ((clientPaused || ahead >= 250) && hold == 0)
-                    {
-                        hold = now;
-                        Volatile.Write(ref feedback.ProbeMs, 0);
-                        Volatile.Write(ref feedback.HoldAt, hold);
-                        press?.Cancel();
-                        if (steering) Input.Interrupt();
-                        Volatile.Write(ref ping, -1);
-                        long sent = feedback.LastSent;
-                        long motionAge = lastMotion == 0 ? -1 : Feedback.Millis(now - lastMotion);
-                        Diagnostics.Write($"phone paused code={(clientPaused ? 4203 : 4101)} echoAgeMs={ahead:F0} reused={lastEcho == echo} " +
-                            $"lastMotionMs={motionAge} sensorGapMs={sensorGap:F0} lastSendMs={Feedback.Millis(now) - sent} " +
-                            $"newerStatusMs={sent - echo} packetFields={packet.Length}");
-                    }
-                    // Require a new round trip generated AFTER the pause. Frames still in
-                    // flight cannot resume the old state, and a center command is not a probe.
-                    if (clientPaused) continue;
-                    bool centerPacket = packet.Length is 2 or 3 && packet[1] == 1;
-                    bool blocked = hold != 0;
-                    long probe = Volatile.Read(ref feedback.ProbeMs);
-                    if (blocked && !centerPacket && ahead < 250 && probe > Feedback.Millis(hold) && echo >= probe)
-                    {
-                        Volatile.Write(ref feedback.ResumeAfter, now);
-                        Volatile.Write(ref feedback.HoldAt, 0);
-                        blocked = false;
-                        Diagnostics.Write($"phone synchronized afterMs={Feedback.Millis(now - hold)} steering={steering}");
-                    }
-                    if (!blocked && echo != lastEcho)
-                    {
-                        Volatile.Write(ref ping, Math.Max(0, (int)Math.Round(ahead)));
-                        lastEcho = echo;
-                    }
-                    if (packet.Length == 2 && packet[1] == 0) continue;
-                    if (centerPacket)
-                    {
-                        if (!dashboard) continue;
-                        // Accept the previous page's two-field press. New pages correlate
-                        // each result and never replay an unacknowledged request.
-                        double raw = packet.Length == 2 ? lastId + 1 : packet[2];
-                        if (!double.IsFinite(raw) || raw != Math.Truncate(raw) || raw < 1 || raw > 9007199254740991L) { cause = 4107; break; }
-                        if (raw <= lastId) continue;
-                        lastId = (long)raw;
-                        if (blocked) continue;
-                        var view = snapshot();
-                        var next = new RemoteCenter(lastId, now, token.Token, view.CenterEpoch);
-                        Interlocked.Exchange(ref press, next)?.Cancel();
-                        if (lastCenter != 0 && Frame.Seconds(now, lastCenter) < .4) next.Cancel("cooldown");
-                        else if (!view.Running) next.Cancel("stopped");
-                        else if (!view.Fresh || steering && (view.FrameAt < feedback.Gate || Input.Diagnostic == null)) next.Cancel("input");
-                        else
-                        {
-                            lastCenter = now;
-                            dashboardCenter(next);
-                        }
-                        continue;
-                    }
-                    if (!steering || packet.Length != 11 || packet[1] != Math.Truncate(packet[1])) { cause = 4107; break; }
-                    var frame = new PhoneSample((long)packet[1], packet[2], packet[3],
-                        new(packet[4], packet[5], packet[6]), new(packet[7], packet[8], packet[9]), now, packet[10], pairedAt);
-                    if (!double.IsFinite(frame.DispatchMs) || frame.DispatchMs is < -1 or >= 250) { cause = 4103; break; }
-                    if (!frame.Valid || frame.Sequence <= lastSeq || frame.Time <= lastTime) { cause = 4104; break; }
-                    if (lastSeq > 0)
-                    {
-                        double dt = frame.Time - lastTime;
-                        sensorGap = dt;
-                        if (dt >= 250) { cause = 4105; break; }
-                        if (Math.Abs(frame.Angle - lastAngle) > 3 + 2.5 * dt) { cause = 4106; break; }
-                    }
-                    // Validate sequence and motion continuity even while blocked, without
-                    // feeding stale samples or refreshing the motor watchdog.
-                    lastSeq = frame.Sequence;
-                    lastTime = frame.Time;
-                    lastAngle = frame.Angle;
-                    if (blocked) continue;
-                    lastMotion = now;
-                    Input.Offer(frame);
+                    await socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, "pairing", authDeadline.Token);
+                    return;
                 }
+                owns = true;
+                Interlocked.Exchange(ref pinUsed, 1);
+                pairedAt = Stopwatch.GetTimestamp();
+                if (steering) Input.Interrupt();
+                await socket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(new { key, steering, dashboard }),
+                    WebSocketMessageType.Text, true, authDeadline.Token);
             }
-            finally
+
+            var feedback = new Feedback { ResumeAfter = pairedAt };
+            send = SendDashboard(socket, producerStop.Token, feedback, () => Volatile.Read(ref press));
+            long lastSeq = 0;
+            double lastTime = -1, lastAngle = 0;
+            long lastCenter = 0, lastEcho = 0, lastId = 0;
+            while (socket.State == WebSocketState.Open)
             {
-                press?.Cancel();
-                token.Cancel();
-                try { await send; }
-                catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+                token.Token.ThrowIfCancellationRequested();
+                long waitingSince = Stopwatch.GetTimestamp();
+                long waitingForSync = feedback.Hold;
+                double remaining = waitingForSync == 0 ? 2000 : 2000 - Frame.Seconds(waitingSince, waitingForSync) * 1000;
+                if (remaining <= 0) { cause = 4101; break; }
+
+                // One receive, including all fragments, with an application-level
+                // deadline. A completed peer close / transport fault is not a timeout.
+                receive = ReadMessage(socket, data, CancellationToken.None).AsTask();
+                try
+                {
+                    await Task.WhenAny(receive, send).WaitAsync(TimeSpan.FromMilliseconds(Math.Ceiling(remaining)), token.Token);
+                }
+                catch (TimeoutException)
+                {
+                    token.Token.ThrowIfCancellationRequested();
+                    if (!receive.IsCompleted && !send.IsCompleted && socket.State == WebSocketState.Open)
+                    { cause = waitingForSync == 0 ? 4108 : 4101; break; }
+                }
+                if (!receive.IsCompleted) { cause = PeerCause(socket); break; }
+                var msg = await receive;
+                receive = null;
+                long now = Stopwatch.GetTimestamp();
+                if (msg.MessageType == WebSocketMessageType.Close)
+                { cause = PeerCause(socket); break; }
+                token.Token.ThrowIfCancellationRequested();
+                if (send.IsCompleted) { cause = PeerCause(socket); break; }
+                if (Frame.Seconds(now, waitingForSync == 0 ? waitingSince : waitingForSync) >= 2)
+                { cause = waitingForSync == 0 ? 4108 : 4101; break; }
+                if (!msg.EndOfMessage || msg.MessageType != WebSocketMessageType.Text)
+                { cause = 4107; break; }
+                lastRx = now;
+                var packet = JsonSerializer.Deserialize<double[]>(data.AsSpan(0, msg.Count));
+                if (packet == null || packet.Length < 2 || !double.IsFinite(packet[0]) || packet[0] < 0 ||
+                    packet[0] > 9007199254740991L) { cause = 4107; break; }
+                long echo = (long)packet[0];
+                double ahead = now * (1000.0 / Stopwatch.Frequency) - echo;
+                echoAge = ahead;
+                if (echo == 0 || (lastEcho == 0 && ahead >= 250)) { cause = 4101; break; }
+                if (echo < lastEcho || ahead < -1 || echo > feedback.LastSent) { cause = 4102; break; }
+                long hold = feedback.Hold;
+                if (hold != 0 && Frame.Seconds(now, hold) >= 2) { cause = 4101; break; }
+                bool clientPaused = packet.Length == 2 && packet[1] == -1;
+                if ((clientPaused || ahead >= 250) && hold == 0)
+                {
+                    hold = now;
+                    Volatile.Write(ref feedback.ProbeMs, 0);
+                    Volatile.Write(ref feedback.HoldAt, hold);
+                    press?.Cancel();
+                    if (steering) Input.Interrupt();
+                    Volatile.Write(ref ping, -1);
+                    long sent = feedback.LastSent;
+                    long motionAge = lastMotion == 0 ? -1 : Feedback.Millis(now - lastMotion);
+                    Diagnostics.Write($"phone paused code={(clientPaused ? 4203 : 4101)} echoAgeMs={ahead:F0} reused={lastEcho == echo} " +
+                        $"lastMotionMs={motionAge} sensorGapMs={sensorGap:F0} lastSendMs={Feedback.Millis(now) - sent} " +
+                        $"newerStatusMs={sent - echo} packetFields={packet.Length}");
+                }
+                // Require a new round trip generated AFTER the pause. Frames still in
+                // flight cannot resume the old state, and a center command is not a probe.
+                if (clientPaused) continue;
+                bool centerPacket = packet.Length is 2 or 3 && packet[1] == 1;
+                bool blocked = hold != 0;
+                long probe = Volatile.Read(ref feedback.ProbeMs);
+                if (blocked && !centerPacket && ahead < 250 && probe > Feedback.Millis(hold) && echo >= probe)
+                {
+                    Volatile.Write(ref feedback.ResumeAfter, now);
+                    Volatile.Write(ref feedback.HoldAt, 0);
+                    blocked = false;
+                    Diagnostics.Write($"phone synchronized afterMs={Feedback.Millis(now - hold)} steering={steering}");
+                }
+                if (!blocked && echo != lastEcho)
+                {
+                    Volatile.Write(ref ping, Math.Max(0, (int)Math.Round(ahead)));
+                    lastEcho = echo;
+                }
+                if (packet.Length == 2 && packet[1] == 0) continue;
+                if (centerPacket)
+                {
+                    if (!dashboard) continue;
+                    // Accept the previous page's two-field press. New pages correlate
+                    // each result and never replay an unacknowledged request.
+                    double raw = packet.Length == 2 ? lastId + 1 : packet[2];
+                    if (!double.IsFinite(raw) || raw != Math.Truncate(raw) || raw < 1 || raw > 9007199254740991L) { cause = 4107; break; }
+                    if (raw <= lastId) continue;
+                    lastId = (long)raw;
+                    if (blocked) continue;
+                    var view = snapshot();
+                    var next = new RemoteCenter(lastId, now, token.Token, view.CenterEpoch);
+                    Interlocked.Exchange(ref press, next)?.Cancel();
+                    if (lastCenter != 0 && Frame.Seconds(now, lastCenter) < .4) next.Cancel("cooldown");
+                    else if (!view.Running) next.Cancel("stopped");
+                    else if (!view.Fresh || steering && (view.FrameAt < feedback.Gate || Input.Diagnostic == null)) next.Cancel("input");
+                    else
+                    {
+                        lastCenter = now;
+                        dashboardCenter(next);
+                    }
+                    continue;
+                }
+                if (!steering || packet.Length != 11 || packet[1] != Math.Truncate(packet[1])) { cause = 4107; break; }
+                var frame = new PhoneSample((long)packet[1], packet[2], packet[3],
+                    new(packet[4], packet[5], packet[6]), new(packet[7], packet[8], packet[9]), now, packet[10], pairedAt);
+                if (!double.IsFinite(frame.DispatchMs) || frame.DispatchMs is < -1 or >= 250) { cause = 4103; break; }
+                if (!frame.Valid || frame.Sequence <= lastSeq || frame.Time <= lastTime) { cause = 4104; break; }
+                if (lastSeq > 0)
+                {
+                    double dt = frame.Time - lastTime;
+                    sensorGap = dt;
+                    if (dt >= 250) { cause = 4105; break; }
+                    if (Math.Abs(frame.Angle - lastAngle) > 3 + 2.5 * dt) { cause = 4106; break; }
+                }
+                // Validate sequence and motion continuity even while blocked, without
+                // feeding stale samples or refreshing the motor watchdog.
+                lastSeq = frame.Sequence;
+                lastTime = frame.Time;
+                lastAngle = frame.Angle;
+                if (blocked) continue;
+                token.Token.ThrowIfCancellationRequested();
+                lastMotion = now;
+                Input.Offer(frame);
             }
         }
         catch (JsonException) { cause = 4107; }
         catch (OperationCanceledException)
-        {
-            if (lifetime.IsCancellationRequested) cause = 4109;
-            else if (waitingForSync != 0 && Frame.Seconds(Stopwatch.GetTimestamp(), waitingForSync) >= 1.99) cause = 4101;
-            else if (waitingSince != 0 && Frame.Seconds(Stopwatch.GetTimestamp(), waitingSince) >= 1.99) cause = 4108;
-        }
-        catch (Exception error) when (error is WebSocketException or IOException) { }
+        { cause = lifetime.IsCancellationRequested ? 4109 : PeerCause(socket); }
+        catch (Exception error) when (TransportFailure(error))
+        { cause = PeerCause(socket); }
         finally
         {
             if (owns)
             {
+                // No more packets can reach Input.Offer after this point. Revoke
+                // input and pending center before waiting for a congested sender,
+                // sending a close frame, or touching diagnostic storage.
                 if (steering) Input.Interrupt();
+                press?.Cancel();
                 long now = Stopwatch.GetTimestamp();
                 long Age(long at) => at == 0 ? -1 : (long)(Frame.Seconds(now, at) * 1000);
-                if (lifetime.IsCancellationRequested) cause = 4109;
+                if (cause == 1006 && lifetime.IsCancellationRequested) cause = 4109;
                 lastDisconnect = $"{Describe(cause)}（{cause}）";
                 Volatile.Write(ref ping, -1);
                 Volatile.Write(ref occupied, 0);
-                // Neutralize input and release ownership before any diagnostic I/O.
-                Diagnostics.Write($"phone closed code={cause} steering={steering} durationMs={Age(pairedAt)} " +
-                    $"lastRxMs={Age(lastRx)} lastMotionMs={Age(lastMotion)} echoAgeMs={echoAge:F0} sensorGapMs={sensorGap:F0}");
-                if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+                token.Cancel();
+                producerStop.Cancel();
+
+                // Cancel the dashboard timer, not its WebSocket I/O. Never let
+                // the sender's cleanup exception replace a chosen close reason.
+                bool drained = true, closeSent = false;
+                if (send != null)
                 {
-                    using var limit = new CancellationTokenSource(150);
-                    var status = cause is >= 4101 and <= 4109 ? (WebSocketCloseStatus)cause : WebSocketCloseStatus.NormalClosure;
-                    try { await socket.CloseOutputAsync(status, "", limit.Token); }
-                    catch (Exception error) when (error is WebSocketException or OperationCanceledException or IOException or InvalidOperationException) { }
+                    try { await send.WaitAsync(TimeSpan.FromMilliseconds(250)); }
+                    catch (TimeoutException) { drained = send.IsCompleted; }
+                    catch (Exception) { } // Await observes the producer fault.
                 }
+                if (drained && cause != 1006 && (socket.State is WebSocketState.Open or WebSocketState.CloseReceived))
+                {
+                    using var limit = new CancellationTokenSource(250);
+                    var status = cause is >= 4101 and <= 4109 ? (WebSocketCloseStatus)cause : WebSocketCloseStatus.NormalClosure;
+                    try { await socket.CloseOutputAsync(status, "", limit.Token); closeSent = true; }
+                    catch (Exception error) when (TransportFailure(error)) { }
+                }
+                // Give an already outstanding read a brief chance to finish
+                // the peer close handshake. It is never consumed as input.
+                if (closeSent && receive != null)
+                {
+                    try { await receive.WaitAsync(TimeSpan.FromMilliseconds(250)); }
+                    catch (Exception error) when (TransportFailure(error) || error is TimeoutException) { }
+                }
+                if (!drained || receive is { IsCompleted: false }) socket.Abort();
+                ObserveFault(send);
+                ObserveFault(receive);
+                Diagnostics.Write($"phone closed code={cause} steering={steering} durationMs={Age(pairedAt)} " +
+                    $"lastRxMs={Age(lastRx)} lastMotionMs={Age(lastMotion)} echoAgeMs={echoAge:F0} sensorGapMs={sensorGap:F0} " +
+                    $"closeOutputSent={closeSent}");
             }
         }
     }
@@ -401,6 +459,7 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(50));
         do
         {
+            token.ThrowIfCancellationRequested();
             var view = snapshot();
             // The engine snapshot can still belong to the previous socket on the first tick.
             // Never show that angle or enable the button until this connection supplies a frame.
@@ -425,7 +484,10 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
                 hz = Math.Round(view.InputRate), ping = Ping, ready = view.Fresh && view.Stage == 4,
                 running = view.Running, live = view.Live, stage = view.Stage, fresh = view.Fresh
             });
-            await socket.SendAsync(bytes, WebSocketMessageType.Text, true, token);
+            token.ThrowIfCancellationRequested();
+            // Cancelling a pending SendAsync also aborts the socket in .NET.
+            // The owner bounds the drain and aborts only if it cannot finish.
+            await socket.SendAsync(bytes, WebSocketMessageType.Text, true, CancellationToken.None);
         } while (await timer.WaitForNextTickAsync(token));
     }
 }

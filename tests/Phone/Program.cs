@@ -58,6 +58,7 @@ namespace G7Pro
                 await BrowserFixture(dashboard: args[0] == "--browser-fixture");
                 return;
             }
+            if (args is ["--phone-wss-race"]) { await TestWssRace(); return; }
             if (args is ["--phone-steering-only"])
             {
                 List<string> phoneProof = [];

@@ -51,7 +51,10 @@ internal sealed partial class MainWindow
             if(players.Length==1)list.SelectedItem=players[0];
             Add(body,copy,24,400,170,38);
             Add(body,open,207,400,170,38);
-            Add(body,Action("手动选择并分享…",()=>{dialog.Close();OpenGameProfileShare(game);}),390,400,170,38);
+            Add(body,Action("手动选择并分享…",()=>{
+                string path=list.SelectedItem is GameConfigLocations.Location l&&l.Player&&GameConfigLocations.Safe(l.Path)&&File.Exists(l.Path)?l.Path:null;
+                dialog.Close();OpenGameProfileShare(game,path);
+            },tip:"仅私下导出本地 ZIP；所选玩家输入文件会带入预览，不会提交公开投稿。"),390,400,170,38);
             Add(body,Action("关闭",()=>dialog.Close()),656,400,170,38);
             if(verifying)VerifyLocationOpened?.Invoke(dialog);
             ShowOwnedDimmed(dialog);

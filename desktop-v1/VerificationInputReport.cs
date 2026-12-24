@@ -153,11 +153,129 @@ internal static partial class Verification
                 Check(fileVersion.StartsWith($"{info.FileMajorPart}.{info.FileMinorPart}.{info.FileBuildPart}.{info.FilePrivatePart}")&&!fileVersion.Contains(lab.Root),
                     "Reads only numeric version parts from explicitly selected supported local file; never executes it");
             }
+            // Real control trees from the actual feedback dialog. No email app or driver is started.
+            string Id(DependencyObject item)=>System.Windows.Automation.AutomationProperties.GetAutomationId(item);
+            Button Next(Window w)=>Walk(w).OfType<Button>().Single(b=>Id(b)=="support-feedback-next");
+            RadioButton Category(Window w,SupportCategory id)=>Walk(w).OfType<RadioButton>().Single(b=>Id(b)=="support-category-"+id);
+            RadioButton Observation(Window w,SupportObservation id)=>Walk(w).OfType<RadioButton>().Single(b=>Id(b)=="support-observation-"+id);
+            ComboBox Combo(Window w,string id)=>Walk(w).OfType<ComboBox>().Single(b=>Id(b)==id);
+            SupportAnswer accepted=null;
+            var survey=win.VerifySupportSurveyWindow(a=>accepted=a);
+            Check(SupportSurvey.Topics.Count==7 && !Next(survey).IsEnabled &&
+                !Walk(survey).OfType<RadioButton>().Any(b=>b.IsChecked==true),"Feedback does not assume a category or issue");
+            Next(survey).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(accepted==null,"No default or invisible category can advance");
+            RenderSupportDialog(survey,folder,"support-feedback-01-empty.png");
+            Category(survey,SupportCategory.Game).IsChecked=true;
+            Observation(survey,SupportObservation.InvalidConfig).IsChecked=true;
+            Combo(survey,"support-feedback-game").SelectedValue="fh5";
+            Combo(survey,"support-feedback-platform").SelectedValue=GamePlatform.Xbox;
+            RenderSupportDialog(survey,folder,"support-feedback-02-game.png");
+            Category(survey,SupportCategory.Device).IsChecked=true;
+            Check(Walk(survey).OfType<RadioButton>().Count(b=>Id(b).StartsWith("support-category-")&&b.IsChecked==true)==1&&
+                Observation(survey,SupportObservation.Unknown).IsChecked==true &&
+                !Walk(survey).OfType<RadioButton>().Any(b=>Id(b)=="support-observation-InvalidConfig") &&
+                Combo(survey,"support-feedback-game").SelectedIndex==0,
+                "Main choices are mutually exclusive; switching resets old issue details and game/platform choices");
+            Walk(survey).OfType<Button>().Single(b=>Equals(b.Content,"取消")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(accepted==null,"Cancel feedback does not collect or save a report");
+
+            // Exercise every category, actual radio group, and conditional choices; exported text distinguishes self report from probe.
+            foreach(var topic in SupportSurvey.Topics)
+            {
+                accepted=null;
+                var entry=win.VerifySupportSurveyWindow(a=>accepted=a);
+                Category(entry,topic.Id).IsChecked=true;
+                Check(Next(entry).IsEnabled&&Observation(entry,SupportObservation.Unknown).IsChecked==true,
+                    topic.Id+" can proceed even if detail is unknown");
+                foreach(var choice in topic.Choices)
+                {
+                    Observation(entry,choice.Id).IsChecked=true;
+                    Check(Walk(entry).OfType<RadioButton>().Count(b=>Id(b).StartsWith("support-observation-")&&b.IsChecked==true)==1,
+                        topic.Id+" "+choice.Id+" observation is exclusive");
+                }
+                if(topic.GameContext)
+                {
+                    Combo(entry,"support-feedback-game").SelectedValue="fh5";
+                    Combo(entry,"support-feedback-platform").SelectedValue=GamePlatform.Xbox;
+                }
+                Next(entry).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(accepted is not null && accepted.Category==topic.Id && accepted.Observation==topic.Choices.Last().Id&&
+                    (topic.GameContext?accepted.GameId=="fh5"&&accepted.Platform==GamePlatform.Xbox:accepted.GameId==null&&accepted.Platform==GamePlatform.Unknown),
+                    topic.Id+" answers are carried with only appropriate fixed optional fields");
+                string[] knownEvidence=["PnP 相关候选节点：1","XInput 槽位 0：已找到","GameInput v3：读取失败",
+                    "vJoy：状态不可读","HidHide：规则不可读","本次实时检测尚未全部结束（超时）"];
+                var report=win.VerifyInputReportWindow(_=>{},knownEvidence,answer:accepted);
+                string body=Walk(report).OfType<TextBox>().Single().Text;
+                Check(body.Contains("玩家反馈（由玩家选择，不是软件检测结果）")&&body.Contains("["+topic.Id+"]")&&
+                    body.Contains("["+accepted.Observation+"]")&&body.Contains("相关自动检测摘要")&&
+                    body.Contains("本次实时检测尚未全部结束")&&body.Contains("HidHide：规则不可读")&&
+                    body.Contains("游戏版本：未知")&&!body.Contains(secret),
+                    topic.Id+" includes answers, relevant auto evidence, and complete partial results, with unknown version intact");
+                if(topic.GameContext)
+                    Check(body.Contains("反馈所指游戏（玩家自述）：地平线 5")&&body.Contains("反馈所指平台（玩家自述）：Xbox App / 微软商店")&&
+                        body.Contains("反馈所指游戏的文件版本（仅查已保存的同平台游戏路径）：未知"),
+                        topic.Id+" game/platform claims are separate from actual configured/detected information");
+                if(topic.Id==SupportCategory.Device)Check(body.Contains("相关自动检测摘要")&&body.Contains("XInput 槽位 0：已找到"),"Device triage highlights available interface evidence");
+                if(topic.Id==SupportCategory.Game)Check(body.Contains("驱动写入：")&&body.Contains("不等于游戏读取"),"Game triage preserves actual driver/game distinction");
+                if(topic.Id==SupportCategory.Isolation)Check(body.Contains("HidHide：规则不可读"),"Isolation triage keeps a failed driver query instead of inventing rules");
+                report.Close();
+            }
+            var invalid=SupportSurvey.Normalize(new(SupportCategory.Device,SupportObservation.InvalidConfig,secret,(GamePlatform)999));
+            Check(invalid is {Observation:SupportObservation.Unknown,GameId:null,Platform:GamePlatform.Unknown}&&
+                !string.Join("\n",SupportSurvey.Lines(new(SupportCategory.Game,SupportObservation.InvalidConfig,secret,(GamePlatform)999))).Contains(secret),
+                "Cross-category, arbitrary game metadata and invalid enum inputs cannot leak or alter report meaning");
+            // Returned draft reopens at the same selection; editing requires a new frozen report.
+            var originalAnswer=new SupportAnswer(SupportCategory.Game,SupportObservation.InvalidConfig,"fh5",GamePlatform.Xbox);
+            var restored=win.VerifySupportSurveyWindow(_=>{},originalAnswer);
+            Check(Category(restored,SupportCategory.Game).IsChecked==true&&Observation(restored,SupportObservation.InvalidConfig).IsChecked==true&&
+                (string)Combo(restored,"support-feedback-game").SelectedValue=="fh5"&&
+                Equals(Combo(restored,"support-feedback-platform").SelectedValue,GamePlatform.Xbox),
+                "Return to questionnaire restores only previously accepted finite choices");restored.Close();
+            bool revised=false;
+            var previewToRevise=win.VerifyInputReportWindow(_=>{},evidence,answer:originalAnswer,revise:()=>revised=true);
+            RenderSupportDialog(previewToRevise,folder,"support-feedback-03-preview.png");
+            Walk(previewToRevise).OfType<Button>().Single(b=>Equals(b.Content,"返回修改选择")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(revised,"Returning from preview makes a new report necessary");
+            int guidedSaves=0,guidedLaunches=0;string guidedSaved=null;Uri guidedUri=null;bool guidedConsent=false;
+            var guided=win.VerifyInputReportWindow(s=>{guidedSaves++;guidedSaved=s;},evidence,u=>{guidedLaunches++;guidedUri=u;},SupportMailbox.Recipient,
+                ()=>guidedConsent,originalAnswer);
+            string exact=Walk(guided).OfType<TextBox>().Single().Text;
+            var guidedMail=Walk(guided).OfType<Button>().Single(b=>Equals(b.Content,"写邮件…"));
+            guidedMail.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(guidedSaves==0&&guidedLaunches==0,"Cancel guided save cannot launch the external mail client");
+            guidedConsent=true; guidedMail.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(guidedSaves==1&&guidedLaunches==1&&guidedSaved==exact&&
+                guidedUri.OriginalString=="mailto:abu20@dotmail.com?subject="+Uri.EscapeDataString("Pad2Wheel 反馈")&&
+                !guidedUri.OriginalString.Contains("body")&&!guidedUri.OriginalString.Contains("attachment"),
+                "Actual configured mailbox and subject; launch intercepted after exactly the classified frozen report was saved");
+            guided.Close();
+            var lightLab=new Profiles(Path.Combine(folder,"feedback-light-"+Guid.NewGuid().ToString("N")));
+            lightLab.Save(lightLab.Settings with{Light=true});
+            var lightWindow=new MainWindow(lightLab,forVerification:true);
+            var lightSurvey=lightWindow.VerifySupportSurveyWindow(_=>{},originalAnswer);
+            RenderSupportDialog(lightSurvey,folder,"support-feedback-04-light.png");lightSurvey.Close();lightWindow.Close();
             win.Close();
             File.WriteAllLines(results,lines);
             return 0;
         }
         catch(Exception e) { File.WriteAllLines(results,lines.Append(e.ToString()).Prepend("FAIL")); return 1; }
+    }
+
+    private static void RenderSupportDialog(Window dialog,string folder,string name)
+    {
+        var canvas=(Canvas)dialog.Content;
+        Size size=new(canvas.Width,canvas.Height);
+        canvas.LayoutTransform=System.Windows.Media.Transform.Identity;
+        canvas.Measure(size);canvas.Arrange(new Rect(size));canvas.UpdateLayout();
+        if(canvas.Children.OfType<FrameworkElement>().Any(control=>control.Visibility==Visibility.Visible&&
+            (Canvas.GetLeft(control)+control.ActualWidth>size.Width+.1 || Canvas.GetTop(control)+control.ActualHeight>size.Height+.1)))
+            throw new InvalidOperationException("Feedback dialog controls exceed design bounds");
+        var bitmap=new System.Windows.Media.Imaging.RenderTargetBitmap((int)size.Width,(int)size.Height,96,96,System.Windows.Media.PixelFormats.Pbgra32);
+        bitmap.Render(canvas);
+        var png=new System.Windows.Media.Imaging.PngBitmapEncoder();
+        png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
+        using var file=File.Create(Path.Combine(folder,name));png.Save(file);
     }
 
     private static void Pump(Engine engine)
