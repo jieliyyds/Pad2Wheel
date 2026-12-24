@@ -7,6 +7,7 @@ internal static class GameConfigLocations
 {
     internal sealed record Location(string Path,string Kind,string Format,string Platform)
     {
+        internal bool Player=>Kind.StartsWith("玩家输入配置",StringComparison.Ordinal);
         public string Label => $"{Kind} · {Format} · {Platform}  {Path}";
     }
     private static readonly HashSet<string> Known=new(StringComparer.Ordinal)
@@ -14,8 +15,8 @@ internal static class GameConfigLocations
     internal static bool Supported(GameProfile game)=>Known.Contains(game.Id);
     internal static string Status(GameProfile game)=>game.Id switch
     {
-        "fh4"=>"已有方向盘轴预览/备份；Steam 曾真机验证，Xbox 尚未验证。完整原生 Xbox 经典预设未独立确认。",
-        "ets2"=>"已有方向盘轴预览/备份。完整原生 Xbox 经典预设与新增路径未真机确认。",
+        "fh4"=>"返回游戏配置页，点“写入游戏配置…”预览及备份；Steam 曾真机验证，Xbox 尚未验证。完整原生 Xbox 经典预设未独立确认。",
+        "ets2"=>"返回游戏配置页，点“写入游戏配置…”预览及备份。完整原生 Xbox 经典预设与新增路径未真机确认。",
         _=>"仅定位文件；原生 Xbox 经典模板未验证，尚无本版本游戏实测。"
     };
     [DllImport("shell32.dll", ExactSpelling=true)]
@@ -40,7 +41,11 @@ internal static class GameConfigLocations
             bool exists=Safe(path)&&(File.Exists(path)||Directory.Exists(path));
             known.Add(new(path,exists?"目录或文件存在（未确认玩家配置）":"常见位置（未找到/待确认）",format,label));
         }
-        string Install(string suffix)=>"<已选游戏安装目录>/"+suffix;
+        string Install(string suffix)
+        {
+            string root=ConfirmedInstallRoot(game);
+            return root==null?"<已选游戏安装目录>/"+suffix:Path.Combine(root,suffix.Replace('/',Path.DirectorySeparatorChar));
+        }
         switch(game.Id)
         {
             case "fh4":
@@ -77,8 +82,34 @@ internal static class GameConfigLocations
     {
         if(string.IsNullOrWhiteSpace(path)||!Path.IsPathFullyQualified(path)||path.StartsWith(@"\")||path.StartsWith("//"))return null;
         if(Safe(path)&&Directory.Exists(path))return path;
-        string parent=Path.GetDirectoryName(path);
-        return Safe(parent)&&Directory.Exists(parent)?parent:null;
+        for(string parent=Path.GetDirectoryName(path);parent!=null;parent=Path.GetDirectoryName(parent))
+            if(Safe(parent)&&Directory.Exists(parent))return parent;
+        return null;
+    }
+
+    private static string ConfirmedInstallRoot(GameProfile game)
+    {
+        string exe=game.Executable;
+        if(!Safe(exe)||!File.Exists(exe)||!GameCatalog.Matches(game,Path.GetFileName(exe)))return null;
+        string start=Path.GetDirectoryName(exe);
+        for(string p=start;p!=null;p=Path.GetDirectoryName(p))
+        {
+            if(Path.GetFileName(Path.GetDirectoryName(p))?.Equals("common",StringComparison.OrdinalIgnoreCase)==true||
+               Path.GetFileName(p).Equals("Content",StringComparison.OrdinalIgnoreCase))return p;
+        }
+        // Manual/Epic install: only strip conventional bin directory segments,
+        // and WRC project/Binaries/Win64 where its official resource path starts.
+        string root=start;
+        for(int i=0;i<3&&root!=null;i++)
+        {
+            string name=Path.GetFileName(root);
+            if(name.Equals("bin",StringComparison.OrdinalIgnoreCase)||name.Equals("Bin64",StringComparison.OrdinalIgnoreCase)||
+               name.Equals("Win64",StringComparison.OrdinalIgnoreCase)||name.Equals("Binaries",StringComparison.OrdinalIgnoreCase)||
+               game.Id=="eawrc"&&name.Equals("WRC",StringComparison.OrdinalIgnoreCase))
+                root=Path.GetDirectoryName(root);
+            else break;
+        }
+        return Safe(root)?root:null;
     }
 
     internal static Location[] Discover(GameProfile game)
@@ -87,13 +118,16 @@ internal static class GameConfigLocations
         var home=Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var result=new List<Location>();
         if(game.Id is "fh4" or "ac" or "acc" or "acevo" or "ets2" or "ats" or "beamng")
-            result.AddRange(GameProfileShare.Discover(game).Select(x=>new Location(x.Path,"玩家输入配置","既有识别格式",x.Platform)));
+            result.AddRange(GameProfileShare.Discover(game).Where(x=>game.Id!="fh4" ||
+                game.Platform is not (GamePlatform.Steam or GamePlatform.Xbox) ||
+                (game.Platform==GamePlatform.Steam ? x.Platform=="Steam":x.Platform.StartsWith("Xbox",StringComparison.Ordinal)))
+                .Select(x=>new Location(x.Path,"玩家输入配置","既有识别格式",x.Platform)));
         var installs=new List<(string Path,string Label)>();
         if(!string.IsNullOrEmpty(game.Executable)&&Safe(game.Executable)&&GameCatalog.Matches(game,Path.GetFileName(game.Executable)))
             installs.Add((game.Executable,"已选主程序（平台待核对）"));
         if((game.Id is "fh5" or "fh6" or "fm2023" or "rfactor2" or "dirt2" or "dirtrally" or "dirt4" or "eawrc") &&
            (game.Platform is GamePlatform.Steam or GamePlatform.Xbox or GamePlatform.Epic))
-            installs.AddRange(GameExecutable.DiscoverTargets(game,game.Platform).Select(x=>(x.File,x.Origin??"平台待核对")));
+            installs.AddRange(GameExecutable.DiscoverTargets(game,game.Platform,visiblePrograms:[]).Select(x=>(x.File,x.Origin??"平台待核对")));
         var xboxRoots=new List<string>();
         if(game.Platform==GamePlatform.Xbox && (game.Id is "fh5" or "fh6" or "fm2023"))
         {
@@ -102,16 +136,16 @@ internal static class GameConfigLocations
                 xboxRoots.Add(Path.Combine(drive.Name,"XboxGames",name,"Content"));
         }
         result.AddRange(DiscoverAdditional(game,docs,home,installs,xboxRoots));
-        return result.DistinctBy(x=>x.Path,StringComparer.OrdinalIgnoreCase).Take(100).ToArray();
+        return result.DistinctBy(x=>x.Path,StringComparer.OrdinalIgnoreCase).OrderByDescending(x=>x.Player).Take(100).ToArray();
     }
     internal static Location[] DiscoverAdditional(GameProfile game,string docs,string home,
         IEnumerable<(string Path,string Label)> installs,IEnumerable<string> xboxRoots)
     {
         var result=new List<Location>();
-        void Add(string path,string kind,string format,string label)
+        void Add(string path,string kind,string format,string label,bool directory=false)
         {
             if(result.Count>=100||!Safe(path))return;
-            try { if(File.Exists(path)||Directory.Exists(path)) result.Add(new(path,kind,format,label)); }
+            try { if(directory?Directory.Exists(path):File.Exists(path)) result.Add(new(path,kind,format,label)); }
             catch(IOException){} catch(UnauthorizedAccessException){}
         }
         IEnumerable<string> Dirs(string path)
@@ -146,16 +180,16 @@ internal static class GameConfigLocations
             if(game.Id is "fh5" or "fh6")
             {
                 Add(Path.Combine(root,"media","inputmappingprofiles.zip"),"安装原生资源（只读，非玩家配置）","ZIP",label);
-                if(game.Id=="fh6")Add(Path.Combine(root,"media","inputmappingprofiles"),"安装原生资源目录（只读）","XML",label);
+                if(game.Id=="fh6")Add(Path.Combine(root,"media","inputmappingprofiles"),"安装原生资源目录（只读）","XML",label,true);
             }
-            if(game.Id=="fm2023")Add(Path.Combine(root,"media","base","inputmappingprofiles"),"安装原生资源目录（只读）","XML",label);
+            if(game.Id=="fm2023")Add(Path.Combine(root,"media","base","inputmappingprofiles"),"安装原生资源目录（只读）","XML",label,true);
             if(game.Id=="rfactor2")Add(Path.Combine(root,"UserData","player","Controller.JSON"),"玩家输入配置","JSON",label);
             if(game.Id is "dirt2" or "dirtrally" or "dirt4")
                 Add(Path.Combine(root,"input","devices","device_defines.xml"),"安装设备定义（只读，非玩家配置）","XML",label);
             if(game.Id=="eawrc")
             {
                 Add(Path.Combine(root,"WRC","Content","input","Windows","devices","device_defines.xml"),"安装设备定义（只读，非玩家配置）","XML",label);
-                Add(Path.Combine(root,"WRC","Content","input","Windows","actionmaps"),"安装动作映射目录（只读）","XML",label);
+                Add(Path.Combine(root,"WRC","Content","input","Windows","actionmaps"),"安装动作映射目录（只读）","XML",label,true);
             }
         }
         foreach(var (exe,label) in installs.Take(100))
@@ -171,7 +205,7 @@ internal static class GameConfigLocations
         }
         if(game.Platform==GamePlatform.Xbox && (game.Id is "fh5" or "fh6" or "fm2023"))
             foreach(var root in xboxRoots.Take(32))Install(root,"Xbox App 已知安装布局");
-        return result.DistinctBy(x=>x.Path,StringComparer.OrdinalIgnoreCase).Take(100).ToArray();
+        return result.DistinctBy(x=>x.Path,StringComparer.OrdinalIgnoreCase).OrderByDescending(x=>x.Player).Take(100).ToArray();
     }
     internal static bool Safe(string path)
     {

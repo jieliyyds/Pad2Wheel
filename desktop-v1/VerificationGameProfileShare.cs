@@ -92,6 +92,57 @@ internal static partial class Verification
                 !confirmedBody.Children.OfType<Button>().Single(x=>AutomationProperties.GetName(x)=="导出社区投稿 ZIP").IsEnabled,
                 "known platform is suggested but does not imply public consent or actual play");
             confirmedShare.Close();
+
+            // Actual game-page button and dialog, inject only read-only fixture paths.
+            var player=new GameConfigLocations.Location(fixture,"玩家输入配置","INI","测试");
+            var resource=new GameConfigLocations.Location(scratch,"安装原生资源目录（只读）","XML","测试");
+            for(int scenario=0;scenario<3;scenario++)
+            {
+                int current=scenario;
+                store.Save(store.Settings with {Light=scenario==2});
+                window.VerifyLocationData=game=>current switch
+                {
+                    0=>([resource,player],[]),
+                    1=>([player,player with {Path=Path.Combine(scratch,"another.ini")}],[]),
+                    _=>([],[])
+                };
+                string opened=null; bool locationDone=false;
+                window.VerifyLocationOpenFolder=dir=>opened=dir;
+                window.VerifyLocationOpened=dlg=>dlg.Loaded+=(_,_)=>{
+                    try
+                    {
+                        var box=(Canvas)dlg.Content;
+                        var list=box.Children.OfType<ListBox>().Single(b=>AutomationProperties.GetAutomationId(b)=="config-location-results");
+                        var open=box.Children.OfType<Button>().Single(b=>AutomationProperties.GetAutomationId(b)=="config-location-open");
+                        var copy=box.Children.OfType<Button>().Single(b=>AutomationProperties.GetAutomationId(b)=="config-location-copy");
+                        if(current==0)
+                        {
+                            Require(Equals(list.SelectedItem,player)&&open.IsEnabled&&copy.IsEnabled,"single player location is selected, not install");
+                            open.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                            Require(opened==scratch,"actual open click uses verified local folder");
+                        }
+                        else if(current==1)
+                            Require(list.SelectedItem==null&&!open.IsEnabled&&!copy.IsEnabled,"multiple player files require selection");
+                        else
+                        {
+                            list.ApplyTemplate();
+                            Require(!list.IsEnabled&&list.Items.Count==0&&!open.IsEnabled&&!copy.IsEnabled&&
+                                ((Border)list.Template.FindName("Shape",list)).Background.ToString()==new Colorset(store.Settings).Recess.ToString(),
+                                "empty locator inherits light candidate surface and disables actions");
+                        }
+                        Require(box.Children.OfType<Button>().Any(b=>Equals(b.Content,"手动选择并分享…")),"manual action makes sharing explicit");
+                        locationDone=true;
+                    }
+                    catch(Exception error){uiError=error;}
+                    finally{dlg.Close();}
+                };
+                var actualPage=window.VerifyPage("ac",new Telemetry("未启动"));
+                var locate=Walk(actualPage).OfType<Button>().Single(b=>AutomationProperties.GetAutomationId(b)=="locate-game-config");
+                locate.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if(uiError!=null)throw uiError;
+                Require(locationDone,"actual locator route completed");
+            }
+            window.VerifyLocationData=null;window.VerifyLocationOpened=null;window.VerifyLocationOpenFolder=null;
             var page=window.VerifyPage("ac",new Telemetry("未启动"));
             var entry=Walk(page).OfType<Button>().SingleOrDefault(b=>AutomationProperties.GetAutomationId(b)=="share-game-profile");
             Require(entry!=null,"actual game page contains share entry");

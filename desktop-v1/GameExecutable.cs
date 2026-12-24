@@ -122,10 +122,12 @@ internal static partial class GameExecutable
                 "Epic","EpicGamesLauncher","Data","Manifests");
             try
             {
+                if(!GameConfigLocations.Safe(manifestDir))return output.Values.OrderBy(x=>x.Name,StringComparer.CurrentCultureIgnoreCase).ToArray();
                 foreach(var file in Directory.EnumerateFiles(manifestDir,"*.item").Take(500))
                 {
                     try
                     {
+                        if(!GameConfigLocations.Safe(file))continue;
                         var info=new FileInfo(file);
                         if(info.Length>1024*1024 || (info.Attributes & FileAttributes.ReparsePoint)!=0)continue;
                         using var json=JsonDocument.Parse(File.ReadAllText(file));
@@ -140,7 +142,7 @@ internal static partial class GameExecutable
         return output.Values.OrderBy(x=>x.Name,StringComparer.CurrentCultureIgnoreCase).ToArray();
         void Probe(string root)
         {
-            if(!LocalPath(root))return;
+            if(!LocalPath(root)||!GameConfigLocations.Safe(root))return;
             foreach(var name in GameCatalog.ProcessNames(game))
             {
                 foreach(var part in new[]{"","bin","Win64","Bin64",@"bin\win_x64",@"bin\win64",@"Binaries\Win64"})
@@ -150,7 +152,7 @@ internal static partial class GameExecutable
         }
         void Add(string file)
         {
-            if(file==null)return;
+            if(file==null||!GameConfigLocations.Safe(file))return;
             try{var path=SelectFile(file);if(IsMatch(game,path))output[path]=new(game.Name,path,GameCatalog.PlatformName(platform)+" 安装库候选");}
             catch(Exception error) when(error is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException){}
         }
@@ -188,7 +190,7 @@ internal static partial class GameExecutable
 
         void Add(string file)
         {
-            if (File.Exists(file)) candidates.Add(Path.GetFullPath(file));
+            if (GameConfigLocations.Safe(file)&&File.Exists(file)) candidates.Add(Path.GetFullPath(file));
         }
     }
 
@@ -202,6 +204,7 @@ internal static partial class GameExecutable
         string file = Path.Combine(root, "steamapps", "libraryfolders.vdf");
         try
         {
+            if(!GameConfigLocations.Safe(file))return [];
             var info = new FileInfo(file);
             if (!info.Exists || info.Length > 1024 * 1024) return [];
             return LibraryEntries().Matches(File.ReadAllText(file)).Select(match => match.Groups[1].Value.Replace(@"\\", @"\"))
@@ -215,7 +218,7 @@ internal static partial class GameExecutable
 
     private static IEnumerable<string> Folders(string path)
     {
-        try { return Directory.GetDirectories(path); }
+        try { return GameConfigLocations.Safe(path)?Directory.GetDirectories(path).Where(GameConfigLocations.Safe):[]; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return []; }
     }
 }

@@ -176,8 +176,14 @@ internal static class GameShareChecks
         string redirectedEvo=Put("RedirectedSavedGames/ACE/input_devices.inputdeviceconfiguration","opaque");
         require(GameProfileShare.DiscoverUserFiles(evo,root,docs,local,Path.Combine(root,"RedirectedSavedGames")).Any(x=>x.Path==redirectedEvo),"EVO redirected known folder");
         require(GameConfigLocations.ExistingFolder(ir1)==Path.GetDirectoryName(ir1),"open existing input file directory");
-        require(GameConfigLocations.ExistingFolder(Path.Combine(root,"missing-folder","not-here.xml"))==null,"absent paths cannot open");
+        require(GameConfigLocations.ExistingFolder(Path.Combine(root,"missing-folder","not-here.xml"))==root,"missing file opens nearest existing local folder");
         require(GameConfigLocations.ExistingFolder(@"\\invalid.invalid\share\file")==null,"UNC folders not opened");
+        string missingExe=Put("Steam/steamapps/common/ForzaHorizon5/ForzaHorizon5.exe","synthetic");
+        var missingGame=GameCatalog.Find("fh5").Profile with {Executable=missingExe,Platform=GamePlatform.Steam};
+        var hint=GameConfigLocations.Hints(missingGame).Single();
+        require(hint.Path==Path.Combine(Path.GetDirectoryName(missingExe),"media","inputmappingprofiles.zip")&&
+            GameConfigLocations.ExistingFolder(hint.Path)==Path.GetDirectoryName(missingExe),"missing install resource shows actual path and nearest folder");
+
 
 
     }
