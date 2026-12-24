@@ -63,12 +63,17 @@ internal static partial class Verification
             try
             {
                 while ((await peer.ReceiveAsync(buffer.AsMemory(), ct)).MessageType != WebSocketMessageType.Close) {}
-                int code = (int)(peer.CloseStatus ?? WebSocketCloseStatus.Empty);
-                if (peer.State == WebSocketState.CloseReceived)
-                    await peer.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "", ct);
-                return code; // 1006 is never a legal wire frame; abrupt loss is mapped below.
             }
             catch (WebSocketException) { return 1006; }
+            int code = (int)(peer.CloseStatus ?? WebSocketCloseStatus.Empty);
+            // A failed acknowledgement after receiving the server frame does not
+            // erase what was received on the wire.
+            if (peer.State == WebSocketState.CloseReceived)
+            {
+                try { await peer.CloseOutputAsync((WebSocketCloseStatus)code, "", ct); }
+                catch (Exception e) when (e is WebSocketException or OperationCanceledException) {}
+            }
+            return code; // 1006 is never a legal wire frame; abrupt loss is mapped above.
         }
         async Task WaitDisconnected(CancellationToken ct)
         {
@@ -105,9 +110,9 @@ internal static partial class Verification
                         await Task.Delay(40 + (i % 5) * 7, ct);
                         await peer.CloseOutputAsync((WebSocketCloseStatus)4201, "fixture", ct);
                     }
-                    var wireTask = scenario is 1 or 2 ? null : CloseCode(peer, ct);
+                    var wireTask = scenario == 1 ? null : CloseCode(peer, ct);
                     // Even if the dashboard producer is blocked, input must be revoked
-                    // before waiting for its completion. This is not a timer tolerance.
+                    // before waiting for its completion. Never unblock it just to pass.
                     if (scenario == 3)
                     {
                         using var neutral = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -120,7 +125,8 @@ internal static partial class Verification
                     int wire = wireTask != null ? await wireTask : -1;
                     Console.WriteLine($"WSS race {i + 1:D2}/32 scenario={scenario} local={local} wire={wire}");
                     Require(local.Contains($"（{expected}）") && !local.Contains(key), $"expected local {expected}, got {local}");
-                    if (wireTask != null) Require(wire == expected, $"expected wire {expected}, got {wire}");
+                    int expectedWire = scenario == 2 ? 1000 : expected;
+                    if (wireTask != null) Require(wire == expectedWire, $"expected wire {expectedWire}, got {wire}");
                 }
                 catch (Exception e) { failures.Add($"round {i + 1}: {e.Message}"); Console.WriteLine("FAIL " + failures[^1]); }
                 finally
@@ -132,9 +138,27 @@ internal static partial class Verification
                     while (host.Connected) await Task.Delay(5, cleanup.Token);
                 }
             }
+
+            // Explicit host stop while an incomplete message is pending is not a
+            // protocol timeout or transport fault. Validate both the local and wire cause.
+            using var stopDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var stopCt = stopDeadline.Token;
+            using var stopping = await Connect(stopCt);
+            long stamp = await Echo(stopping, stopCt);
+            Require(!host.Input.Drain(_ => {}), "host stop fixture starts with a reset pose");
+            await stopping.SendAsync(Encoding.UTF8.GetBytes($"[{stamp},1,100,30,0,0,0,9.81,0,0,0]"), WebSocketMessageType.Text, true, stopCt);
+            while (host.Input.Diagnostic?.Sequence != 1) await Task.Delay(2, stopCt);
+            await stopping.SendAsync(Encoding.UTF8.GetBytes("["), WebSocketMessageType.Text, false, stopCt);
+            Task<int> stopWire = CloseCode(stopping, stopCt);
+            Task stop = host.StopAsync();
+            await WaitDisconnected(stopCt);
+            Require(host.LastDisconnect.Contains("（4109）"), "host stop must report 4109, not timeout");
+            Require(await stopWire == 4109, "host stop close code reaches peer");
+            await stop;
+            Console.WriteLine("PASS: explicit host stop with an incomplete message revokes input and emits 4109.");
         }
         finally { Volatile.Write(ref slow, 0); gate.Set(); await host.StopAsync(); }
         Require(failures.Count == 0, $"{failures.Count}/32 WSS race scenarios failed: {string.Join("; ", failures)}");
-        Console.WriteLine("PASS: 32 real Windows loopback WSS trials (8 incomplete, 8 abrupt transport, 8 private close, 8 loaded dashboard).");
+        Console.WriteLine("PASS: 32 real loopback WSS trials (8 incomplete, 8 abrupt transport, 8 private close, 8 loaded dashboard).");
     }
 }
