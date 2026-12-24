@@ -39,7 +39,7 @@ internal static class GameConfigLocations
         void Hint(string path,string format,string label="PC 常见目录")
         {
             bool exists=Safe(path)&&(File.Exists(path)||Directory.Exists(path));
-            known.Add(new(path,exists?"目录或文件存在（未确认玩家配置）":"常见位置（未找到/待确认）",format,label));
+            known.Add(new(path,exists?"目录或文件存在（未确认玩家配置）":"常见位置（未找到/待确认）",format,label,true));
         }
         string Install(string suffix)
         {
@@ -49,7 +49,9 @@ internal static class GameConfigLocations
         switch(game.Id)
         {
             case "fh4":
-                if(game.Platform is GamePlatform.Steam or GamePlatform.Unknown)Hint("<Steam>/userdata/<账号>/1293830/remote/InputTranslationManager_Profiles.Profiles","输入 XML","Steam");
+                if(game.Platform is GamePlatform.Steam or GamePlatform.Unknown)
+                    foreach(var path in SteamFallbackPaths("1293830",GameConfig.SteamRoots()))
+                        Hint(path,"输入 XML 或实际用户目录（若未保存配置先在游戏内保存）","Steam");
                 if(game.Platform is GamePlatform.Xbox or GamePlatform.Unknown)Hint(Path.Combine(local,"Packages","Microsoft.SunriseBaseGame_8wekyb3d8bbwe","TempState","scratch","User_PCLocalStorageDirectory","ConnectedStorage","InputTranslationManager"),"输入目录，勿选 WGS/LastUsedProfile","Xbox App");
                 break;
             case "ac":Hint(Path.Combine(doc,"Assetto Corsa","cfg","controls.ini"),"INI");break;
@@ -78,6 +80,28 @@ internal static class GameConfigLocations
         }
         return known.ToArray();
     }
+    // Real bounded Steam account directories are more useful than a non-openable
+    // placeholder. Never guess an account or mark a candidate as a verified profile.
+    internal static string[] SteamFallbackPaths(string appId,IEnumerable<string> roots)
+    {
+        var paths=new List<string>();
+        foreach(string root in roots.Where(Safe).Where(Directory.Exists).Distinct(StringComparer.OrdinalIgnoreCase).Take(16))
+        {
+            var wd=Path.Combine(root,"userdata");
+            var accounts=Array.Empty<string>();
+            if(Safe(wd))
+                try{accounts=Directory.EnumerateDirectories(wd).Take(100).Where(d=>Path.GetFileName(d).All(char.IsAsciiDigit)&&Safe(d)).ToArray();}
+                catch(Exception e)when(e is IOException or UnauthorizedAccessException){}
+            if(accounts.Length==0)paths.Add(wd);
+            foreach(var account in accounts)
+                paths.Add(Path.Combine(account,appId,"remote","InputTranslationManager_Profiles.Profiles"));
+        }
+        return paths.Count>0?paths.Distinct(StringComparer.OrdinalIgnoreCase).Take(100).ToArray():
+            ["<Steam>/userdata/<账号>/"+appId+"/remote/InputTranslationManager_Profiles.Profiles"];
+    }
+    internal static Location[] MissingPlayerHints(Location[] found,Func<Location[]> hints)=>
+        found.Any(x=>x.Player&&!x.Hint)?[]:hints();
+
     internal static string ExistingFolder(string path)
     {
         if(string.IsNullOrWhiteSpace(path)||!Path.IsPathFullyQualified(path)||path.StartsWith(@"\")||path.StartsWith("//"))return null;
@@ -170,8 +194,8 @@ internal static class GameConfigLocations
                 }
                 catch(Exception e)when(e is IOException or UnauthorizedAccessException){}
             }
-            if(result.Count==0)Clue("<Steam>/userdata/<账号>/1551360/remote/InputTranslationManager_Profiles.Profiles",
-                "推断路径（非 FH5 实测证据）","Steam");
+            if(result.Count==0)foreach(var path in SteamFallbackPaths("1551360",steamRoots))
+                Clue(path,"推断路径或实际 Steam 用户目录（非 FH5 实测证据）","Steam");
         }
         if(game.Id=="fm2023"&&Path.IsPathFullyQualified(localData??""))
             Clue(Path.Combine(localData,"Microsoft.ForzaMotorsport","User_SteamLocalStorageDirectory","ConnectedStorage","InputTranslationManager"),

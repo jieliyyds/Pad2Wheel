@@ -153,7 +153,7 @@ internal static unsafe class InputDiagnosticInventory
             var rules=h.Read();
             string allowed="未知";
             try { allowed=(rules.Apps.Contains(HidHide.NativePath(Environment.ProcessPath),StringComparer.OrdinalIgnoreCase)!=rules.Inverse)?"是":"否"; }catch{}
-            lines.Add($"HidHide：已读规则；active={rules.Active}；有隐藏设备={rules.Devices.Length>0}；P2W 路径允许={allowed}");
+            lines.Add($"HidHide：已读规则；active={rules.Active}；有隐藏设备={rules.Devices.Length>0}；已知 vJoy 位于隐藏名单={rules.KnownVJoyListed}（未检测实际游戏可见性）；P2W 路径允许={allowed}");
         } catch {
             try { using var key=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\HidHide");lines.Add("HidHide："+(key!=null?"已注册，规则不可读":"未找到服务记录")); }catch{lines.Add("HidHide：状态不可读。");}
         }

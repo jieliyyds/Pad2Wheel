@@ -81,7 +81,7 @@ internal static class G7EightKProbe
                 HasReport(d,0,caps.InputValues,caps.InputButtons,0x12) && HasReport(d,1,caps.OutputValues,caps.OutputButtons,0x0F);}
         finally {HidD_FreePreparsedData(d);}
     }
-    private static string Run(string root,IProgress<string> stage,CancellationToken token)
+    internal static string Run(string root,IProgress<string> stage,CancellationToken token)
     {
         // A process-local probe additionally shares the global driving lock with the existing engine.
         using var gate=new Mutex(false,@"Global\OpenBot.G7ProWheelM1.Control");

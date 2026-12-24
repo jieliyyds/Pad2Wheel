@@ -76,6 +76,11 @@ internal sealed partial class MainWindow
         var path = Text(executable is null ? "未选择主程序" : "已记住主程序：" + Path.GetFileName(executable), 13, colors.Muted);
         path.TextWrapping = TextWrapping.NoWrap;
         path.ToolTip = executable;
+        if(executable!=null&&!GameExecutable.IsTargetMatch(game,executable,game.Platform))
+        {
+            path.Text="旧路径需重选比赛程序";
+            path.ToolTip=GameExecutable.TargetHelp(game)+" "+executable;
+        }
         Add(binding, path, 24, 212, 246, 25);
         bool external = false;
         var toggle = Action(state.Interrupted ? "恢复" : state.Configured ? "关闭" : "开启", () =>
@@ -230,12 +235,12 @@ internal sealed partial class MainWindow
             string file = saved.File ?? game.Executable;
             if (!reselect && saved.Configured)
             {
-                if (GameExecutable.IsMatch(game, file)) SaveExecutable(id, file);
+                if (GameExecutable.IsTargetMatch(game, file, game.Platform)) SaveExecutable(id, file);
                 return await Task.Run(() => WithIsolationLock(() =>
                     isolation.Change(game, null, false, requireStopped: ServiceAccess.RequireStopped)));
             }
 
-            if (!reselect && (!GameExecutable.IsMatch(game, file) || !File.Exists(file)))
+            if (!reselect && (!GameExecutable.IsTargetMatch(game, file, game.Platform) || !File.Exists(file)))
                 file = await Task.Run(() => GameExecutable.DiscoverTargets(game,game.Platform).Select(x=>x.File).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray() is {Length:1} foundPaths ? foundPaths[0] : null);
             if (reselect || file is null)
             {
@@ -247,8 +252,8 @@ internal sealed partial class MainWindow
                 if (picker.ShowDialog(this) != true) return null;
                 file = picker.FileName;
             }
-            if (!GameExecutable.IsMatch(game, file))
-                return "请选择这款游戏的主程序 " + GameCatalog.Names(game) + "。";
+            if (!GameExecutable.IsTargetMatch(game, file, game.Platform))
+                return GameExecutable.TargetHelp(game);
             if (reselect && !saved.Configured)
             {
                 SaveExecutable(id, file);

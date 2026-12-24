@@ -276,7 +276,7 @@ internal sealed partial class MainWindow
             }
             if (firstSetupResult!=null || configuringVJoy)
             {
-                var outcome=Text(configuringVJoy?"正在等待官方 vJoy 配置工具…":firstSetupResult,13,colors.Muted);
+                var outcome=Text(configuringVJoy?(firstSetupResult ?? "正在等待官方 vJoy 配置工具…"):firstSetupResult,13,colors.Muted);
                 outcome.Margin=new Thickness(0,9,0,0);driverStage.Children.Add(outcome);
             }
             var statusFooter = new DockPanel { LastChildFill = true, Margin = new Thickness(0,11,0,0) };
@@ -429,12 +429,18 @@ internal sealed partial class MainWindow
             bool confirmed = verifying ? confirmFirstSetup?.Invoke()==true :
                 MessageBox.Show(dialog,"仅创建当前不存在的 vJoy 设备 1：X/Y/Z、16 键、1 个 POV，启用虚拟设备的全部力反馈效果（不代表手柄或方向盘有物理力反馈）。已有设备和 HidHide 不会更改。Windows 将请求管理员授权。是否继续？","确认创建 vJoy 设备 1",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)==MessageBoxResult.Yes;
             if (!confirmed) return;
-            autoVJoyAttempted=true; configuringVJoy=true; ShowDrivers();
+            autoVJoyAttempted=true; configuringVJoy=true; firstSetupResult=null; ShowDrivers();
             try
             {
                 var result=verifying
                     ? (applyFirstSetup!=null ? await applyFirstSetup() : new VJoyFirstSetup.Result(false,"测试未提供创建操作。"))
-                    : await VJoyFirstSetup.CreateMissingAsync(true,SetupBusy);
+                    : await VJoyFirstSetup.CreateMissingAsync(true,SetupBusy,() =>
+                        dialog.Dispatcher.BeginInvoke(new Action(() =>
+                        {
+                            if (!alive || !configuringVJoy) return;
+                            firstSetupResult="官方工具仍在运行，正在等待配置完成。请勿再次启动软件或配置工具。";
+                            ShowDrivers();
+                        })));
                 firstSetupResult=result.Detail;
             }
             catch { firstSetupResult="未确认 vJoy 配置完成；请检查原工具后重新检测，不要重复创建。"; }

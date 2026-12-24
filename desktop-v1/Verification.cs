@@ -120,6 +120,18 @@ internal static partial class Verification
             oldAc.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Require(window.VerifyCurrentPage=="ac","existing explicit selection opens original detail directly");
             Render((FrameworkElement)window.Content,folder,"game-entry-04-existing-detail.png");
+            // Switch edition through the actual WPF game-detail button. Previously
+            // the Steam/Xbox edition switch inherited the previous checklist.
+            var oldProfile=store.Games.Single(g=>g.Id=="ac") with{CheckedActions=["steer:x"],Done=7,Range=720};
+            store.Save(oldProfile);
+            var acDetail=(Canvas)window.VerifyPage("ac",new Telemetry("未启动"));
+            WalkTarget(acDetail).OfType<Button>().Single(x=>Equals(x.Content,"修改平台 / 路径")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var editTarget=(Canvas)window.VerifyPage("game-setup",new Telemetry("未启动"));
+            WalkTarget(editTarget).OfType<RadioButton>().Single(x=>Equals(x.Tag,GamePlatform.Steam)).IsChecked=true;
+            WalkTarget(editTarget).OfType<CheckBox>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-target-name-only").IsChecked=true;
+            WalkTarget(editTarget).OfType<Button>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-target-confirm").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Require(window.VerifyCurrentPage=="ac"&&new Profiles(scratch).Games.Single(g=>g.Id=="ac") is
+                {Platform:GamePlatform.Steam,CheckedActions:null,Done:0,Range:720},"WPF edition change clears stale binding checklist, retains tuning");
             Require(!new Profiles(scratch).Games.Single(g=>g.Id=="acc").Allowed,"choosing a game never enables a disabled preset");
             entryPage=(Canvas)window.VerifyPage("games",new Telemetry("未启动"));
             WalkTarget(entryPage).OfType<TextBox>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-entry-query").Text="地平线4";

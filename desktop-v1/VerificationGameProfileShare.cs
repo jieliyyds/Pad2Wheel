@@ -150,7 +150,8 @@ internal static partial class Verification
             entry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             if(uiError!=null)throw uiError;
             Require(completed,"actual share dialog completed");
-            string second=Path.Combine(scratch,"truck","controls.sii"),batch=Path.Combine(scratch,"batch.zip");
+            string second=Path.Combine(scratch,"truck","controls.sii"),batch=Path.Combine(scratch,"batch.zip"),privateBatch=Path.Combine(scratch,"private-batch.zip"),evoBatch=Path.Combine(scratch,"input_devices.inputdeviceconfiguration");
+            File.WriteAllBytes(evoBatch,[10,3,8,1,16]);
             Directory.CreateDirectory(Path.GetDirectoryName(second));
             File.WriteAllText(second,"SiiNunit{config_lines[0]: steer}");
             var games=new[]{store.Games.Single(x=>x.Id=="ac"),store.Games.Single(x=>x.Id=="ets2"),store.Games.Single(x=>x.Id=="acevo")};
@@ -158,7 +159,8 @@ internal static partial class Verification
             bool guidedDone=false;Exception guidedError=null;
             window.VerifyCommunityDialog=(all,currentGame)=>{
             Require(all.Length>=44&&currentGame.Id=="ac","actual guided page includes full catalog and current game");
-            var guided=window.GuidedCommunityDialog(all,currentGame,g=>[],g=>g.Id=="ac"?fixture:second,()=>batch,launches.Add);
+            int saved=0;
+            var guided=window.GuidedCommunityDialog(all,currentGame,g=>[],g=>g.Id=="ac"?fixture:g.Id=="acevo"?evoBatch:second,()=>saved++==0?batch:privateBatch,launches.Add);
             guided.Loaded+=(_,_)=>{
                 try
                 {
@@ -168,7 +170,7 @@ internal static partial class Verification
                     RenderSupportDialog(guided,folder,"community-share-01-select.png");
                     Named<CheckBox>(games[1].Name).IsChecked=true;Named<CheckBox>(games[2].Name).IsChecked=true;
                     Click("下一步");
-                    foreach(var game in games.Take(2))
+                    foreach(var game in games)
                     {
                         var next=Named<Button>("确认这款，继续");
                         Require(!next.IsEnabled,"unconfirmed game cannot be included");
@@ -178,23 +180,32 @@ internal static partial class Verification
                         foreach(var text in new[]{"游戏已找到并能正常启动","基础配置已完成","已核对这份具体配置的预览"})Named<CheckBox>(text).IsChecked=true;
                         Require(!next.IsEnabled,"mere detection/config does not prove playability");
                         Named<CheckBox>("已在实际游戏里成功游玩").IsChecked=true;
-                        Require(next.IsEnabled,"per-game eligible input can continue");
+                        Require(next.IsEnabled,"per-game eligible input can continue, even if private only");
+                        Named<TextBox>("本次游戏版本").Text="";
+                        Require(!next.IsEnabled&&Walk(tree).OfType<TextBlock>().Any(x=>x.Text.Contains("可填 unknown")),"blocking version reason is visible");
+                        Named<TextBox>("本次游戏版本").Text="unknown";
+                        Require(next.IsEnabled,"valid version restores continue");
                         if(game.Id=="ac")RenderSupportDialog(guided,folder,"community-share-02-review.png");
                         Click("确认这款，继续");
                     }
-                    Click("这款未成功 / 不投稿，继续");
                     Require(!Named<Button>("打开 GitHub 投稿页（手动附 ZIP）").IsEnabled && launches.Count==0,"no upload before export and public consent");
                     RenderSupportDialog(guided,folder,"community-share-03-batch.png");
-                    Click("保存全部预览的 ZIP");
+                    Click("保存公开投稿 ZIP");
                     using(var zip=ZipFile.OpenRead(batch))
                     {
                         Require(zip.Entries.Count==3 && zip.GetEntry("input/ac/controls.ini")!=null && zip.GetEntry("input/ets2/controls.sii")!=null,"batch contains only successful two exact attachments");
-                        Require(zip.GetEntry("input/acevo/input_devices.inputdeviceconfiguration")==null,"skipped game excluded");
+                        Require(zip.GetEntry("input/acevo/input_devices.inputdeviceconfiguration")==null,"private-only successful game excluded from public ZIP");
                     }
                     Require(!Named<Button>("打开 GitHub 投稿页（手动附 ZIP）").IsEnabled,"ZIP is offline by default");
                     Named<CheckBox>("我已核对全部内容，同意 GitHub 公开附件（拖入网页即上传）").IsChecked=true;
                     Click("打开 GitHub 投稿页（手动附 ZIP）");Require(launches.Count==1 && launches[0].StartsWith("https://github.com/jieliyyds/Pad2Wheel/issues/new?"),"explicit public handoff only; no live network");
+                    Require(!Named<Button>("保存全部已确认的私下 ZIP").IsEnabled,"private ZIP requires separate approval");
+                    Named<CheckBox>("我已核对全部内容，同意私下分享（可能含设备及个人标识）").IsChecked=true;
+                    Click("保存全部已确认的私下 ZIP");
+                    using(var zip=ZipFile.OpenRead(privateBatch))
+                        Require(zip.Entries.Count==4&&zip.GetEntry("input/acevo/input_devices.inputdeviceconfiguration")!=null,"private batch contains all three confirmed games");
                     Click("没有 GitHub？打开私下邮件草稿");Require(launches.Count==2 && launches[1].StartsWith("mailto:abu20@dotmail.com"),"private email draft fallback");
+                    Require(Walk(tree).OfType<TextBlock>().Any(x=>x.Text.Contains(privateBatch)),"manual attachment path visible");
                     guidedDone=true;
                 }catch(Exception error){guidedError=error;}finally{guided.Close();}
             };
@@ -217,6 +228,28 @@ internal static partial class Verification
             failDialog.ShowDialog();
             Require(failure?.Category==SupportCategory.Game&&failure.GameId=="ac"&&launches.Count==2&&!File.Exists(Path.Combine(scratch,"fail.zip")),
                 "failed game routes to guided diagnostic and never directly sends mail or ZIP");
+            var seenFailures=new List<SupportAnswer>();
+            var preserved=window.GuidedCommunityDialog(games,games[0],g=>[],g=>fixture,()=>Path.Combine(scratch,"preserved.zip"),launches.Add,a=>seenFailures.Add(a));
+            Exception preserveError=null;
+            preserved.Loaded+=(_,_)=>{
+                try{
+                    var tree=(Canvas)preserved.Content;
+                    T Named<T>(string label) where T:DependencyObject=>Walk(tree).OfType<T>().Single(x=>AutomationProperties.GetName(x)==label);
+                    void Click(string label)=>Named<Button>(label).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Named<CheckBox>(games[1].Name).IsChecked=true;Named<CheckBox>(games[2].Name).IsChecked=true;Click("下一步");
+                    Click("手动选择配置文件…");
+                    Named<ComboBox>("本次发行平台").SelectedIndex=0;
+                    Named<TextBox>("本次游戏版本").Text="unknown";
+                    foreach(var text in new[]{"游戏已找到并能正常启动","基础配置已完成","已核对这份具体配置的预览","已在实际游戏里成功游玩"})Named<CheckBox>(text).IsChecked=true;
+                    Click("确认这款，继续");Click("这款未成功，继续");Click("这款未成功，继续");
+                    foreach(var game in games.Skip(1))Click(game.Name+"：生成诊断并反馈（保留批次）");
+                    Require(seenFailures.Select(x=>x.GameId).SequenceEqual(games.Skip(1).Select(x=>x.Id)),"each failed game preserves its context, batch remains open");
+                    Click("保存公开投稿 ZIP");
+                    using var zip=ZipFile.OpenRead(Path.Combine(scratch,"preserved.zip"));
+                    Require(zip.GetEntry("input/ac/controls.ini")!=null&&zip.Entries.Count==2,"successful batch preserved after two feedback requests");
+                }catch(Exception e){preserveError=e;}finally{preserved.Close();}
+            };
+            preserved.ShowDialog();if(preserveError!=null)throw preserveError;
             var privateDialog=window.GameProfileShareDialog(games[0],[GameProfileShare.Manual(games[0],fixture)],()=>fixture,
                 ()=>Path.Combine(scratch,"private.zip"),privateOnly:true,preferredPath:fixture);
             var priv=(Canvas)privateDialog.Content;

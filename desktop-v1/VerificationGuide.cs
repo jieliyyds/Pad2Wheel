@@ -86,7 +86,9 @@ internal static class GuideTests
                     "设备 1 · 三轴 · 16 键","两个当前路径获准",0),
                 ("未安装 vJoy",GuideDrivers.HidHideFailure(false,true,2),"未检测到","未检测到",2),
                 ("● 三轴 · 12 键",GuideDrivers.HidHideFailure(true,true,2),"需要配置","驱动未响应",0),
-                ("vJoy 设备被其他程序占用",GuideDrivers.HidHideFailure(false,false,5),"设备被其他程序占用","暂无法确认",0)
+                ("vJoy 设备被其他程序占用",GuideDrivers.HidHideFailure(false,false,5),"设备被其他程序占用","暂无法确认",0),
+                ("● 三轴 · 16 键",GuideDrivers.HidHideRules(new HideRules(true,true,[],[@"HID\VID_1234&PID_BEAD&COL01\fixture"]),"main","motion"),
+                    "设备 1 · 三轴 · 16 键","vJoy 被列入隐藏名单",0)
             })
             {
                 var receiver=new MainWindow(new Profiles(Path.Combine(root,"status")),true);
@@ -234,6 +236,16 @@ internal static class GuideTests
         Check(GuideDrivers.HidHideRules(normal,main,null).Detail.Contains("体感组件：无法确认"),"unknown actual path never reported missing");
         Check(GuideDrivers.HidHideRules(normal with { Active = false },main,motion).Status.Contains("未开启"),"driver present but hiding off");
         Check(GuideDrivers.HidHideRules(normal with { Devices = [] },main,motion).Status.Contains("未选"),"hiding on without targeted device not reported effective");
+        foreach(string id in new[]{@"HID\VID_1234&PID_BEAD&COL01\fixture",@"ROOT\vjoy\fixture"})
+        {
+            var wrong=normal with {Devices=[id]};
+            var warning=GuideDrivers.HidHideRules(wrong,main,motion);
+            Check(warning.Tone==GuideDrivers.State.Advice && warning.Detail.Contains("仅取消勾选 vJoy Device"),"active wrongly hidden vJoy is a corrective warning despite both app paths approved");
+            Check(GuideDrivers.HidHideRules(wrong with {Inverse=true,Apps=[]},main,motion).Tone==GuideDrivers.State.Advice,"inverse wrong-vJoy rule also warns instead of green ready");
+            Check(GuideDrivers.HidHideRules(wrong with {Active=false},main,motion).Tone==GuideDrivers.State.Ready,"disabled rule is not misreported as active vJoy hiding");
+        }
+        Check((normal with {Devices=[@"ROOT\HIDCLASS\fixture"]}).HasKnownVJoyDevice(_=>"vjoy"),"exact registered PnP service proves a less recognizable vJoy instance");
+        Check(!(normal with {Devices=[@"HID\VID_1234&PID_BEADB\fixture",@"ROOT\VJOYOther\fixture"]}).HasKnownVJoyDevice(),"similar names do not identify vJoy");
         Check(GuideDrivers.HidHideFailure(false,true,32).Status.Contains("正被占用"),"driver sharing violation not reported absent");
         Check(GuideDrivers.HidHideFailure(false,false,2).Status.Contains("无法确认"),"missing registry access does not imply not installed");
     }

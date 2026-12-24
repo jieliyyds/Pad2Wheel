@@ -52,11 +52,11 @@ internal static class GameProfileShare
             Binary = binary;
         }
         internal string CommunityBlock => Binary || GameId is not ("fh4" or "ets2" or "ats" or "ac")
-            ? "尚未有经过审查的公开投稿格式；仅可本地导出诊断包。"
+            ? "尚未有经过审查的公开投稿格式；可导出私下分享包。"
             : PersonalData.IsMatch(Preview) || Sensitive.IsMatch(Preview) ? "配置疑似包含个人信息；不生成公开投稿包。" : null;
-        internal void CheckCommunity(CommunityMetadata metadata)
+        internal void CheckCommunity(CommunityMetadata metadata, bool publicSubmission=true)
         {
-            if (CommunityBlock is string block) throw new InvalidOperationException(block);
+            if (publicSubmission && CommunityBlock is string block) throw new InvalidOperationException(block);
             if (metadata == null || !metadata.Played || !CommunityPlatforms.Contains(metadata.Platform))
                 throw new InvalidOperationException("请明确选择发行平台，并确认已经在真实游戏中成功游玩。");
             if (string.IsNullOrEmpty(metadata.Version) || !VersionPattern.IsMatch(metadata.Version))
@@ -106,22 +106,22 @@ internal static class GameProfileShare
     internal sealed record Submission(Snapshot Snapshot, CommunityMetadata Metadata, bool Found, bool Configured, bool Previewed);
     internal const int MaxBatchGames=10;
     internal const long MaxBatchBytes=10L*1024*1024;
-    internal static void CheckBatch(IReadOnlyList<Submission> entries)
+    internal static void CheckBatch(IReadOnlyList<Submission> entries,bool publicSubmission=true)
     {
         if(entries.Count is <1 or >MaxBatchGames || entries.Any(e=>e?.Snapshot==null) || entries.Sum(e=>(long)e.Snapshot.Size)>MaxBatchBytes)
             throw new InvalidOperationException("每批最多 10 款、10 MiB；请分批投稿。");
-        if(entries.GroupBy(e=>e.Snapshot.GameId,StringComparer.Ordinal).Any(g=>g.Count()!=1))
+        if(entries.GroupBy(e=>e.Snapshot.GameId=="custom"?e.Snapshot.Game:e.Snapshot.GameId,StringComparer.Ordinal).Any(g=>g.Count()!=1))
             throw new InvalidOperationException("同款游戏只保留一份本次确认的配置。");
         foreach(var entry in entries)
         {
             if(!entry.Found || !entry.Configured || !entry.Previewed)
                 throw new InvalidOperationException("请逐款确认游戏找到、基础配置完成、实际游玩并核对文件。");
-            entry.Snapshot.CheckCommunity(entry.Metadata);
+            entry.Snapshot.CheckCommunity(entry.Metadata,publicSubmission);
         }
     }
-    internal static string SaveBatch(string destination,IReadOnlyList<Submission> entries)
+    internal static string SaveBatch(string destination,IReadOnlyList<Submission> entries,bool publicSubmission=true)
     {
-        CheckBatch(entries);
+        CheckBatch(entries,publicSubmission);
         destination=LocalPath(destination);
         if(!destination.EndsWith(".zip",StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("请选择 ZIP 压缩包。");
@@ -132,13 +132,18 @@ internal static class GameProfileShare
             using var zip=new ZipArchive(file,ZipArchiveMode.Create,leaveOpen:true);
             using(var manifest=new StreamWriter(zip.CreateEntry("说明.txt").Open(),new UTF8Encoding(false)))
             {
-                manifest.WriteLine("Pad2Wheel 社区投稿 v2 · 玩家自报可玩，待维护者审核，非官方模板");
+                manifest.WriteLine(publicSubmission?"Pad2Wheel 社区投稿 v2 · 玩家自报可玩，待维护者审核，非官方模板":"Pad2Wheel 私下配置分享 · 不可公开上传；玩家自报可玩，待维护者审核。可能包含设备及个人标识。");
                 manifest.WriteLine("投稿编号："+batchId);
                 manifest.WriteLine("已确认找到游戏、基础配置完成、真实游戏可玩且已核对各输入文件。");
+                int customNumber=0;
                 foreach(var e in entries)
-                    manifest.WriteLine($"{e.Snapshot.Game} ({e.Snapshot.GameId}) | {e.Metadata.Platform} | 版本 {e.Metadata.Version} | input/{e.Snapshot.GameId}/{e.Snapshot.Name} | {e.Snapshot.Size} 字节 | SHA256 {e.Snapshot.Digest}");
+                {
+                    string target=e.Snapshot.GameId=="custom"?"custom-"+(++customNumber):e.Snapshot.GameId;
+                    manifest.WriteLine($"{e.Snapshot.Game} ({e.Snapshot.GameId}) | {e.Metadata.Platform} | 版本 {e.Metadata.Version} | input/{target}/{e.Snapshot.Name} | {e.Snapshot.Size} 字节 | SHA256 {e.Snapshot.Digest}");
+                }
             }
-            foreach(var e in entries)e.Snapshot.WriteEntry(zip,"input/"+e.Snapshot.GameId+"/"+e.Snapshot.Name);
+            int customIndex=0;
+            foreach(var e in entries)e.Snapshot.WriteEntry(zip,"input/"+(e.Snapshot.GameId=="custom"?"custom-"+(++customIndex):e.Snapshot.GameId)+"/"+e.Snapshot.Name);
         }
         catch{file.Dispose();try{File.Delete(destination);}catch(IOException){}catch(UnauthorizedAccessException){}throw;}
         return batchId;

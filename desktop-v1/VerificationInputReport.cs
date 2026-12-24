@@ -95,6 +95,20 @@ internal static partial class Verification
             }
             Check(Walk(home).OfType<Button>().Any(b=>Equals(b.Content,"查看并导出诊断")), "Home gives a visible input diagnosis entry");
             string path=Path.Combine(lab.Root,"saved-preview.txt");
+            var summary=new ActiveDiagnosticSummary();
+            Check(summary.Span(0,8)=="未知" && summary.Changes(.05)=="未取得足够读数", "Active diagnostic: no sample is not proof of failure");
+            summary.Add([0,0]);summary.Add([200,0],1);summary.Add([0,0],4);summary.Add([double.NaN,0],uint.MaxValue);
+            Check(summary.Samples==3&&summary.Span(0,8)=="有变化"&&summary.Span(1,8)=="未见明显变化"&&summary.Changes(.05)=="1"&&summary.Buttons=="2", "Active diagnostic: independent LT/RT, finite samples and button count, no raw values");
+            string[] chosen=null;int activeCalls=0;
+            var activeDialog=win.VerifyActiveDiagnosticWindow(new(SupportCategory.Controls),x=>chosen=x,(progress,token)=>{activeCalls++;return Task.FromResult(new[]{"主动动作检测 fixture only"});});
+            var skipActive=Walk(activeDialog).OfType<Button>().Single(b=>System.Windows.Automation.AutomationProperties.GetAutomationId(b)=="active-diagnostic-skip");
+            skipActive.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(activeCalls==0&&chosen?.Single().Contains("跳过")==true,"Active diagnostic: real skip button does not probe");
+            var runActive=win.VerifyActiveDiagnosticWindow(new(SupportCategory.Controls),x=>chosen=x,(progress,token)=>{activeCalls++;return Task.FromResult(new[]{"主动动作检测 fixture only"});});
+            Walk(runActive).OfType<Button>().Single(b=>System.Windows.Automation.AutomationProperties.GetAutomationId(b)=="active-diagnostic-start").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(activeCalls==1&&chosen?.Single()=="主动动作检测 fixture only","Active diagnostic: explicit actual start button invokes only one bounded fixture");
+            var testActiveReport=win.VerifyInputReportWindow(_=>{},chosen,answer:new(SupportCategory.Controls));
+            Check(Walk(testActiveReport).OfType<TextBox>().Single().Text.Contains(chosen[0]),"Active diagnostic evidence appears in frozen actual report preview");testActiveReport.Close();
             var evidence=InputDiagnosticInventory.Capture();
             Check(evidence.Any(x=>x.Contains("本次导出时")) && evidence.Any(x=>x.Contains("XInput 槽位 0")) &&
                 evidence.Any(x=>x.StartsWith("GameInput v3")) && evidence.Any(x=>x.StartsWith("vJoy")) && evidence.Any(x=>x.StartsWith("HidHide")),

@@ -44,7 +44,7 @@ internal static partial class Verification
             var route=new Routing(empty.Games.Select(g=>g with{Allowed=true}).ToArray(),true,"fh4");
             foreach(var entry in GameCatalog.Entries)
                 foreach(var process in entry.Processes)
-                    Require(route.Match(process.ToUpperInvariant())?.Id==entry.Profile.Id &&
+                    Require((GameCatalog.EditionMatches(entry.Profile,process,entry.Profile.Platform) ? route.Match(process.ToUpperInvariant())?.Id==entry.Profile.Id : route.Match(process.ToUpperInvariant())==null) &&
                         route.Match("x"+process)==null,"all exact known aliases match one preset only");
             foreach(var process in new[]{"steam.exe","EAAntiCheat.GameServiceLauncher.exe","start_protected_game.exe",
                 "launcher.exe","game.exe","BeamNG.drive.exe","CarX Street Launcher.exe","iRacingUI.exe","Content Manager.exe",
@@ -119,6 +119,53 @@ internal static partial class Verification
                 GameCatalog.Search(empty.Games.Single(g=>g.Id=="lmu"),"勒芒终极赛") &&
                 GameCatalog.Search(empty.Games.Single(g=>g.Id=="gridlegends"),"超级房车赛 传奇"),
                 "common additional Chinese search aliases");
+            var fm=empty.Games.Single(g=>g.Id=="fm2023");
+            const string fmXbox="forza_gaming.desktop.x64_release_final.exe",fmSteam="forza_steamworks_release_final.exe";
+            Require(GameCatalog.TargetMatches(fm,fmXbox,GamePlatform.Xbox)&&!GameCatalog.TargetMatches(fm,fmSteam,GamePlatform.Xbox)&&
+                !GameCatalog.TargetMatches(fm,fmXbox,GamePlatform.Steam),"FM edition-specific process selection");
+            var fmRoute=new Routing([fm with{Allowed=true,Platform=GamePlatform.Xbox}],true,fm.Id);
+            Require(fmRoute.Match(fmXbox)?.Id==fm.Id&&fmRoute.Match(fmSteam)==null&&
+                new Routing([fm with{Allowed=true}],true,fm.Id).Match(fmXbox)==null,"explicit Xbox FM route; no new alias permission to legacy");
+            Require(GameCatalog.Search(ac,"assetto")&&GameCatalog.Search(ac,"asseto")&&!GameCatalog.Search(ac,"forzza"),"bounded alphabetic single-typo search");
+            var checkedProfile=ac with{Platform=GamePlatform.Steam,CheckedActions=["steer:x"],Range=720,Deadzone=2.5,Done=7};
+            empty.Save(checkedProfile);
+            // Identity changed once, and thereafter an ordinary checklist update must persist.
+            empty.Save(checkedProfile);
+            empty.Save(checkedProfile with{Range=540});
+            Require(empty.Games.Single(g=>g.Id==ac.Id).CheckedActions?.SequenceEqual(["steer:x"])==true,"tuning preserves binding checklist");
+            empty.Save(checkedProfile with{Platform=GamePlatform.Xbox});
+            var switched=new Profiles(root).Games.Single(g=>g.Id==ac.Id);
+            Require(switched.CheckedActions==null&&switched.Done==0&&switched.Range==720&&switched.Deadzone==2.5,"edition switch clears binding evidence only");
+            if(OperatingSystem.IsWindows())
+            {
+                string Put(string rel,string content="fixture")
+                { string path=Path.Combine(root,rel);Directory.CreateDirectory(Path.GetDirectoryName(path)!);File.WriteAllText(path,content);return path; }
+                string race=Put("Steam/steamapps/common/Assetto Corsa/acs.exe");
+                string menu=Put("Steam/steamapps/common/Assetto Corsa/AssettoCorsa.exe");
+                string xbox=Put("XboxGames/Forza Motorsport/Content/"+fmXbox);
+                Put("XboxGames/Forza Motorsport/Content/"+fmSteam);
+                var acScan=GameExecutable.DiscoverTargets(ac,GamePlatform.Steam,[Path.Combine(root,"Steam")],[new("menu",menu)]);
+                Require(acScan.Length==1&&acScan[0].File==race&&!GameExecutable.IsTargetMatch(ac,menu,GamePlatform.Steam),"AC menu rejected, race selected");
+                var xboxScan=GameExecutable.DiscoverTargets(fm,GamePlatform.Xbox,visiblePrograms:[],xboxRoots:[Path.Combine(root,"XboxGames")]);
+                Require(xboxScan.Length==1&&xboxScan[0].File==xbox,"Xbox Game library manifest fixture selects exact Store process");
+                string epicExe=Put("EpicGame/BeamNG.drive.x64.exe");
+                string epManifest=Put("EpicManifests/game.item",System.Text.Json.JsonSerializer.Serialize(new{InstallLocation=Path.GetDirectoryName(epicExe)}));
+                var epicScan=GameExecutable.DiscoverTargets(empty.Games.Single(g=>g.Id=="beamng"),GamePlatform.Epic,
+                    visiblePrograms:[],epicManifestDir:Path.GetDirectoryName(epManifest));
+                Require(epicScan.Length==1&&epicScan[0].File==epicExe,"Epic install manifest fixture");
+                var account=Path.GetDirectoryName(Put("Steam/userdata/123/placeholder.txt"));
+                var fallback=GameConfigLocations.SteamFallbackPaths("1293830",[Path.Combine(root,"Steam")]);
+                Require(fallback.Length==1&&GameConfigLocations.ExistingFolder(fallback[0])==account&&!File.Exists(fallback[0]),"Steam missing profile opens real account folder");
+                var resource=new GameConfigLocations.Location(root,"安装资源目录","XML","Steam");
+                var hint=new GameConfigLocations.Location(account,"常见位置","XML","Steam",true);
+                Require(GameConfigLocations.MissingPlayerHints([resource],()=>[hint]).SequenceEqual([hint])&&
+                    GameConfigLocations.MissingPlayerHints([resource with{Kind="玩家输入配置"}],()=>[hint]).Length==0,"resource-only result retains fallback hints");
+                empty.Save(switched with{Executable=race});
+                var samePath=empty.Games.Single(g=>g.Id==ac.Id) with{CheckedActions=["steer:x"],Done=7};
+                empty.Save(samePath);
+                empty.Save(samePath with{Executable=null});
+                Require(empty.Games.Single(g=>g.Id==ac.Id).CheckedActions==null&&empty.Games.Single(g=>g.Id==ac.Id).Done==0,"replacing exact target clears binding evidence");
+            }
             // No HidHide call can reach the driver when a different alias is running.
             var block=new InputIsolation(Path.Combine(root,"isolation"),()=>throw new Exception("driver must not open"));
             bool stopped=false;

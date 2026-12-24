@@ -15,6 +15,13 @@ internal static partial class GameExecutable
     internal static bool IsMatch(GameProfile game, string path) => !string.IsNullOrEmpty(path) &&
         LocalPath(path) && GameCatalog.Matches(game,Path.GetFileName(path));
 
+    internal static bool IsTargetMatch(GameProfile game,string path,GamePlatform platform)=>
+        IsMatch(game,path)&&GameCatalog.TargetMatches(game,Path.GetFileName(path),platform);
+    internal static string TargetHelp(GameProfile game)=>game.Id=="ac"?
+        "选择实际比赛程序 acs.exe 或 acs_x86.exe（不是 AssettoCorsa.exe 菜单）。可启动赛道后自动查找。":
+        game.Id=="fm2023"?"Steam 与 Xbox App 主程序不同；请选择对应版本。若商店目录不可访问，可用已知进程名模式。":
+        "程序名与已知版本不符。请打开游戏再自动查找，或手动添加自定义游戏。";
+
     internal static bool ValidFileName(string file) => file.Length is > 4 and <= 255 &&
         file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && file.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 &&
         !file.Any(c=>c<32 || "\\/:*?\"<>|".Contains(c));
@@ -103,22 +110,23 @@ internal static partial class GameExecutable
     // Search only bounded, platform-specific install locations and visible game windows.
     // Candidate discovery never enables any game or modifies a platform library.
     internal static RunningProgram[] DiscoverTargets(GameProfile game,GamePlatform platform,
-        IEnumerable<string> steamRoots=null, IEnumerable<RunningProgram> visiblePrograms=null)
+        IEnumerable<string> steamRoots=null, IEnumerable<RunningProgram> visiblePrograms=null,
+        IEnumerable<string> xboxRoots=null,string epicManifestDir=null)
     {
         var output = new Dictionary<string,RunningProgram>(StringComparer.OrdinalIgnoreCase);
-        foreach(var item in (visiblePrograms??VisiblePrograms()).Where(p=>IsMatch(game,p.File)).Take(100))
+        foreach(var item in (visiblePrograms??VisiblePrograms()).Where(p=>IsTargetMatch(game,p.File,platform)).Take(100))
             output.TryAdd(item.File,item with {Origin="运行中（平台待核对）"});
         if(platform==GamePlatform.Steam)
             foreach(var path in DiscoverSteamPaths(game,steamRoots))Add(path);
         else if(platform==GamePlatform.Xbox)
         {
-            foreach(var drive in DriveInfo.GetDrives().Where(d=>d.DriveType==DriveType.Fixed))
-                foreach(var folder in Folders(Path.Combine(drive.Name,"XboxGames")))
+            foreach(var library in (xboxRoots??DriveInfo.GetDrives().Where(d=>d.DriveType==DriveType.Fixed).Select(d=>Path.Combine(d.Name,"XboxGames"))).Take(32))
+                foreach(var folder in Folders(library).Take(500))
                     Probe(Path.Combine(folder,"Content"));
         }
         else if(platform==GamePlatform.Epic)
         {
-            var manifestDir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            var manifestDir=epicManifestDir??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
                 "Epic","EpicGamesLauncher","Data","Manifests");
             try
             {
@@ -143,7 +151,7 @@ internal static partial class GameExecutable
         void Probe(string root)
         {
             if(!LocalPath(root)||!GameConfigLocations.Safe(root))return;
-            foreach(var name in GameCatalog.ProcessNames(game))
+            foreach(var name in GameCatalog.ProcessNames(game).Where(n=>GameCatalog.TargetMatches(game,n,platform)))
             {
                 foreach(var part in new[]{"","bin","Win64","Bin64",@"bin\win_x64",@"bin\win64",@"Binaries\Win64"})
                     Add(Path.Combine(root,part,name));
@@ -153,7 +161,7 @@ internal static partial class GameExecutable
         void Add(string file)
         {
             if(file==null||!GameConfigLocations.Safe(file))return;
-            try{var path=SelectFile(file);if(IsMatch(game,path))output[path]=new(game.Name,path,GameCatalog.PlatformName(platform)+" 安装库候选");}
+            try{var path=SelectFile(file);if(IsTargetMatch(game,path,platform))output[path]=new(game.Name,path,GameCatalog.PlatformName(platform)+" 安装库候选");}
             catch(Exception error) when(error is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException){}
         }
     }
@@ -165,7 +173,7 @@ internal static partial class GameExecutable
     }
     internal static string[] DiscoverSteamPaths(GameProfile game,IEnumerable<string> steamRoots=null)
     {
-        var names=GameCatalog.ProcessNames(game);
+        var names=GameCatalog.ProcessNames(game).Where(n=>GameCatalog.TargetMatches(game,n,GamePlatform.Steam)).ToArray();
         if(names.Length==0)return [];
         string[] roots = (steamRoots ?? DefaultRoots()).Distinct(StringComparer.OrdinalIgnoreCase).Take(32).ToArray();
         var candidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

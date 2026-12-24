@@ -105,18 +105,45 @@ internal static class VJoyFirstSetup
         catch { return new(false,"未确认 vJoy 配置成功，请重新检测；不要重复强制创建。"); }
     }
 
-    internal static Task<Result> CreateMissingAsync(bool explicitlyConfirmed, Func<bool> engineBusy) =>
-        Apply(explicitlyConfirmed,()=>Read(engineBusy()), async () =>
+    // The desktop engine and HidHide use the same named Windows mutex. Own and
+    // release it on one dedicated thread: Mutex ownership is thread-affine, and
+    // an await continuation cannot safely release a lock acquired elsewhere.
+    internal const string ControlMutex = @"Global\OpenBot.G7ProWheelM1.Control";
+    internal static Task<Result> ApplyUnderControlLockAsync(bool confirmed, Func<Snapshot> inspect,
+        Func<Task<bool>> launch, string mutexName = ControlMutex) =>
+        Task.Factory.StartNew(() =>
         {
-            if (engineBusy() || !SafeCli()) return false;
+            try
+            {
+                using var guard = new Mutex(false, mutexName);
+                bool held;
+                try { held = guard.WaitOne(0); }
+                catch (AbandonedMutexException) { held = true; }
+                if (!held) return new Result(false,"另一个 Pad2Wheel 正在运行或配置驱动。请等待其结束后重新检测；未改动 vJoy。");
+                try { return Apply(confirmed,inspect,launch).GetAwaiter().GetResult(); }
+                finally { guard.ReleaseMutex(); }
+            }
+            catch { return new Result(false,"暂时无法获得驱动配置独占权限。未确认创建，请重新检测。"); }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    internal static Task<Result> CreateMissingAsync(bool explicitlyConfirmed, Func<bool> engineBusy,
+        Action waitingLong = null) =>
+        ApplyUnderControlLockAsync(explicitlyConfirmed,()=>Read(engineBusy()), () =>
+        {
+            if (engineBusy() || !SafeCli()) return Task.FromResult(false);
             using var process=Process.Start(new ProcessStartInfo(CliPath,Arguments)
             {
                 UseShellExecute=true, Verb="runas", WorkingDirectory=Path.GetDirectoryName(CliPath)
             });
-            if(process==null) return false;
-            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(90));
-            try { await process.WaitForExitAsync(timeout.Token); }
-            catch(OperationCanceledException) { return false; } // never terminate a configuring driver tool
-            return process.ExitCode==0;
+            if(process==null) return Task.FromResult(false);
+            // 90 seconds is an information threshold, not permission to release
+            // the lock. Keep it throughout driver refresh even if the elevated
+            // official tool takes longer; never kill or relaunch that tool.
+            if (!process.WaitForExit(90000))
+            {
+                try { waitingLong?.Invoke(); } catch { } // UI may no longer be available
+                process.WaitForExit();
+            }
+            return Task.FromResult(process.ExitCode==0);
         });
 }

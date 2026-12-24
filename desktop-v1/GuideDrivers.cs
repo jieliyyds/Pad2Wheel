@@ -90,6 +90,9 @@ internal static class GuideDrivers
             return new("已安装 · 未开启隐藏", "没遇到重复输入，可以保持关闭。", State.Ready);
         if (rules.Devices.Length == 0)
             return new("已开启 · 未选隐藏设备", "没有隐藏设备，游戏仍可能读到真实手柄。", State.Advice);
+        if (rules.KnownVJoyListed)
+            return new("已开启 · vJoy 被列入隐藏名单",
+                "游戏可能看不到方向盘。退出游戏，在 HidHide 的 Devices 中仅取消勾选 vJoy Device（虚拟方向盘），保留其他规则；回本页重新检测。软件不会自动改动。", State.Advice);
         bool? Allowed(string native) => native is null ? null :
             rules.Apps.Contains(native, StringComparer.OrdinalIgnoreCase) != rules.Inverse;
         bool? mainAllowed = Allowed(main), motionAllowed = Allowed(motion);

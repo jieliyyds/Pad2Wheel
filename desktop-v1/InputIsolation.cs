@@ -4,6 +4,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
 namespace G7Pro;
@@ -15,6 +16,35 @@ internal sealed record HideRules(bool Active, bool Inverse, string[] Apps, strin
 
     internal static bool SetEquals(string[] left, string[] right) =>
         new HashSet<string>(left, StringComparer.OrdinalIgnoreCase).SetEquals(right);
+    // Exact vJoy service/HID identity used by our supported vJoy 2.2.2.0.
+    // A listed device is not proof the selected game is denied. Unknown IDs
+    // remain unknown; do not use a broad name or arbitrary substring match.
+    internal bool KnownVJoyListed => HasKnownVJoyDevice(RegisteredService);
+    internal bool HasKnownVJoyDevice(Func<string,string> service = null) => Devices.Any(id =>
+    {
+        string[] parts = id.Split('\\');
+        if (parts.Length < 3) return false;
+        bool root = parts[0].Equals("ROOT", StringComparison.OrdinalIgnoreCase) &&
+            parts[1].Equals("VJOY", StringComparison.OrdinalIgnoreCase);
+        bool hid = parts[0].Equals("HID", StringComparison.OrdinalIgnoreCase) &&
+            parts[1].Split('&').Contains("VID_1234", StringComparer.OrdinalIgnoreCase) &&
+            parts[1].Split('&').Contains("PID_BEAD", StringComparer.OrdinalIgnoreCase);
+        if (root || hid) return true;
+        // A ROOT\HIDCLASS instance number is not sufficient by itself: verify
+        // the installed Enum service for that exact instance without changing it.
+        return string.Equals(service?.Invoke(id), "vjoy", StringComparison.OrdinalIgnoreCase);
+    });
+    private static string RegisteredService(string id)
+    {
+        if (!OperatingSystem.IsWindows() || id.Length > 512 || id.Split('\\').Length != 3 ||
+            id.Any(c => c < 32 || c == '/') || id.Split('\\').Any(p => p.Length == 0 || p is "." or "..")) return null;
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\" + id, false);
+            return key?.GetValue("Service") as string;
+        }
+        catch { return null; }
+    }
 }
 
 internal interface IHideRules : IDisposable

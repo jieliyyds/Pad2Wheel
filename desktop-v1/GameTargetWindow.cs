@@ -109,7 +109,7 @@ internal sealed partial class MainWindow
             try
             {
                 var actual=GameExecutable.SelectFile(file);
-                if(!GameExecutable.IsMatch(current,actual))throw new InvalidOperationException("程序名与内置游戏不符。请从运行程序手动添加自定义游戏。");
+                if(!GameExecutable.IsTargetMatch(current,actual,Platform()))throw new InvalidOperationException(GameExecutable.TargetHelp(current));
                 path=actual;ShowPath();note.Text="";
             }
             catch(Exception e){path=null; if(useName!=null)useName.IsChecked=false; ShowPath(); note.Text=ConfigError(e);}
@@ -138,7 +138,7 @@ internal sealed partial class MainWindow
                 if(Platform()==GamePlatform.Unknown)throw new InvalidOperationException("请先明确选择你的游戏平台。");
                 if(path==null && useName.IsChecked!=true)throw new InvalidOperationException("请选择实际游戏主程序，或明确选择仅按进程名识别。");
                 if(path!=null)path=GameExecutable.SelectFile(path);
-                if(path!=null&&!GameExecutable.IsMatch(baseline,path))throw new InvalidOperationException("程序与所选游戏不符。");
+                if(path!=null&&!GameExecutable.IsTargetMatch(baseline,path,Platform()))throw new InvalidOperationException(GameExecutable.TargetHelp(baseline));
                 if(engine.Busy||isolationBusy)throw new InvalidOperationException("请先安全停止体感和防抢更改。");
                 if(isolation.SavedFor(current.Id) && !string.Equals(path,baseline.Executable,StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("先在旧游戏配置关闭该游戏防抢后再换路径。");
@@ -164,7 +164,7 @@ internal sealed partial class MainWindow
         {
             bool ready=Platform()!=GamePlatform.Unknown;
             scan.IsEnabled=browse.IsEnabled=useName.IsEnabled=save.IsEnabled=allow.IsEnabled=candidates.IsEnabled=ready;
-            note.Text=ready?"自动查找只检查已运行游戏及该平台常见库；找不到可浏览游戏目录。":"先选择上方发行平台，才能查找或选择游戏程序。";
+            note.Text=ready?"自动查找只检查已运行游戏及该平台常见库；"+GameExecutable.TargetHelp(current):"先选择上方发行平台，才能查找或选择游戏程序。";
             UpdateEmpty();
         }
         void OutputLabel() => save.Content=allow.IsChecked==true?"允许输出并进入配置":"暂不输出，进入配置";
@@ -181,7 +181,7 @@ internal sealed partial class MainWindow
                 var found=await Task.Run(()=>GameExecutable.DiscoverTargets(current,platform));
                 if(page!="game-setup"||pendingGame!=current.Id||Platform()!=platform)return;
                 candidates.ItemsSource=found;UpdateEmpty();
-                note.Text=found.Length==0?"未找到匹配主程序。打开游戏后重试，或浏览 EXE 文件。":"找到 "+found.Length+" 个候选；请核对来源及完整路径，再确认其中一个。";
+                note.Text=found.Length==0?"未找到匹配主程序。"+GameExecutable.TargetHelp(current):"找到 "+found.Length+" 个候选；请核对来源及完整路径，再确认其中一个。";
             }
             catch(Exception error){if(page=="game-setup")note.Text=ConfigError(error);}
             finally{if(page=="game-setup"&&Platform()==platform)scan.IsEnabled=true;}

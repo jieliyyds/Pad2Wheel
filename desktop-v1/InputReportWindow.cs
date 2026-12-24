@@ -31,11 +31,12 @@ internal sealed partial class MainWindow
             BuildSupportSurveyWindow(a=>picked=a,answer).ShowDialog();
             if(picked==null)return;
             answer=picked;
-            revise=ShowInputReportPreview(answer);
+            var activeEvidence=RequestActiveDiagnostic(answer);
+            revise=ShowInputReportPreview(answer,activeEvidence);
         }while(revise);
     }
 
-    private bool ShowInputReportPreview(SupportAnswer answer)
+    private bool ShowInputReportPreview(SupportAnswer answer,string[] activeEvidence)
     {
         // Only one native scan per app. A reopened dialog can reuse an ongoing inventory,
         // but its game selection is captured afresh and never inherited from a timed-out request.
@@ -67,7 +68,7 @@ internal sealed partial class MainWindow
             if(scan.IsCompletedSuccessfully)evidence=scan.Result;
             else evidence=System.Threading.Volatile.Read(ref latestInputEvidence).Append(
                 "本次实时检测尚未全部结束（超时或读取失败）；上列为已经完成的部分。同一后台扫描仍在进行时不会重复启动。").ToArray();
-            reportText.Text=RenderInputReport(target,version.IsCompletedSuccessfully?version.Result.Selected:null,evidence,answer,
+            reportText.Text=RenderInputReport(target,version.IsCompletedSuccessfully?version.Result.Selected:null,[..(activeEvidence??[]),..evidence],answer,
                 version.IsCompletedSuccessfully?version.Result.Feedback:null);
             saveButton.IsEnabled=true;
         };
@@ -91,7 +92,7 @@ internal sealed partial class MainWindow
         Action<TextBox,Button> collecting = null, Action<Uri> launchFixture = null, string fixtureAddress = null, Func<bool> saveConsentFixture = null,SupportAnswer answer=null,Action revise=null)
     {
         string preview=RenderInputReport(DiagnosticTarget(),null,liveEvidence,answer);
-        Window dialog = Dialog("输入诊断 · 查看与反馈", 700, 560);
+        Window dialog = Dialog("输入诊断 · 查看与反馈", 700, 630);
         var body = (Canvas)dialog.Content;
         var compose=SupportMailbox.Compose(verifying && launchFixture!=null ? fixtureAddress : SupportMailbox.Recipient);
         var topic=answer==null?null:SupportSurvey.Find(answer.Category);
@@ -107,8 +108,33 @@ internal sealed partial class MainWindow
         Add(body, text, 24, 110, 650, 303);
         var note=Text(compose==null?"可保存本地报告；此构建未启用邮件反馈。":
             "写邮件会先保存报告。请在邮件里附上这份 .txt，再由你点发送。",14,colors.Muted);
-        Add(body,note,24,419,650,61);
+        Add(body,note,24,419,650,58);
+        var filePath=Text("尚未保存报告",12,colors.Muted);
+        Add(body,filePath,24,480,650,55);
+        string savedPath=null;
         bool savedHere=false;
+        var folder=Action("打开报告文件夹",()=>{
+            if(savedPath==null)return;
+            try{Process.Start(new ProcessStartInfo(Path.GetDirectoryName(savedPath)){UseShellExecute=true});}
+            catch(Exception){note.Text="无法打开文件夹，请复制或记下下方完整位置。";}
+        });
+        folder.IsEnabled=false;
+        Add(body,folder,24,540,143,35);
+        var recipient=compose==null?null:compose.OriginalString.Split('?')[0][7..];
+        var copy=Action("复制支持邮箱",()=>{
+            if(recipient==null)return;
+            try{Clipboard.SetText(recipient);note.Text="支持邮箱已复制："+recipient+"。可发送邮件时手动附报告。";}
+            catch(Exception){note.Text="复制失败，请手动使用："+recipient;}
+        });
+        copy.IsEnabled=recipient!=null;
+        Add(body,copy,184,540,132,35);
+        var copyPath=Action("复制附件路径",()=>{
+            if(savedPath==null)return;
+            try{Clipboard.SetText(savedPath);note.Text="附件路径已复制。";}
+            catch(Exception){note.Text="复制失败，请手动记下报告位置。";}
+        });
+        copyPath.IsEnabled=false;
+        Add(body,copyPath,334,540,132,35);
         bool Save()
         {
             string displayed=text.Text;
@@ -116,16 +142,16 @@ internal sealed partial class MainWindow
             var pick=new SaveFileDialog {FileName="Pad2Wheel-输入诊断.txt",Filter="文本报告 (*.txt)|*.txt",
                 AddExtension=true,DefaultExt=".txt",OverwritePrompt=true};
             if(pick.ShowDialog(dialog)!=true)return false;
-            try {InputReport.SavePreview(pick.FileName,displayed);savedHere=true;return true;}
+            try {InputReport.SavePreview(pick.FileName,displayed);savedPath=pick.FileName;filePath.Text="报告位置："+savedPath;filePath.ToolTip=savedPath;folder.IsEnabled=true;copyPath.IsEnabled=true;savedHere=true;return true;}
             catch(Exception error) when(error is IOException or UnauthorizedAccessException or ArgumentException or System.Security.SecurityException)
             { note.Text="保存失败。请选择可写的本地文件夹重试；没有发送。";return false; }
         }
         var save=Action("保存报告…",()=>{
             if(Save()) note.Text=compose==null?"已保存到你选择的位置，未发送。":"已保存。要反馈，请点「写邮件」并自行添加刚保存的 .txt。";
         },primary:compose==null);
-        Add(body,Action("关闭",dialog.Close),24,490,86,40);
-        if(revise!=null)Add(body,Action("返回修改选择",()=>{revise();dialog.Close();}),122,490,142,40);
-        Add(body,save,388,490,120,40);
+        Add(body,Action("关闭",dialog.Close),24,582,86,40);
+        if(revise!=null)Add(body,Action("返回修改选择",()=>{revise();dialog.Close();}),122,582,142,40);
+        Add(body,save,388,582,120,40);
         var email=Action("写邮件…",()=>{
             if(compose==null || !save.IsEnabled || (!savedHere && !Save()))return;
             try
@@ -139,7 +165,7 @@ internal sealed partial class MainWindow
         },primary:compose!=null);
         if(compose==null) email.IsEnabled=false;
         else email.SetBinding(UIElement.IsEnabledProperty,new Binding(nameof(UIElement.IsEnabled)){Source=save,Mode=BindingMode.OneWay});
-        Add(body,email,523,490,151,40);
+        Add(body,email,523,582,151,40);
         if(collecting!=null){save.IsEnabled=false;collecting(text,save);}
         return dialog;
     }

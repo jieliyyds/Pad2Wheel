@@ -51,11 +51,12 @@ internal sealed partial class MainWindow
             var uri=SupportMailbox.Compose(SupportMailbox.Recipient);
             if(uri!=null)Launch(uri.AbsoluteUri+"&body="+Uri.EscapeDataString("请手动附上刚才核对过的配置 ZIP。"));
         }
-        void Failure(GameProfile game)
+        void Failure(GameProfile game,bool preserve=false)
         {
             var answer=new SupportAnswer(SupportCategory.Game,SupportObservation.Unknown,game?.Id,game?.Platform??GamePlatform.Unknown);
-            dialog.Close();
+            if(!preserve)dialog.Close();
             if(failureFixture!=null)failureFixture(answer);
+            else if(preserve)ShowInputReport(answer);
             else Dispatcher.BeginInvoke(new Action(()=>ShowInputReport(answer)));
         }
         void SelectGames()
@@ -101,6 +102,7 @@ internal sealed partial class MainWindow
             var preview=new TextBox{Height=125,IsReadOnly=true,TextWrapping=TextWrapping.NoWrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,Background=colors.Recess,Foreground=colors.Ink};
             AutomationProperties.SetName(preview,"本款冻结预览");
             var note=Label("请选择输入配置文件。",12);
+            var validation=Label("",13);
             string initialFolder=null;
             host.Children.Add(Button("手动选择配置文件…",()=>{
                 string path;
@@ -109,20 +111,29 @@ internal sealed partial class MainWindow
                 if(path==null)return;
                 try{var item=GameProfileShare.Manual(game,path);var files=(fileList.ItemsSource as IEnumerable<GameProfileShare.Candidate>??[]).ToList();files.Add(item);fileList.ItemsSource=files;fileList.SelectedItem=item;}catch(Exception e){note.Text=ConfigError(e);}
             }));
-            host.Children.Add(preview);host.Children.Add(viewed);host.Children.Add(note);
+            host.Children.Add(preview);host.Children.Add(viewed);host.Children.Add(note);host.Children.Add(validation);
             var next=Button("确认这款，继续",()=>{
                 if(snapshot==null)return;
                 var entry=new GameProfileShare.Submission(snapshot,new(platforms.SelectedItem as string,version.Text.Trim(),played.IsChecked==true),found.IsChecked==true,configured.IsChecked==true,viewed.IsChecked==true);
-                try{GameProfileShare.CheckBatch(good.Append(entry).ToArray());good.Add(entry);index++;CheckGame();}catch(Exception e){note.Text=ConfigError(e);}
+                try{GameProfileShare.CheckBatch(good.Append(entry).ToArray(),false);good.Add(entry);index++;CheckGame();}catch(Exception e){note.Text=ConfigError(e);}
             });
             next.IsEnabled=false;host.Children.Add(next);
-            host.Children.Add(Button("这款未成功 / 不投稿，继续",()=>{skipped++;failed.Add(game);index++;CheckGame();}));
+            host.Children.Add(Button("这款未成功，继续",()=>{failed.Add(game);index++;CheckGame();}));
+            host.Children.Add(Button("暂不分享这款，继续",()=>{skipped++;index++;CheckGame();}));
+            host.Children.Add(Button("反馈这款的问题（保留当前批次）",()=>Failure(game,true)));
             host.Children.Add(Button("取消整批",dialog.Close));
             void Refresh()
             {
                 next.IsEnabled=false;
-                if(snapshot==null)return;
-                try{GameProfileShare.CheckBatch(good.Append(new(snapshot,new(platforms.SelectedItem as string,version.Text.Trim(),played.IsChecked==true),found.IsChecked==true,configured.IsChecked==true,viewed.IsChecked==true)).ToArray());next.IsEnabled=true;}catch(Exception){}
+                if(snapshot==null){validation.Text="请先选择可读取的配置文件。";return;}
+                if(platforms.SelectedItem==null){validation.Text="请选择实际发行平台。";return;}
+                if(string.IsNullOrWhiteSpace(version.Text)){validation.Text="请填写版本；不知道可填 unknown。";return;}
+                if(found.IsChecked!=true){validation.Text="请确认已找到游戏并正常启动。";return;}
+                if(configured.IsChecked!=true){validation.Text="请确认基础配置已完成。";return;}
+                if(played.IsChecked!=true){validation.Text="请确认在真实游戏中成功游玩。";return;}
+                if(viewed.IsChecked!=true){validation.Text="请核对具体配置预览后打勾。";return;}
+                try{GameProfileShare.CheckBatch(good.Append(new(snapshot,new(platforms.SelectedItem as string,version.Text.Trim(),played.IsChecked==true),found.IsChecked==true,configured.IsChecked==true,viewed.IsChecked==true)).ToArray(),false);next.IsEnabled=true;validation.Text=snapshot.CommunityBlock==null?"可以加入公开或私下分享。":"可加入私下批次，不会加入 GitHub 公开 ZIP。";}
+                catch(Exception e){validation.Text=ConfigError(e);}
             }
             foreach(var c in new[]{found,configured,played,viewed}){c.Checked+=(_,_)=>Refresh();c.Unchecked+=(_,_)=>Refresh();}
             platforms.SelectionChanged+=(_,_)=>Refresh();version.TextChanged+=(_,_)=>Refresh();
@@ -148,18 +159,19 @@ internal sealed partial class MainWindow
                 }
                 catch(Exception){note.Text="没有自动找到配置，可手动选择。";}
             }
-            Discover();
+            Refresh();Discover();
         }
         void Review()
         {
             host.Children.Clear();
-            host.Children.Add(Label($"3 / 3　可投稿 {good.Count} 款 · 未成功或跳过 {skipped} 款",18));
+            var publicEntries=good.Where(x=>x.Snapshot.CommunityBlock==null).ToArray();
+            host.Children.Add(Label($"3 / 3　公开 {publicEntries.Length} 款 · 私下可分享 {good.Count} 款 · 未成功 {failed.Count} 款 · 跳过 {skipped} 款",18));
             var summary=new StackPanel();
-            foreach(var item in good)summary.Children.Add(Label($"{item.Snapshot.Game} · {item.Metadata.Platform} · {item.Metadata.Version}\n{item.Snapshot.Name} · {item.Snapshot.Size:N0} 字节 · 玩家自报待审核",13));
+            foreach(var item in good)summary.Children.Add(Label($"{item.Snapshot.Game} · {item.Metadata.Platform} · {item.Metadata.Version}\n{item.Snapshot.Name} · {item.Snapshot.Size:N0} 字节 · 玩家自报待审核 · "+(item.Snapshot.CommunityBlock==null?"可公开/私下":"仅私下"),13));
             host.Children.Add(new ScrollViewer{Content=summary,Height=200,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
-            if(skipped>0)host.Children.Add(Button("未成功的游戏：生成诊断并反馈",()=>Failure(failed.Count==1?failed[0]:null)));
+            foreach(var game in failed)host.Children.Add(Button(game.Name+"：生成诊断并反馈（保留批次）",()=>Failure(game,true)));
             var status=Label("尚未导出或提交。");host.Children.Add(status);
-            string id=null;
+            string id=null, publicPath=null, privatePath=null;
             var receipt=new TextBox{Height=29,MaxLength=200};
             AutomationProperties.SetName(receipt,"用户回填的投稿网址");
             var publicConsent=Check("我已核对全部内容，同意 GitHub 公开附件（拖入网页即上传）");
@@ -167,19 +179,43 @@ internal sealed partial class MainWindow
                 try{string title="[配置投稿] "+id;
                     string text="投稿编号："+id+"\n请手动附上刚才导出的社区 ZIP，并登录后提交。玩家自报可玩，待审核。";
                     Launch("https://github.com/jieliyyds/Pad2Wheel/issues/new?title="+Uri.EscapeDataString(title)+"&body="+Uri.EscapeDataString(text));
-                    status.Text="已打开提交页；是否登录、附文件和发布由你完成，尚未确认提交。";
+                    status.Text="已打开提交页。登录、手动附公开 ZIP，再点提交：\n"+publicPath;
                 }catch(Exception e){status.Text=ConfigError(e);}
             });github.IsEnabled=false;
-            var mail=Button("没有 GitHub？打开私下邮件草稿",()=>{Mail();status.Text="已打开邮件草稿，请自行手动附 ZIP 和发送；尚未确认发送。";});mail.IsEnabled=false;
-            var save=Button("保存全部预览的 ZIP",()=>{
+            var mail=Button("没有 GitHub？打开私下邮件草稿",()=>{
+                try{Mail();status.Text="请手动附上以下 ZIP 再发送（软件不会自动发送）：\n"+(privatePath??publicPath);}
+                catch(Exception){status.Text="未打开邮件应用，请复制邮箱 "+SupportMailbox.Recipient+"，自行添加以下 ZIP：\n"+(privatePath??publicPath);}
+            });mail.IsEnabled=false;
+            void SavePrivate()
+            {
+                try {
+                    string path;
+                    if(saveFixture!=null)path=saveFixture();
+                    else {var picker=new SaveFileDialog{Title="保存私下配置包（勿公开）",Filter="ZIP|*.zip",DefaultExt=".zip",AddExtension=true,FileName="Pad2Wheel-Private-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".zip"};path=picker.ShowDialog(dialog)==true?picker.FileName:null;}
+                    if(path==null)return;
+                    GameProfileShare.SaveBatch(path,good.ToArray(),false);privatePath=path;mail.IsEnabled=true;status.Text="私下 ZIP 已保存；不能公开上传。请手动附文件：\n"+path;
+                }catch(Exception e){status.Text=ConfigError(e);}
+            }
+            var save=Button("保存公开投稿 ZIP",()=>{
                 try{string path;
                     if(saveFixture!=null)path=saveFixture();
                     else{var picker=new SaveFileDialog{Title="保存社区配置投稿包",Filter="ZIP|*.zip",DefaultExt=".zip",AddExtension=true,OverwritePrompt=true,FileName="Pad2Wheel-Community-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".zip"};path=picker.ShowDialog(dialog)==true?picker.FileName:null;}
                     if(path==null)return;
-                    id=GameProfileShare.SaveBatch(path,good.ToArray());status.Text="已保存 ZIP，尚未提交。请在网页或邮件手动附此文件。";mail.IsEnabled=true;github.IsEnabled=publicConsent.IsChecked==true;
+                    id=GameProfileShare.SaveBatch(path,publicEntries);publicPath=path;status.Text="公开 ZIP 已保存，尚未提交。请在网页或邮件手动附此文件：\n"+path;mail.IsEnabled=true;github.IsEnabled=publicConsent.IsChecked==true;
                 }catch(Exception e){status.Text=ConfigError(e);}
-            });save.IsEnabled=good.Count>0;host.Children.Add(save);
+            });save.IsEnabled=publicEntries.Length>0;host.Children.Add(save);
+            host.Children.Add(Label("公开 ZIP 仅包含支持公开投稿的配置；私下 ZIP 包含全部已确认配置（可能含设备及个人标识）。",12));
+            var privateConsent=Check("我已核对全部内容，同意私下分享（可能含设备及个人标识）");
+            var privateSave=Button("保存全部已确认的私下 ZIP",SavePrivate);privateSave.IsEnabled=false;
+            privateConsent.Checked+=(_,_)=>privateSave.IsEnabled=good.Count>0;
+            privateConsent.Unchecked+=(_,_)=>privateSave.IsEnabled=false;
+            host.Children.Add(privateConsent);host.Children.Add(privateSave);
+            void Folder(string path){if(path==null){status.Text="请先保存对应 ZIP。";return;}try{Process.Start(new ProcessStartInfo(Path.GetDirectoryName(path)){UseShellExecute=true});}catch(Exception){status.Text="无法打开文件夹，文件位于：\n"+path;}}
+            host.Children.Add(Button("打开公开 ZIP 所在文件夹",()=>Folder(publicPath)));
+            host.Children.Add(Button("打开私下 ZIP 所在文件夹",()=>Folder(privatePath)));
+            host.Children.Add(Button("复制支持邮箱",()=>{try{Clipboard.SetText(SupportMailbox.Recipient);status.Text="邮箱已复制："+SupportMailbox.Recipient;}catch(Exception){status.Text="复制失败，请手动使用："+SupportMailbox.Recipient;}}));
             host.Children.Add(publicConsent);host.Children.Add(github);host.Children.Add(mail);
+            host.Children.Add(Button("复制公开投稿链接",()=>{if(id==null||publicConsent.IsChecked!=true){status.Text="请先保存公开 ZIP 并确认公开。";return;}try{Clipboard.SetText("https://github.com/jieliyyds/Pad2Wheel/issues/new?title="+Uri.EscapeDataString("[配置投稿] "+id)+"&body="+Uri.EscapeDataString("投稿编号："+id+"\n请手动附公开 ZIP，玩家自报可玩、待审核。"));status.Text="投稿链接已复制；请附公开 ZIP：\n"+publicPath;}catch(Exception){status.Text="复制失败，请使用本页打开 GitHub。";}}));
             host.Children.Add(Label("提交后可粘贴公开 Issue 网址，核对 GitHub 是否收到。",12));host.Children.Add(receipt);
             var record=Button("核对公开 Issue（可选）",async ()=>{
                 if(id==null || !Uri.TryCreate(receipt.Text.Trim(),UriKind.Absolute,out var uri) || uri.Scheme!="https" || uri.Host!="github.com" ||

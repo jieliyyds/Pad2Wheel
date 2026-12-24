@@ -42,7 +42,7 @@ internal static class GameCatalog
         Create("acevo","神力科莎 EVO",900,null,"AssettoCorsaEVO.exe"),
         Create("fh5","地平线 5 · Forza Horizon 5",540,"fh5","ForzaHorizon5.exe"),
         Create("fh6","地平线 6 · Forza Horizon 6",540,null,"forzahorizon6.exe"),
-        Create("fm2023","极限竞速 · Forza Motorsport 2023",540,null,"forza_steamworks_release_final.exe"),
+        Create("fm2023","极限竞速 · Forza Motorsport 2023",540,null,"forza_steamworks_release_final.exe","forza_gaming.desktop.x64_release_final.exe"),
         Create("ats","美国卡车模拟 · ATS",900,null,"amtrucks.exe"),
         Create("f125","F1 25",360,null,"F1_25.exe"),
         Create("f124","F1 24",360,null,"F1_24.exe"),
@@ -100,6 +100,20 @@ internal static class GameCatalog
         foreach(string process in entry.Processes)if(Same(process,name))return true;
         return false;
     }
+    // Target selection is stricter than the complete alias set used for duplicate ownership.
+    // Existing AC menu aliases remain readable; a newly selected target must be the race engine.
+    internal static bool IsGameMenu(GameProfile game,string name)=>game?.Id=="ac" && Same(name,"AssettoCorsa.exe");
+    internal static bool EditionMatches(GameProfile game,string name,GamePlatform platform)
+    {
+        if(!Matches(game,name))return false;
+        if(game.Id!="fm2023")return true;
+        // The Store executable is community-confirmed only for the Xbox App PC edition.
+        // Existing Steam/Unknown presets must not acquire a new output permission.
+        return platform==GamePlatform.Xbox?Same(name,"forza_gaming.desktop.x64_release_final.exe"):
+            Same(name,"forza_steamworks_release_final.exe");
+    }
+    internal static bool TargetMatches(GameProfile game,string name,GamePlatform platform)=>
+        EditionMatches(game,name,platform)&&!IsGameMenu(game,name);
     internal static bool Conflicts(GameProfile a,GameProfile b) =>
         ProcessNames(a).Any(name=>Matches(b,name));
     internal static string Names(GameProfile game)=>string.Join(" / ",ProcessNames(game));
@@ -155,7 +169,23 @@ internal static class GameCatalog
         return terms.All(q=>haystack.Any(h=>h.Contains(q,StringComparison.OrdinalIgnoreCase))) ||
             haystack.Any(h=>h.Replace(" ","").Contains(query.Replace(" ",""),StringComparison.OrdinalIgnoreCase)) ||
             haystack.Any(h=>string.Concat(h.Split(' ',StringSplitOptions.RemoveEmptyEntries)
-                .Where(word=>char.IsAsciiLetterOrDigit(word[0])).Select(word=>word[0])).Equals(query,StringComparison.OrdinalIgnoreCase));
+                .Where(word=>char.IsAsciiLetterOrDigit(word[0])).Select(word=>word[0])).Equals(query,StringComparison.OrdinalIgnoreCase)) ||
+            query.Length>=5 && query.All(char.IsAsciiLetter) && haystack.SelectMany(h=>h.Split(' ',StringSplitOptions.RemoveEmptyEntries))
+                .Any(word=>word.Length>=5 && word.All(char.IsAsciiLetter) && OneEdit(word,query));
+    }
+    private static bool OneEdit(string word,string query)
+    {
+        if(Math.Abs(word.Length-query.Length)>1)return false;
+        if(word.Length<query.Length)(word,query)=(query,word);
+        word=word.ToUpperInvariant();query=query.ToUpperInvariant();
+        int differing=0;
+        for(int x=0,y=0;x<word.Length&&y<query.Length;x++)
+        {
+            if(word[x]==query[y]){y++;continue;}
+            if(++differing>1)return false;
+            if(word.Length==query.Length)y++;
+        }
+        return true;
     }
 }
 
@@ -479,6 +509,13 @@ internal sealed class Profiles
         if (!Valid(profile)) throw new InvalidOperationException("请检查名称、进程文件名和转向设定。白名单需要填写 .exe 文件名。");
         if (games.Any(p => p.Id != profile.Id && SameProcess(p, profile)))
             throw new InvalidOperationException("这个程序已经有游戏配置。");
+        // A binding checklist confirms a specific game edition and executable, not every
+        // installment of this entry. Changing that identity invalidates only the checkmarks.
+        var previous=games.FirstOrDefault(g=>g.Id==profile.Id);
+        if(previous!=null && (previous.Platform!=profile.Platform ||
+           !GameCatalog.Same(previous.Executable,profile.Executable) ||
+           !GameCatalog.Same(previous.Process,profile.Process) || previous.Guide!=profile.Guide))
+            profile=profile with{Done=0,CheckedActions=null,SteamInputOff=false};
         Write(GamePath(profile.Id), Json(profile));
         Upsert(profile);
     }
@@ -560,7 +597,7 @@ internal sealed record Routing(GameProfile[] Games, bool Auto, string Selected, 
             if(match!=null)return null;
             match=game;
         }
-        if(match is not {Allowed:true} || !Auto && match.Id!=Selected)return null;
+        if(match is not {Allowed:true} || !Auto && match.Id!=Selected || !GameCatalog.EditionMatches(match,name,match.Platform))return null;
         if(GameExecutable.NeedsExplicitPath(name) &&
             (!Profiles.IsCustom(match.Id) || string.IsNullOrEmpty(match.Executable) || !Path.IsPathFullyQualified(match.Executable)))return null;
         // Keep established FH4/ETS2 semantics; custom and expanded presets with
