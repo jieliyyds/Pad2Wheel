@@ -190,7 +190,8 @@ internal static class GameCatalog
 }
 
 internal sealed record Preferences(bool Light = false, bool Freeze = true, bool AutoSwitch = true,
-    string Hotkey = "C", string Selected = "fh4", bool GripFeedback = true, string Livery = PitPalette.Red, string Effect = EffectLook.Classic);
+    string Hotkey = "C", string Selected = "fh4", bool GripFeedback = true, string Livery = PitPalette.Red, string Effect = EffectLook.Classic,
+    bool SkipGameWelcome = false, string LastViewedGame = null);
 
 internal sealed class Profiles
 {
@@ -202,6 +203,12 @@ internal sealed class Profiles
     private readonly List<GameProfile> games = [];
     private readonly HashSet<string> savedGameIds = new(StringComparer.Ordinal);
     internal bool HasSavedGame(string id) => savedGameIds.Contains(id);
+    internal GameProfile RememberedGame => games.FirstOrDefault(g=>g.Id==Settings.LastViewedGame&&HasSavedGame(g.Id));
+    internal void RememberGameView(string id)
+    {
+        if(!HasSavedGame(id)||Settings.LastViewedGame==id||!games.Any(g=>g.Id==id))return;
+        Save(Settings with {LastViewedGame=id});
+    }
     internal string Root => root;
     internal IReadOnlyList<GameProfile> Games => games;
     internal Preferences Settings { get; private set; }
@@ -427,6 +434,7 @@ internal sealed class Profiles
         }
         catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException) { Skipped++; }
         if (games.All(game => game.Id != Settings.Selected)) Settings = Settings with { Selected = Forza.Id };
+        if(RememberedGame==null&&Settings.LastViewedGame!=null)Settings=Settings with{LastViewedGame=null};
     }
 
     private string ConfigReceiptPath => Path.Combine(root,"last-support-config-result.json");
@@ -536,6 +544,7 @@ internal sealed class Profiles
         games.Remove(game);
         savedGameIds.Remove(game.Id);
         if (Settings.Selected == game.Id) Settings = Settings with { Selected = Forza.Id };
+        if(Settings.LastViewedGame==game.Id) Settings=Settings with{LastViewedGame=null};
     }
 
     internal void Save(Preferences settings)

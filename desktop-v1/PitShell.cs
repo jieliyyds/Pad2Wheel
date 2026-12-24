@@ -219,7 +219,8 @@ internal sealed partial class MainWindow
             var tab = Action(caption, () =>
             {
                 var id = key;
-                if (page != id) Navigate(id);
+                if(id=="games")OpenGamePage();
+                else if (page != id) Navigate(id);
             }, chrome: true);
             Identify(tab, "nav-" + key);
             tab.Height = 56;

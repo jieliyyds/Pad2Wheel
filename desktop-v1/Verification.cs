@@ -176,11 +176,12 @@ internal static partial class Verification
             Render((FrameworkElement)window.Content,folder,"game-entry-05-platform-light.png");
             lightCards.Single(x=>Equals(x.Tag,GamePlatform.Epic)).IsChecked=true;
             Render((FrameworkElement)window.Content,folder,"game-entry-06-platform-light-selected.png");
+            TestGameWelcome(scratch,folder);
             string isolationScratch=Path.Combine(scratch,"isolation-fixtures");
             Directory.CreateDirectory(isolationScratch);
             var isolationChecks=new List<string>();
             TestIsolation(isolationScratch,isolationChecks);
-            File.WriteAllText(result,"PASS: production WPF chooser (44 rows), title and alias search, disabled/unverified labels, empty and clear, click navigation, unchanged permission. Temporary configuration only.\n"+string.Join("\n",isolationChecks));
+            File.WriteAllText(result,"PASS: production WPF chooser (44 rows), title and alias search, disabled/unverified labels, empty and clear, click navigation, remembered game/skip once/skip future/restart/add/back/deletion/legacy migration, unchanged permission. Temporary configuration only.\n"+string.Join("\n",isolationChecks));
             return 0;
         }
         catch(Exception error){File.WriteAllText(result,"FAIL: "+error);return 1;}

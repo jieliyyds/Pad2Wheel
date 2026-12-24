@@ -17,10 +17,30 @@ internal sealed partial class MainWindow
         Navigate("game-setup");
     }
 
+    // Only the top-level game navigation uses the preference. An explicit
+    // "add new game" or the wizard's back button always reaches the welcome.
+    private void OpenGamePage()
+    {
+        if(store.Settings.SkipGameWelcome&&store.RememberedGame is { } last)
+        {
+            if(page!=last.Id)Navigate(last.Id);
+            return;
+        }
+        if(page!="games")Navigate("games");
+    }
+    private void SkipGameWelcomeOnce()
+    {
+        if(store.RememberedGame is { } last){Navigate(last.Id);return;}
+        GameChooser(true).ShowDialog();
+    }
+
     private void GameLanding()
     {
         PitTitle("03","游戏配置","选择游戏，确认平台与路径");
-        var existing=PitAction(canvas,"已有游戏配置  ›",()=>GameChooser(true).ShowDialog(),1340,35,218,43);
+        var existing=PitAction(canvas,"跳过本次 / 已有配置  ›",SkipGameWelcomeOnce,1320,35,238,43);
+        existing.IsEnabled=store.Games.Any(g=>store.HasSavedGame(g.Id));
+        if(!existing.IsEnabled)existing.ToolTip="尚无已保存游戏，请先搜索并完成一款游戏的配置。";
+        ToolTipService.SetShowOnDisabled(existing,true);
         Identify(existing,"game-entry-existing");
         var panel=Panel(canvas,42,112,1516,690);
         Add(panel,Text("01  选择游戏",18,colors.Accent,strong:true),376,64,760);
@@ -55,7 +75,21 @@ internal sealed partial class MainWindow
         }
         input.TextChanged+=(_,_)=>Filter();
         Add(panel,Scroller(results),376,285,760,291);Filter();
-        Add(panel,Text("只选游戏不会开启白名单，也不代表兼容已实测。",12,colors.Muted),376,651,760);
+        Add(panel,Text("只选游戏不会开启白名单，也不代表兼容已实测。",12,colors.Muted),376,651,390);
+        var skip=new CheckBox{Content="下次直接打开上次配置，不再显示迎新",IsChecked=store.Settings.SkipGameWelcome,
+            Foreground=colors.Ink,FontSize=14,VerticalContentAlignment=VerticalAlignment.Center};
+        Identify(skip,"game-entry-skip-future");
+        skip.ToolTip="只有存在已保存的游戏才会跳过；在游戏详细页点“添加新游戏”可随时回来。";
+        bool resetting=false;
+        void UpdateSkip()
+        {
+            if(resetting)return;
+            try{store.Save(store.Settings with{SkipGameWelcome=skip.IsChecked==true});}
+            catch(Exception error){resetting=true;skip.IsChecked=store.Settings.SkipGameWelcome;resetting=false;Banner(ConfigError(error));}
+        }
+        skip.Checked+=(_,_)=>UpdateSkip();
+        skip.Unchecked+=(_,_)=>UpdateSkip();
+        Add(panel,skip,780,645,515,28);
     }
 
     private void GameTargetPage()
@@ -150,7 +184,9 @@ internal sealed partial class MainWindow
         },true);
         Identify(save,"game-target-confirm");
         Add(panel,save,1140,600,230,54);
-        Add(panel,Action("返回查找",()=>Navigate("games")),36,600,165,54);
+        var back=Action("返回查找",()=>Navigate("games"));
+        Identify(back,"game-target-back");
+        Add(panel,back,36,600,165,54);
         if(current.Platform!=GamePlatform.Unknown || IsolationState(current.Id,out _).Configured)Add(panel,Action("保留旧配置",()=>Navigate(current.Id)),218,600,185,54);
         candidates.SelectionChanged+=(_,_)=>{if(candidates.SelectedItem is GameExecutable.RunningProgram item){SelectPath(item.File);useName.IsChecked=false;}};
         void UpdateEmpty()

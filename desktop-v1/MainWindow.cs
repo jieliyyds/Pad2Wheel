@@ -175,11 +175,11 @@ internal sealed partial class MainWindow : Window
         if (WindowState == WindowState.Normal) FitWorkingArea();
     }
 
-    private void ChooseGame() => GameChooser().ShowDialog();
+    private void ChooseGame() => GameChooser(true,true).ShowDialog();
 
     internal string VerifyCurrentPage => page;
 
-    internal Window GameChooser(bool existingOnly=false)
+    internal Window GameChooser(bool existingOnly=false,bool showAdd=false)
     {
         var dialog=Dialog(existingOnly?"已有游戏配置":"选择游戏",544,487);
         var body=(Canvas)dialog.Content;
@@ -207,7 +207,8 @@ internal sealed partial class MainWindow : Window
         search.TextChanged+=(_,_)=>Filter();
         Filter();
         Add(body,Scroller(stack),24,115,496,285);
-        if(!existingOnly)PitAction(body,"＋ 添加新游戏",()=>{dialog.Close();AddGame();},340,420,180);
+        if(!existingOnly||showAdd)
+            Identify(PitAction(body,"＋ 添加新游戏",()=>{dialog.Close();Navigate("games");},340,420,180),"game-list-add");
         return dialog;
     }
 
@@ -223,6 +224,8 @@ internal sealed partial class MainWindow : Window
         if (store.Games.Any(g=>g.Id==target)) diagnosticsGameId=target;
         page = target;
         Rebuild();
+        try{store.RememberGameView(target);}
+        catch(Exception error){Banner("未能记住上次查看的游戏："+ConfigError(error));}
     }
 
     private Button Option(string title, Action choose, bool selectedOption)
@@ -268,8 +271,10 @@ internal sealed partial class MainWindow : Window
         bool truck = game.Id == "ets2";
         PitTitle("03",Short(game.Name,22), GameCatalog.PlatformName(game.Platform)+"  /  "+game.Process);
         sessionCaption.Width=465;
-        var chooser=PitAction(canvas,"游戏列表  ▾",ChooseGame,696,35,142,43);
+        var chooser=PitAction(canvas,"列表",ChooseGame,696,35,55,43);
+        chooser.ToolTip="切换已有游戏配置";
         Identify(chooser,"choose-game");
+        Identify(PitAction(canvas,"添加新游戏",()=>Navigate("games"),753,35,94,43),"game-add-new");
         PitAction(canvas,"修改平台 / 路径",()=>OpenGameTarget(game,true),850,35,137,43);
         if (Profiles.IsCustom(game.Id))
         {
@@ -583,7 +588,7 @@ internal sealed partial class MainWindow : Window
         Add(body, Action("恢复", () =>
         {
             if (!TryHotkey("C")) { Register(); Banner("默认快捷键已被占用。"); return; }
-            UpdateSettings(new Preferences(Selected: selected), true, keepEntry: false);
+            UpdateSettings(new Preferences(Selected: selected, SkipGameWelcome:store.Settings.SkipGameWelcome, LastViewedGame:store.Settings.LastViewedGame), true, keepEntry: false);
             dialog.Close();
         }, true), 354, 153, 112, 37);
         dialog.ShowDialog();
