@@ -139,5 +139,46 @@ internal static class GameShareChecks
         Reject(unknown,Put("unknown/controls.json","{\"steering\":0,\"access_token\":\"private\"}"),"sensitive fields rejected");
         Reject(unknown,Put("unknown/savedgame.json","{\"steering\":0}"),"unrelated name rejected");
         Reject(unknown,Put("unknown/controls.json","not a mapping"),"non-mapping text rejected");
+        var redirected=Path.Combine(root,"RedirectedDocuments");
+        string ir1=Put("RedirectedDocuments/iRacing/controls.cfg","opaque");
+        string ir2=Put("RedirectedDocuments/iRacing/joyCalib.yaml","calibration");
+        Put("RedirectedDocuments/iRacing/account.cfg","private");
+        var ir=GameConfigLocations.DiscoverAdditional(GameCatalog.Find("iracing").Profile,redirected,root,[],[]);
+        require(ir.Length==2&&ir.Select(x=>x.Path).ToHashSet().SetEquals([ir1,ir2]),"iRacing redirected Documents and exact pair");
+        string am=Put("RedirectedDocuments/Automobilista 2/savegame/123/automobilista 2/profiles/default.controllersettings.v1.03.sav","opaque");
+        Put("RedirectedDocuments/Automobilista 2/savegame/abc/automobilista 2/profiles/default.controllersettings.v1.03.sav","not numeric");
+        require(GameConfigLocations.DiscoverAdditional(GameCatalog.Find("ams2").Profile,redirected,root,[],[]).Single().Path==am,"AMS2 exact numeric profile");
+        string rr=Put("RedirectedDocuments/My Games/SimBin/RaceRoom Racing Experience/UserData/ControlSet/Test.rcs","wheel");
+        require(GameConfigLocations.DiscoverAdditional(GameCatalog.Find("raceroom").Profile,redirected,root,[],[]).Single().Path==rr,"RaceRoom control set");
+        foreach(var (id,exe,relative) in new[]{
+          ("fh5","ForzaHorizon5.exe","media/inputmappingprofiles.zip"),
+          ("fh6","ForzaHorizon6.exe","media/inputmappingprofiles.zip"),
+          ("rfactor2","rFactor2.exe","UserData/player/Controller.JSON"),
+          ("dirt2","dirtrally2.exe","input/devices/device_defines.xml"),
+          ("dirtrally","drt.exe","input/devices/device_defines.xml"),
+          ("dirt4","dirt4.exe","input/devices/device_defines.xml"),
+          ("eawrc","WRC.exe","WRC/Content/input/Windows/devices/device_defines.xml")})
+        {
+            string bin=Put("Installs/"+id+"/Bin64/"+exe,"synthetic executable name only");
+            string resource=Put("Installs/"+id+"/"+relative,"synthetic");
+            var game=GameCatalog.Find(id).Profile;
+            var locations=GameConfigLocations.DiscoverAdditional(game,redirected,root,[(bin,"测试")],[]);
+            require(locations.Length==1&&locations[0].Path==resource&&File.ReadAllText(resource)=="synthetic",id+" exact relative read-only location");
+            require(GameConfigLocations.DiscoverAdditional(game,redirected,root,[(ir1,"wrong exe")],[]).Length==0,id+" wrong executable refused");
+        }
+        string fm=Put("XboxGames/Forza Motorsport/Content/media/base/inputmappingprofiles/custom.xml","synthetic");
+        string content=Path.Combine(root,"XboxGames","Forza Motorsport","Content");
+        var fmGame=GameCatalog.Find("fm2023").Profile with {Platform=GamePlatform.Xbox};
+        require(GameConfigLocations.DiscoverAdditional(fmGame,redirected,root,[],[content]).Single().Path==Path.GetDirectoryName(fm),"FM Xbox install resource directory not player file");
+        require(GameConfigLocations.DiscoverAdditional(fmGame with {Platform=GamePlatform.Steam},redirected,root,[],[content]).Length==0,"FM rejects wrong platform resource");
+        require(!GameConfigLocations.Safe(@"\\invalid.invalid\share\controls.cfg"),"locator rejects UNC");
+        require(GameConfigLocations.Status(fmGame).Contains("经典模板未验证"),"location does not assert classic compatibility");
+        string redirectedEvo=Put("RedirectedSavedGames/ACE/input_devices.inputdeviceconfiguration","opaque");
+        require(GameProfileShare.DiscoverUserFiles(evo,root,docs,local,Path.Combine(root,"RedirectedSavedGames")).Any(x=>x.Path==redirectedEvo),"EVO redirected known folder");
+        require(GameConfigLocations.ExistingFolder(ir1)==Path.GetDirectoryName(ir1),"open existing input file directory");
+        require(GameConfigLocations.ExistingFolder(Path.Combine(root,"missing-folder","not-here.xml"))==null,"absent paths cannot open");
+        require(GameConfigLocations.ExistingFolder(@"\\invalid.invalid\share\file")==null,"UNC folders not opened");
+
+
     }
 }

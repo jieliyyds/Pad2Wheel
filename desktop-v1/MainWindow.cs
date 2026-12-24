@@ -395,6 +395,10 @@ internal sealed partial class MainWindow : Window
         var share = Action("分享游戏配置…", () => OpenGameProfileShare(game), tip: "导出单独的游戏输入配置，仅本地保存 ZIP。");
         Identify(share, "share-game-profile");
         Add(setup, share, 427, 9, 197, 36);
+        var locate=Action("查找配置位置…",()=>OpenConfigLocations(game),tip:"自动发现玩家输入文件和安装资源；未验证模板不会写入。");
+        Identify(locate,"locate-game-config");
+        Add(setup,locate,216,9,197,36);
+
         var rows = GuideRow.Build(Map, forza);
         var binding = new Canvas { Width = 623, Height = (game.Id=="acevo" ? 335 : 311) + rows.Length * 45 };
         var fallback = new ScrollViewer { Content = binding, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,

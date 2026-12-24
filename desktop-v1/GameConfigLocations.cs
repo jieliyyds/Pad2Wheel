@@ -1,0 +1,191 @@
+using System.IO;
+using System.Runtime.InteropServices;
+namespace G7Pro;
+
+// Read-only locations. Never pass installation resources or unknown formats to a writer or exporter.
+internal static class GameConfigLocations
+{
+    internal sealed record Location(string Path,string Kind,string Format,string Platform)
+    {
+        public string Label => $"{Kind} · {Format} · {Platform}  {Path}";
+    }
+    private static readonly HashSet<string> Known=new(StringComparer.Ordinal)
+    { "fh4","ac","acc","acevo","ets2","ats","beamng","fh5","fh6","fm2023","iracing","ams2","rfactor2","raceroom","dirt2","dirtrally","dirt4","eawrc" };
+    internal static bool Supported(GameProfile game)=>Known.Contains(game.Id);
+    internal static string Status(GameProfile game)=>game.Id switch
+    {
+        "fh4"=>"已有方向盘轴预览/备份；Steam 曾真机验证，Xbox 尚未验证。完整原生 Xbox 经典预设未独立确认。",
+        "ets2"=>"已有方向盘轴预览/备份。完整原生 Xbox 经典预设与新增路径未真机确认。",
+        _=>"仅定位文件；原生 Xbox 经典模板未验证，尚无本版本游戏实测。"
+    };
+    [DllImport("shell32.dll", ExactSpelling=true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern int SHGetKnownFolderPath(in Guid id,uint flags,IntPtr token,out IntPtr path);
+    internal static string SavedGamesPath()
+    {
+        if(!OperatingSystem.IsWindows())return null;
+        Guid id=new("4C5C32FF-BB9D-43B0-B5B4-2D72E54EAAA4");
+        IntPtr p=IntPtr.Zero;
+        try { return SHGetKnownFolderPath(in id,0x4000,IntPtr.Zero,out p)==0?Marshal.PtrToStringUni(p):null; }
+        finally { if(p!=IntPtr.Zero)Marshal.FreeCoTaskMem(p); }
+    }
+    internal static Location[] Hints(GameProfile game)
+    {
+        var doc=Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        var local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var saved=SavedGamesPath()??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Saved Games");
+        var known=new List<Location>();
+        void Hint(string path,string format,string label="PC 常见目录")
+        {
+            bool exists=Safe(path)&&(File.Exists(path)||Directory.Exists(path));
+            known.Add(new(path,exists?"目录或文件存在（未确认玩家配置）":"常见位置（未找到/待确认）",format,label));
+        }
+        string Install(string suffix)=>"<已选游戏安装目录>/"+suffix;
+        switch(game.Id)
+        {
+            case "fh4":
+                if(game.Platform is GamePlatform.Steam or GamePlatform.Unknown)Hint("<Steam>/userdata/<账号>/1293830/remote/InputTranslationManager_Profiles.Profiles","输入 XML","Steam");
+                if(game.Platform is GamePlatform.Xbox or GamePlatform.Unknown)Hint(Path.Combine(local,"Packages","Microsoft.SunriseBaseGame_8wekyb3d8bbwe","TempState","scratch","User_PCLocalStorageDirectory","ConnectedStorage","InputTranslationManager"),"输入目录，勿选 WGS/LastUsedProfile","Xbox App");
+                break;
+            case "ac":Hint(Path.Combine(doc,"Assetto Corsa","cfg","controls.ini"),"INI");break;
+            case "acc":Hint(Path.Combine(doc,"Assetto Corsa Competizione","Config","controls.json"),"JSON");break;
+            case "acevo":Hint(Path.Combine(saved,"ACE"),"input_devices.inputdeviceconfiguration（只读）");Hint(Path.Combine(doc,"ACE"),"旧版");break;
+            case "ets2":case "ats":
+                var folder=game.Id=="ets2"?"Euro Truck Simulator 2":"American Truck Simulator";
+                foreach(var name in new[]{"profiles","steam_profiles"})Hint(Path.Combine(doc,folder,name),"档案内 controls.sii");break;
+            case "beamng":Hint(Path.Combine(local,"BeamNG","BeamNG.drive.ini"),"启动器 userFolder 设置");Hint(Path.Combine(local,"BeamNG","BeamNG.drive","current","settings","inputmaps"),"*.diff JSON");Hint(Path.Combine(local,"BeamNG.drive"),"旧版目录");break;
+            case "iracing":Hint(Path.Combine(doc,"iRacing"),"controls.cfg + joyCalib.yaml");break;
+            case "ams2":Hint(Path.Combine(doc,"Automobilista 2","savegame"),"<数字档案>/automobilista 2/profiles/default.controllersettings.v1.03.sav（只读）");break;
+            case "raceroom":Hint(Path.Combine(doc,"My Games","SimBin","RaceRoom Racing Experience","UserData","ControlSet"),"*.rcs");break;
+            case "rfactor2":Hint(Install("UserData/player/Controller.JSON"),"玩家 JSON");break;
+            case "fh5":case "fh6":
+                Hint(Install("media/inputmappingprofiles.zip"),"安装资源 ZIP，非玩家文件",GameCatalog.PlatformName(game.Platform));
+                if(game.Id=="fh6")Hint(Install("media/inputmappingprofiles"),"安装资源 XML",GameCatalog.PlatformName(game.Platform));break;
+            case "fm2023":Hint(Install("media/base/inputmappingprofiles"),"安装资源 XML，非玩家文件",GameCatalog.PlatformName(game.Platform));break;
+            case "dirt2":case "dirtrally":case "dirt4":Hint(Install("input/devices/device_defines.xml"),"安装设备定义 XML，非玩家文件");break;
+            case "eawrc":Hint(Install("WRC/Content/input/Windows/devices/device_defines.xml"),"安装资源 XML，非玩家文件");Hint(Install("WRC/Content/input/Windows/actionmaps"),"安装资源 XML");break;
+        }
+        if(game.Platform==GamePlatform.Xbox && (game.Id is "fh5" or "fh6" or "fm2023"))
+        {
+            string name=game.Id=="fh5"?"Forza Horizon 5":game.Id=="fh6"?"Forza Horizon 6":"Forza Motorsport";
+            foreach(var drive in DriveInfo.GetDrives().Where(x=>x.DriveType==DriveType.Fixed))
+                Hint(Path.Combine(drive.Name,"XboxGames",name,"Content","media"),"安装资源目录，非玩家文件","Xbox App");
+        }
+        return known.ToArray();
+    }
+    internal static string ExistingFolder(string path)
+    {
+        if(string.IsNullOrWhiteSpace(path)||!Path.IsPathFullyQualified(path)||path.StartsWith(@"\")||path.StartsWith("//"))return null;
+        if(Safe(path)&&Directory.Exists(path))return path;
+        string parent=Path.GetDirectoryName(path);
+        return Safe(parent)&&Directory.Exists(parent)?parent:null;
+    }
+
+    internal static Location[] Discover(GameProfile game)
+    {
+        var docs=Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        var home=Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var result=new List<Location>();
+        if(game.Id is "fh4" or "ac" or "acc" or "acevo" or "ets2" or "ats" or "beamng")
+            result.AddRange(GameProfileShare.Discover(game).Select(x=>new Location(x.Path,"玩家输入配置","既有识别格式",x.Platform)));
+        var installs=new List<(string Path,string Label)>();
+        if(!string.IsNullOrEmpty(game.Executable)&&Safe(game.Executable)&&GameCatalog.Matches(game,Path.GetFileName(game.Executable)))
+            installs.Add((game.Executable,"已选主程序（平台待核对）"));
+        if((game.Id is "fh5" or "fh6" or "fm2023" or "rfactor2" or "dirt2" or "dirtrally" or "dirt4" or "eawrc") &&
+           (game.Platform is GamePlatform.Steam or GamePlatform.Xbox or GamePlatform.Epic))
+            installs.AddRange(GameExecutable.DiscoverTargets(game,game.Platform).Select(x=>(x.File,x.Origin??"平台待核对")));
+        var xboxRoots=new List<string>();
+        if(game.Platform==GamePlatform.Xbox && (game.Id is "fh5" or "fh6" or "fm2023"))
+        {
+            string name=game.Id=="fh5"?"Forza Horizon 5":game.Id=="fh6"?"Forza Horizon 6":"Forza Motorsport";
+            foreach(var drive in DriveInfo.GetDrives().Where(d=>d.DriveType==DriveType.Fixed))
+                xboxRoots.Add(Path.Combine(drive.Name,"XboxGames",name,"Content"));
+        }
+        result.AddRange(DiscoverAdditional(game,docs,home,installs,xboxRoots));
+        return result.DistinctBy(x=>x.Path,StringComparer.OrdinalIgnoreCase).Take(100).ToArray();
+    }
+    internal static Location[] DiscoverAdditional(GameProfile game,string docs,string home,
+        IEnumerable<(string Path,string Label)> installs,IEnumerable<string> xboxRoots)
+    {
+        var result=new List<Location>();
+        void Add(string path,string kind,string format,string label)
+        {
+            if(result.Count>=100||!Safe(path))return;
+            try { if(File.Exists(path)||Directory.Exists(path)) result.Add(new(path,kind,format,label)); }
+            catch(IOException){} catch(UnauthorizedAccessException){}
+        }
+        IEnumerable<string> Dirs(string path)
+        {
+            if(!Safe(path))return [];
+            try{return Directory.EnumerateDirectories(path).Take(100).Where(Safe).ToArray();}
+            catch(IOException){return [];}catch(UnauthorizedAccessException){return [];}
+        }
+        IEnumerable<string> Files(string path,string pattern)
+        {
+            if(!Safe(path))return [];
+            try{return Directory.EnumerateFiles(path,pattern,SearchOption.TopDirectoryOnly).Take(100).Where(Safe).ToArray();}
+            catch(IOException){return [];}catch(UnauthorizedAccessException){return [];}
+        }
+        foreach(var d in new[]{docs,string.IsNullOrEmpty(home)?"":Path.Combine(home,"Documents")}.Where(Safe).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if(game.Id=="iracing")
+                foreach(var name in new[]{"controls.cfg","joyCalib.yaml"})
+                    Add(Path.Combine(d,"iRacing",name),"玩家输入配置（成对）",Path.GetExtension(name).TrimStart('.'),"PC 文档");
+            if(game.Id=="ams2")
+                foreach(var profile in Dirs(Path.Combine(d,"Automobilista 2","savegame")).Where(p=>Path.GetFileName(p).All(char.IsAsciiDigit)))
+                    Add(Path.Combine(profile,"automobilista 2","profiles","default.controllersettings.v1.03.sav"),"玩家输入配置（禁止写入）","SAV 专有格式","PC 文档");
+            if(game.Id=="raceroom")
+                foreach(var path in Files(Path.Combine(d,"My Games","SimBin","RaceRoom Racing Experience","UserData","ControlSet"),"*.rcs"))
+                    Add(path,"玩家输入配置","RCS 未验证格式","PC 文档");
+        }
+        // Only these games have source-backed install-relative paths. Walk at most
+        // four ancestors of the identified game executable to support Bin64/Binaries.
+        void Install(string root,string label)
+        {
+            if(!Safe(root))return;
+            if(game.Id is "fh5" or "fh6")
+            {
+                Add(Path.Combine(root,"media","inputmappingprofiles.zip"),"安装原生资源（只读，非玩家配置）","ZIP",label);
+                if(game.Id=="fh6")Add(Path.Combine(root,"media","inputmappingprofiles"),"安装原生资源目录（只读）","XML",label);
+            }
+            if(game.Id=="fm2023")Add(Path.Combine(root,"media","base","inputmappingprofiles"),"安装原生资源目录（只读）","XML",label);
+            if(game.Id=="rfactor2")Add(Path.Combine(root,"UserData","player","Controller.JSON"),"玩家输入配置","JSON",label);
+            if(game.Id is "dirt2" or "dirtrally" or "dirt4")
+                Add(Path.Combine(root,"input","devices","device_defines.xml"),"安装设备定义（只读，非玩家配置）","XML",label);
+            if(game.Id=="eawrc")
+            {
+                Add(Path.Combine(root,"WRC","Content","input","Windows","devices","device_defines.xml"),"安装设备定义（只读，非玩家配置）","XML",label);
+                Add(Path.Combine(root,"WRC","Content","input","Windows","actionmaps"),"安装动作映射目录（只读）","XML",label);
+            }
+        }
+        foreach(var (exe,label) in installs.Take(100))
+        {
+            if(!Safe(exe)||!File.Exists(exe)||!GameCatalog.Matches(game,Path.GetFileName(exe)))continue;
+            string root=Path.GetDirectoryName(exe);
+            for(int depth=0;depth<4&&root!=null;depth++,root=Path.GetDirectoryName(root))
+            {
+                int before=result.Count;
+                Install(root,label);
+                if(result.Count>before)break;
+            }
+        }
+        if(game.Platform==GamePlatform.Xbox && (game.Id is "fh5" or "fh6" or "fm2023"))
+            foreach(var root in xboxRoots.Take(32))Install(root,"Xbox App 已知安装布局");
+        return result.DistinctBy(x=>x.Path,StringComparer.OrdinalIgnoreCase).Take(100).ToArray();
+    }
+    internal static bool Safe(string path)
+    {
+        if(string.IsNullOrWhiteSpace(path)||path.Any(char.IsControl)||path.StartsWith(@"\")||path.StartsWith("//")||!Path.IsPathFullyQualified(path))return false;
+        if(OperatingSystem.IsWindows()&&(path.Length<3||!char.IsAsciiLetter(path[0])||path[1]!=':'||path.AsSpan(2).Contains(':')))return false;
+        try
+        {
+            var full=Path.GetFullPath(path);var root=Path.GetPathRoot(full);
+            if(string.IsNullOrEmpty(root)||OperatingSystem.IsWindows()&&new DriveInfo(root).DriveType!=DriveType.Fixed)return false;
+            if(full[root.Length..].Split([Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar],StringSplitOptions.RemoveEmptyEntries).Any(p=>p.Equals("wgs",StringComparison.OrdinalIgnoreCase)))return false;
+            var stack=new Stack<string>();for(string p=full;p!=null;p=Path.GetDirectoryName(p))stack.Push(p);
+            while(stack.TryPop(out var p))if((File.GetAttributes(p)&FileAttributes.ReparsePoint)!=0)return false;
+            return true;
+        }
+        catch(Exception e)when(e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException){return false;}
+    }
+}

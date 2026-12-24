@@ -11,7 +11,7 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <None Update="effect-sequence.json" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="../../desktop-v1/Phone/GripTarget.cs;../../desktop-v1/Phone/RemoteCenter.cs;../../desktop-v1/Phone/RaceFeed.cs;../../desktop-v1/Phone/PhoneInput.cs;../../desktop-v1/Phone/PhoneHost.cs;../../desktop-v1/Phone/VerificationPhone.cs" />
-    <Compile Include="../../desktop-v1/GameProfileShare.cs;../../desktop-v1/GameShareChecks.cs;../../desktop-v1/GameConfig.cs;../../desktop-v1/GameChanges.cs;../../desktop-v1/GameWriteChecks.cs;../../desktop-v1/UpdateCheck.cs" />
+    <Compile Include="../../desktop-v1/GameConfigLocations.cs;../../desktop-v1/GameProfileShare.cs;../../desktop-v1/GameShareChecks.cs;../../desktop-v1/GameConfig.cs;../../desktop-v1/GameChanges.cs;../../desktop-v1/GameWriteChecks.cs;../../desktop-v1/UpdateCheck.cs" />
     <EmbeddedResource Include="../../desktop-v1/Assets/TruckBindings.sii" LogicalName="G7Pro.TruckBindings.sii" />
     <EmbeddedResource Include="../../desktop-v1/Assets/ForzaWheel.xml" LogicalName="G7Pro.ForzaWheel.xml" />
     <Compile Include="../../desktop-v1/VJoyFirstSetup.cs;../../desktop-v1/VJoyFirstSetupChecks.cs" />

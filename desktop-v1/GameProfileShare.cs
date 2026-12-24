@@ -118,12 +118,12 @@ internal static class GameProfileShare
             found.AddRange(GameConfig.Discover(game).Select(p => new Candidate(p, game.Id == "fh4"
                 ? GameConfig.IsStoreProfile(p) ? "Xbox 商店版（已知配置目录）" : "Steam"
                 : "ETS2 本地配置")));
-        found.AddRange(DiscoverUserFiles(game,home,docs,Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)));
+        found.AddRange(DiscoverUserFiles(game,home,docs,Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),GameConfigLocations.SavedGamesPath()));
         return found.Where(c => Available(c.Path)).DistinctBy(c=>c.Path,StringComparer.OrdinalIgnoreCase)
             .OrderByDescending(c=>File.GetLastWriteTime(c.Path)).Take(50).ToArray();
     }
 
-    internal static Candidate[] DiscoverUserFiles(GameProfile game,string home,string docs,string localData=null)
+    internal static Candidate[] DiscoverUserFiles(GameProfile game,string home,string docs,string localData=null,string savedGames=null)
     {
         var documents = new[] { docs, string.IsNullOrWhiteSpace(home) ? "" : Path.Combine(home,"Documents") }
             .Where(Path.IsPathFullyQualified).Distinct(StringComparer.OrdinalIgnoreCase);
@@ -139,6 +139,11 @@ internal static class GameProfileShare
             {
                 candidates.Add(new(Path.Combine(home,"Saved Games","ACE",EvoName),"PC Saved Games"));
                 candidates.Add(new(Path.Combine(home,"Saved Games","ACE","input",EvoName),"PC Saved Games"));
+            }
+            if(Path.IsPathFullyQualified(savedGames??""))
+            {
+                candidates.Add(new(Path.Combine(savedGames,"ACE",EvoName),"PC 重定向 Saved Games"));
+                candidates.Add(new(Path.Combine(savedGames,"ACE","input",EvoName),"PC 重定向 Saved Games"));
             }
             foreach (string doc in documents)
             {
