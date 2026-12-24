@@ -81,7 +81,7 @@ internal sealed partial class MainWindow
             return CollectPhases(prompt,token,"当前体感服务快照（仅观察，未启动或改变服务）",()=>{
                 var t=engine.State;
                 if(t.Live||!engine.Busy)throw new InvalidOperationException();
-                return (t.MotionReady&&t.FrameAt>0&&Frame.Seconds(Stopwatch.GetTimestamp(),t.FrameAt)<.5?(double?)t.DisplayAngle:null,t.PadReady&&!t.Ambiguous?new Pad{Throttle=t.Throttle,Brake=t.Brake,Buttons=t.Buttons}:null,null,0u);
+                return (t.MotionReady&&t.FrameAt>0&&G7Probe.Frame.Seconds(Stopwatch.GetTimestamp(),t.FrameAt)<.5?(double?)t.DisplayAngle:null,t.PadReady&&!t.Ambiguous?new Pad{Throttle=t.Throttle,Brake=t.Brake,Buttons=t.Buttons}:null,null,0u);
             });
         }
         using var lockout=new Mutex(false,@"Global\OpenBot.G7ProWheelM1.Control");
@@ -113,7 +113,7 @@ internal sealed partial class MainWindow
                 if(source!=null){if(raw){if(source.TryCaptureRaw(out var a,out var b,out int hat)){axes=a.Select(v=>(double)v).ToArray();for(int i=0;i<b.Length;i++)if(b[i]>0)bits|=1u<<i;}} else if(source.TryRead(out var v))p=v;}
                 else if(slot>=0){if(Pad.Single(Pad.ReadSlot,out var v)!=slot)throw new InvalidOperationException();p=v;}
                 var phoneSample=phone?.Diagnostic;
-                double? angle=phoneSample is { } s&&Frame.Seconds(Stopwatch.GetTimestamp(),s.At)<.5?s.Angle:null;
+                double? angle=phoneSample is { } s&&G7Probe.Frame.Seconds(Stopwatch.GetTimestamp(),s.At)<.5?s.Angle:null;
                 return (angle,p,axes,bits);
             })];
         }
