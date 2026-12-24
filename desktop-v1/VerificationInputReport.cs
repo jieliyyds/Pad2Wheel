@@ -23,7 +23,9 @@ internal static partial class Verification
         {
             var lab = new Profiles(Path.Combine(folder, "diag-"+Guid.NewGuid().ToString("N")));
             var recorder = new InputReport(lab);
-            Check(BetopMotionDiagnostic.VerifyFixtures(), "KP40: exact candidate IDs, USB ancestry, ambiguous targets, descriptor policy and privacy-preserving differential aggregate fixtures");
+            Check(BetopMotionDiagnostic.VerifyTopologyFixture(), "KP40 Probe2: actual anonymized 20BC:5127 XUSB no-MI alias and vendor MI_01 converge to one physical USB ancestor; separate roots, incomplete/Bluetooth/conflicting ancestry and explicit gate reasons fail closed");
+            Check(BetopMotionDiagnostic.VerifyConcurrentReaders(), "KP40 Probe2: real phase worker scheduling progresses two synchronous HID readers and a control comparator concurrently");
+            Check(BetopMotionDiagnostic.VerifyFixtures(), "KP40: exact candidate IDs, descriptor policy and privacy-preserving differential aggregate fixtures");
             Check(InputDiagnosticInventory.VerifyFixtures(), "All relevant USB/HID IDs, unknown model, multi-controller, no device, privacy and anonymous topology fixtures pass");
             Check(recorder.Preview(InputRunRoute.G7, null).Contains("本次打开软件尚未启动"), "No stale telemetry invented before clicking start");
             recorder.CapturePreflight(new HomeInputScan(

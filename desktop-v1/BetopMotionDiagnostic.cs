@@ -29,33 +29,69 @@ internal static class BetopMotionDiagnostic
         return instance!=null&&IsCandidate(InputDiagnosticInventory.ParseId(instance));
     }
 
-    // Parent chain, not friendly name or XInput slot, proves a candidate USB
-    // root. A Bluetooth emulation / unproven or cyclic chain is never sampled.
-    private static InputDiagnosticInventory.Node Root(InputDiagnosticInventory.Node n,
+    // A 20BC:5127 controller can expose USB\VID_20BC&PID_5127 (hidusb,
+    // no MI) below MI_00 (xusb22), with both underneath the real USB
+    // composite parent (usbccgp). "No MI" alone is not a physical root.
+    // Continue to the highest same VID/PID USB node before a confirmed
+    // non-BETOP USB ancestor. Do not conflate distinct roots with the same
+    // model or matching Windows Container ID.
+    private sealed record RootResolution(InputDiagnosticInventory.Node Root,string Code);
+    private static RootResolution Root(InputDiagnosticInventory.Node current,
         IReadOnlyDictionary<string,InputDiagnosticInventory.Node> map)
     {
+        if(current==null)return new(null,"InterfaceNodeMissing");
+        var model=InputDiagnosticInventory.ParseId(current.Id);
+        if(!IsCandidate(model))return new(null,"CandidateIdNotKnown");
         var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        for(int i=0;i<16&&n!=null&&seen.Add(n.Id);i++)
+        InputDiagnosticInventory.Node highest=null;
+        for(int depth=0;depth<32;depth++)
         {
-            var id=InputDiagnosticInventory.ParseId(n.Id);
-            if(id.Bus is "BTHENUM" or "BTHLEDEVICE")return null;
-            if(id.Bus=="USB"&&id.Mi=="--"&&IsCandidate(id))return n;
-            n=n.Parent!=null&&map.TryGetValue(n.Parent,out var p)?p:null;
+            if(!seen.Add(current.Id))return new(null,"AncestorCycle");
+            var id=InputDiagnosticInventory.ParseId(current.Id);
+            if(id.Bus is "BTHENUM" or "BTHLEDEVICE")return new(null,"BluetoothAncestor");
+            if(id.Vid!=model.Vid||id.Pid!=model.Pid)
+            {
+                // A present non-BETOP USB hub/root marks the boundary of
+                // this candidate's physical tree; stop at the last proven
+                // same-model USB ancestor, not the low HID alias.
+                if(id.Bus=="USB"&&id.Vid is not ("20BC" or "20DD")&&
+                    (id.Vid!="--"&&id.Pid!="--"||current.Id.StartsWith(@"USB\ROOT_HUB",StringComparison.OrdinalIgnoreCase)))
+                    return highest==null?new(null,"UsbRootMissing"):new(highest,"VerifiedUsbRoot");
+                return new(null,"AncestorModelConflict");
+            }
+            if(id.Bus is not ("USB" or "HID" or "XUSB" or "XBOXGIP"))
+                return new(null,"NonUsbAncestor");
+            if(id.Bus=="USB"&&id.Mi=="--")highest=current;
+            if(current.Parent==null||!map.TryGetValue(current.Parent,out var parent))
+                return new(null,"AncestorChainIncomplete");
+            current=parent;
         }
-        return null;
+        return new(null,"AncestorDepthExceeded");
     }
-    private static bool ContainerValid(Guid g)=>g!=Guid.Empty&&g!=new Guid("00000000-0000-0000-ffff-ffffffffffff");
-    private static bool UniqueRoots(IEnumerable<InputDiagnosticInventory.Node> nodes)
+    private static InputDiagnosticInventory.Node[] DistinctRoots(IEnumerable<InputDiagnosticInventory.Node> nodes)
+        =>nodes.Where(n=>n!=null).DistinctBy(n=>n.Id,StringComparer.OrdinalIgnoreCase).ToArray();
+
+    // The gate returns specific, fixed failure reasons, never device instance
+    // IDs (paths/serials) or arbitrary native text. A true extra physical
+    // root is still ambiguous even when both expose the same VID/PID/group.
+    private static string[] GateReasons(HomeInputScan scan,bool phone,RootResolution[] resolutions,Endpoint[] endpoints)
     {
-        var roots=nodes.DistinctBy(n=>n.Id,StringComparer.OrdinalIgnoreCase).ToArray();
-        if(roots.Length==1)return true;
-        if(roots.Length!=2)return false;
-        // Some documented D dongles expose a 20BC input node plus a 20DD
-        // receiver. Accept two roots only with matching real Container ID
-        // and exactly this documented VID/PID pair, never two same models.
-        var a=InputDiagnosticInventory.ParseId(roots[0].Id);var b=InputDiagnosticInventory.ParseId(roots[1].Id);
-        return ContainerValid(roots[0].Group)&&roots[0].Group==roots[1].Group&&
-            a.Pid==b.Pid&&(a.Pid is "515C" or "5127")&&a.Vid!=b.Vid&&(a.Vid is "20BC" or "20DD")&&(b.Vid is "20BC" or "20DD");
+        var reasons=new List<string>();
+        var roots=DistinctRoots(resolutions.Select(x=>x.Root));
+        if(phone)reasons.Add("PhoneSteeringActive：请先关闭手机转向。");
+        if(!scan.Complete)reasons.Add("DeviceScanIncomplete：本次设备枚举未完成。");
+        if(!scan.XInputComplete)reasons.Add("XInputScanIncomplete：XInput 逻辑槽枚举未完成。");
+        if(scan.Slots.Length>1)reasons.Add($"MultipleXInputSlots：检测到 {scan.Slots.Length} 个可读 XInput 槽。");
+        if(scan.Receivers.Length>0)reasons.Add($"OtherG7ReceiversPresent：检测到 {scan.Receivers.Length} 个其他 G7 候选接收器。");
+        if(roots.Length==0)reasons.Add("NoVerifiedUsbRoot：没有确认目标物理 USB 祖先。");
+        if(roots.Length>1)reasons.Add($"MultiplePhysicalUsbRoots：检测到 {roots.Length} 个独立物理 USB 祖先，不凭相同型号或设备组并为一只手柄。");
+        foreach(var g in resolutions.Where(x=>x.Root==null).GroupBy(x=>x.Code).OrderBy(x=>x.Key))
+            reasons.Add($"CandidateTopologyIncomplete：{g.Key}，{g.Count()} 个候选节点。");
+        foreach(var e in endpoints.Where(e=>e.Topology.Root==null))
+            reasons.Add($"InterfaceTopologyUnproven：接口 #{e.Number} {e.Topology.Code}。");
+        foreach(var e in endpoints.Where(e=>e.Topology.Root!=null&&!roots.Any(r=>string.Equals(r.Id,e.Topology.Root.Id,StringComparison.OrdinalIgnoreCase))))
+            reasons.Add($"InterfaceRootMismatch：接口 #{e.Number} 祖先不在本次候选物理根中。");
+        return [..reasons];
     }
 
     [StructLayout(LayoutKind.Sequential)] private struct Attributes
@@ -117,14 +153,14 @@ internal static class BetopMotionDiagnostic
         }
         finally{HidD_FreePreparsedData(d);}
     }
-    private sealed record Endpoint(int Number,string Path,InputDiagnosticInventory.Id Id,Descriptor Descriptor,InputDiagnosticInventory.Node Root)
+    private sealed record Endpoint(int Number,string Path,InputDiagnosticInventory.Id Id,Descriptor Descriptor,RootResolution Topology)
     {
         internal string Label=>$"接口 #{Number} {Id}；"+(Descriptor?.Label??"HID 句柄/描述符不可读");
     }
-    private sealed class Channel(Endpoint endpoint,FileStream stream):IDisposable
+    private sealed class Channel(Endpoint endpoint,Stream stream):IDisposable
     {
         internal readonly Endpoint Endpoint=endpoint;
-        internal readonly FileStream Stream=stream;
+        internal readonly Stream Stream=stream;
         internal readonly PhaseResult[] Phases=Enumerable.Range(0,PhaseNames.Length).Select(_=>new PhaseResult(endpoint.Descriptor.Caps.Input)).ToArray();
         internal bool Faulted;
         public void Dispose()=>Stream.Dispose();
@@ -229,8 +265,8 @@ internal static class BetopMotionDiagnostic
 
     private static async Task Sample(Channel c,int phase,CancellationToken phaseToken,Func<bool> busy)
     {
-        if(c.Faulted)return;
         var result=c.Phases[phase];
+        if(c.Faulted){result.Fault="本接口先前已断开/读取失败，本阶段未读取";return;}
         byte[] buffer=new byte[c.Endpoint.Descriptor.Caps.Input];
         try
         {
@@ -260,6 +296,18 @@ internal static class BetopMotionDiagnostic
         catch{} // unavailable control samples are reported, not treated as zeros
     }
 
+    private static Task StartPhaseReaders(IEnumerable<Channel> channels,int phase,CancellationToken token,Func<bool> busy,Func<Task> controlReader)
+    {
+        // Do not await the first HID's synchronous buffer completions before
+        // starting the others. Each channel and XInput comparator gets its own
+        // worker; shared cancellation still bounds the phase.
+        var tasks=channels.Select(c=>Task.Factory.StartNew(()=>Sample(c,phase,token,busy),
+            CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default).Unwrap()).ToList();
+        if(controlReader!=null)
+            tasks.Add(Task.Factory.StartNew(controlReader,CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default).Unwrap());
+        return Task.WhenAll(tasks);
+    }
+
     internal static string[] TryRun(HomeInputScan scan,bool phone,IProgress<string> prompt,CancellationToken token,Func<bool> busy)
     {
         var paths=WindowsPorts.Hid().Select(x=>x.Path).Where(CandidatePath).Distinct(StringComparer.OrdinalIgnoreCase).Take(33).ToArray();
@@ -279,16 +327,23 @@ internal static class BetopMotionDiagnostic
             token.ThrowIfCancellationRequested();
             var id=InputDiagnosticInventory.ParseId(path);
             var instance=InputDiagnosticInventory.InstanceFromInterface(path);
-            var root=instance!=null&&map.TryGetValue(instance,out var n)?Root(n,map):null;
+            var topology=Root(instance!=null&&map.TryGetValue(instance,out var n)?n:null,map);
             Descriptor desc=null;
             try{using var h=WindowsPorts.Open(path,false);desc=Describe(h,id);}catch{}
-            var ep=new Endpoint(endpoints.Count+1,path,id,desc,root);endpoints.Add(ep);
-            lines.Add(ep.Label+"；USB祖先="+(root==null?"未确认":"已确认"));
+            var ep=new Endpoint(endpoints.Count+1,path,id,desc,topology);endpoints.Add(ep);
+            lines.Add(ep.Label+"；USB祖先="+(topology.Root==null?"未确认":"已确认最高同型号 USB 祖先")+" ["+topology.Code+"]");
         }
-        var roots=relevant.Select(n=>Root(n,map)).Where(n=>n!=null).ToArray();
-        if(phone||!scan.Complete||!scan.XInputComplete||scan.Slots.Length>1||scan.Receivers.Length>0||!UniqueRoots(roots)||
-            endpoints.Any(e=>e.Root==null)||endpoints.Any(e=>e.Root!=null&&!roots.Any(r=>string.Equals(r.Id,e.Root.Id,StringComparison.OrdinalIgnoreCase))))
-        {lines.Add("无法确认单一目标 USB 拓扑或存在其他输入；未读取 HID 报告。请退出游戏，停止方向盘服务与手机转向，移开其他手柄再试。");return [..lines];}
+        var resolutions=relevant.Select(n=>Root(n,map)).ToArray();
+        var roots=DistinctRoots(resolutions.Select(x=>x.Root));
+        lines.Add($"拓扑核对：候选 PnP 节点={resolutions.Length}；有确认 USB 祖先={resolutions.Count(x=>x.Root!=null)}；独立物理 USB 祖先={roots.Length}；XInput 槽={scan.Slots.Length}；G7 候选={scan.Receivers.Length}；手机转向="+(phone?"开启":"关闭"));
+        var rejected=GateReasons(scan,phone,resolutions,[..endpoints]);
+        if(rejected.Length>0)
+        {
+            lines.Add("只读输入采样被拦截（具体项如下）；未读取 HID 报告。");
+            lines.AddRange(rejected);
+            return [..lines];
+        }
+        lines.Add("通过单一物理 USB 祖先核对；接下来确认合格厂商/传感器接口是否可读。");
         var qualified=endpoints.Where(e=>e.Descriptor?.SampleEligible==true).ToArray();
         if(qualified.Length==0||qualified.Length>MaxInterfaces)
         {
@@ -328,8 +383,8 @@ internal static class BetopMotionDiagnostic
                 var controls=new ActiveDiagnosticSummary();
                 try
                 {
-                    Task.WhenAll(channels.Select(c=>Sample(c,phase,gate.Token,busy))
-                        .Append(slot>=0?ObserveControls(slot,controls,gate.Token,busy):Task.CompletedTask))
+                    StartPhaseReaders(channels,phase,gate.Token,busy,
+                        slot>=0?()=>ObserveControls(slot,controls,gate.Token,busy):null)
                         .WaitAsync(TimeSpan.FromSeconds(PhaseSeconds[phase]+2),token).GetAwaiter().GetResult();
                 }
                 catch(TimeoutException)
@@ -372,6 +427,88 @@ internal static class BetopMotionDiagnostic
         finally{foreach(var c in channels)try{c.Dispose();}catch{}}
     }
 
+    // Recreates (anonymized) the player's 20BC:5127 topology in report 2:
+    // HID gamepad -> USB hidusb no-MI alias -> USB MI_00 xusb22 ->
+    // USB physical composite root -> non-BETOP USB hub;
+    // HID vendor -> USB MI_01 -> SAME composite root.
+    internal static bool VerifyTopologyFixture()
+    {
+        Guid group=Guid.NewGuid();
+        var hub=new InputDiagnosticInventory.Node(@"USB\VID_05E3&PID_0610\fixture-hub",null,Guid.NewGuid(),"usbhub3","private fixture",[],0);
+        var root=new InputDiagnosticInventory.Node(@"USB\VID_20BC&PID_5127\fixture-root",hub.Id,group,"usbccgp","private fixture",[],0);
+        var mi0=new InputDiagnosticInventory.Node(@"USB\VID_20BC&PID_5127&MI_00\fixture-0",root.Id,group,"xusb22","private fixture",[],0);
+        var alias=new InputDiagnosticInventory.Node(@"USB\VID_20BC&PID_5127\fixture-alias",mi0.Id,group,"hidusb","private fixture",[],0);
+        var gamepad=new InputDiagnosticInventory.Node(@"HID\VID_20BC&PID_5127\fixture-gamepad",alias.Id,group,"hidusb","private fixture",[],0);
+        var mi1=new InputDiagnosticInventory.Node(@"USB\VID_20BC&PID_5127&MI_01\fixture-1",root.Id,group,"hidusb","private fixture",[],0);
+        var vendor=new InputDiagnosticInventory.Node(@"HID\VID_20BC&PID_5127&MI_01\fixture-vendor",mi1.Id,group,"hidusb","private fixture",[],0);
+        var candidateNodes=new[]{root,mi0,alias,gamepad,mi1,vendor};
+        var map=candidateNodes.Append(hub).ToDictionary(x=>x.Id,StringComparer.OrdinalIgnoreCase);
+        var valid=candidateNodes.Select(x=>Root(x,map)).ToArray();
+        if(valid.Any(x=>x.Root!=root||x.Code!="VerifiedUsbRoot")||DistinctRoots(valid.Select(x=>x.Root)).Length!=1)return false;
+        var scan=new HomeInputScan([], [0],true,null,false);
+        var desc=new Descriptor(new(){Vendor=0x20BC,Product=0x5127,Version=0x0100},
+            new(){Page=0x00FF,Usage=3,Input=64,Output=64},[2],true,true);
+        var e=new Endpoint(1,"fixture-private-path",InputDiagnosticInventory.ParseId(vendor.Id),desc,Root(vendor,map));
+        if(GateReasons(scan,false,valid,[e]).Length!=0)return false;
+        // Real independent second root of same model and same Container ID still blocked.
+        var second=root with {Id=@"USB\VID_20BC&PID_5127\fixture-other"};
+        var another=root with {Id=@"USB\VID_20DD&PID_5127\fixture-complement"};
+        var rootsMap=map.Values.Append(second).Append(another).ToDictionary(x=>x.Id,StringComparer.OrdinalIgnoreCase);
+        bool separatelyBlocked(InputDiagnosticInventory.Node n)=>GateReasons(scan,false,[..valid,Root(n,rootsMap)],[e])
+            .Any(x=>x.StartsWith("MultiplePhysicalUsbRoots",StringComparison.Ordinal));
+        if(!separatelyBlocked(second)||!separatelyBlocked(another))return false;
+        var incomplete=root with {Parent=null};
+        var incompleteMap=map.Values.Where(x=>x.Id!=root.Id).Append(incomplete).ToDictionary(x=>x.Id,StringComparer.OrdinalIgnoreCase);
+        if(Root(vendor,incompleteMap).Code!="AncestorChainIncomplete"||Root(vendor with {Parent="missing"},map).Code!="AncestorChainIncomplete"||
+            Root(root with {Parent=root.Id},map).Code!="AncestorCycle")return false;
+        var malformedHub=hub with {Id=@"USB\BAD_UNKNOWN\fixture-usb"};
+        var malformedMap=map.Values.Append(malformedHub).ToDictionary(x=>x.Id,StringComparer.OrdinalIgnoreCase);
+        var rootHub=hub with {Id=@"USB\ROOT_HUB30\fixture-usb"};
+        var rootHubMap=map.Values.Append(rootHub).ToDictionary(x=>x.Id,StringComparer.OrdinalIgnoreCase);
+        if(Root(root with {Parent=malformedHub.Id},malformedMap).Code!="AncestorModelConflict"||
+            Root(root with {Parent=rootHub.Id},rootHubMap).Code!="VerifiedUsbRoot")return false;
+        var bt=new InputDiagnosticInventory.Node(@"BTHENUM\VID_20BC&PID_5127\fixture-bt",null,group,"hidbth","private fixture",[],0);
+        var conflictingMap=map.Values.Append(another).ToDictionary(x=>x.Id,StringComparer.OrdinalIgnoreCase);
+        if(Root(bt,map).Code!="BluetoothAncestor"||Root(root with {Parent=another.Id},conflictingMap).Code!="AncestorModelConflict")return false;
+        var reject=GateReasons(scan with {Slots=[0,1],Complete=false,XInputComplete=false},true,
+            [..valid,new(null,"AncestorChainIncomplete")],[e with {Topology=new(null,"InterfaceNodeMissing")}]);
+        return reject.Any(x=>x.StartsWith("PhoneSteeringActive"))&&reject.Any(x=>x.StartsWith("MultipleXInputSlots"))&&
+            reject.Any(x=>x.StartsWith("DeviceScanIncomplete"))&&reject.Any(x=>x.StartsWith("XInputScanIncomplete"))&&
+            reject.Any(x=>x.StartsWith("CandidateTopologyIncomplete"))&&reject.Any(x=>x.StartsWith("InterfaceTopologyUnproven"))&&
+            reject.All(x=>!x.Contains("fixture",StringComparison.OrdinalIgnoreCase));
+    }
+    private sealed class PeerReadStream(byte[] data,ManualResetEventSlim started,ManualResetEventSlim peer):MemoryStream(data)
+    {
+        private bool firstRead=true;
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer,CancellationToken token=default)
+        {
+            if(firstRead)
+            {
+                firstRead=false;started.Set();
+                if(!peer.Wait(TimeSpan.FromSeconds(4),token))throw new TimeoutException();
+            }
+            return base.ReadAsync(buffer,token);
+        }
+    }
+    internal static bool VerifyConcurrentReaders()
+    {
+        var desc=new Descriptor(new(){Vendor=0x20BC,Product=0x5127},
+            new(){Page=0x00FF,Usage=3,Input=4},[2],true,true);
+        var id=InputDiagnosticInventory.ParseId(@"HID\VID_20BC&PID_5127&MI_01\fixture");
+        var endpoint=new Endpoint(1,"fixture",id,desc,new(null,"fixture"));
+        // Both test streams simulate a synchronous driver completion path
+        // which cannot make progress until the other worker has started.
+        using var first=new ManualResetEventSlim();
+        using var second=new ManualResetEventSlim();
+        using var a=new Channel(endpoint,new PeerReadStream([2,0x69,11,0,2,0x69,12,0],first,second));
+        using var b=new Channel(endpoint with {Number=2},new PeerReadStream([2,0x25,21,0,2,0x25,22,0],second,first));
+        int comparator=0;
+        using var cts=new CancellationTokenSource(TimeSpan.FromSeconds(6));
+        StartPhaseReaders([a,b],0,cts.Token,()=>false,()=>{Interlocked.Increment(ref comparator);return Task.CompletedTask;})
+            .WaitAsync(TimeSpan.FromSeconds(8)).GetAwaiter().GetResult();
+        return a.Phases[0].Frames==2&&b.Phases[0].Frames==2&&comparator==1;
+    }
+
     private static bool VerifySubtypeFixture()
     {
         var p=new PhaseResult(4);
@@ -384,14 +521,6 @@ internal static class BetopMotionDiagnostic
         string path=@"\\?\HID#VID_20DD&PID_515C&MI_01#private-fixture#{4d1e55b2-f16f-11cf-88cb-001111000030}";
         if(!CandidatePath(path)||!CandidatePath(path.Replace("515C","5127"))||CandidatePath(path.Replace("515C","515CA"))||CandidatePath(path.Replace("515C","515C&IG_00"))||
             CandidatePath(path.Replace("20DD","045E"))||CandidatePath(path.Replace("515C","5162"))||CandidatePath(path.Replace("HID#","BTHENUM#")))return false;
-        Guid group=Guid.NewGuid();
-        var root=new InputDiagnosticInventory.Node(@"USB\VID_20DD&PID_515C\secret1",null,group,"usbccgp","private-name",[],0);
-        var other=root with {Id=@"USB\VID_20BC&PID_515C\secret2"};
-        var duplicate=root with {Id=@"USB\VID_20DD&PID_515C\secret3"};
-        var child=new InputDiagnosticInventory.Node(@"HID\VID_20DD&PID_515C&MI_01\private-fixture",root.Id,group,"hidusb","private-name",[],0);
-        var map=new[]{root,child}.ToDictionary(x=>x.Id,StringComparer.OrdinalIgnoreCase);
-        if(Root(child,map)!=root||Root(child with{Parent=null},map)!=null||!UniqueRoots([root])||
-            !UniqueRoots([root,other])||UniqueRoots([root,duplicate])||UniqueRoots([root,other with {Group=Guid.NewGuid()}])||UniqueRoots([]))return false;
         var descriptor=new Descriptor(new(){Vendor=0x20DD,Product=0x515C},new(){Page=0xFF80,Usage=1,Input=64},[1],true,true);
         if(!descriptor.SampleEligible||!(descriptor with {Caps=new(){Page=0x00FF,Usage=3,Input=64}}).SampleEligible||(descriptor with {Caps=new(){Page=1,Usage=2,Input=64}}).SampleEligible||
             (descriptor with {Caps=new(){Page=0xFF80,Usage=1,Input=129}}).SampleEligible||
