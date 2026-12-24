@@ -30,3 +30,7 @@ The new location UI separates actual present paths from fallback hints; installa
 - Saved Games redirection: [Windows Known Folders API and GUID](https://learn.microsoft.com/en-us/windows/win32/shell/knownfolderid).
 
 No newly verified native Xbox classic preset is claimed. Existing FH4/ETS2 axis modification remains exactly the previous capability; other titles' templates and actual gameplay remain pending. The discovered locations are not new upload permissions.
+
+### Weak community path evidence (read-only location clues)
+- FH5 Steam: the [community guide](https://steamcommunity.com/sharedfiles/filedetails/?id=2909923087) documents an actual FH4 path with appid 1293830 and parenthetically identifies FH5 appid 1551360. The same filename under 1551360 is **inferred**, not verified by the guide. The locator checks only numeric Steam userdata and exact filename, flags it as a community clue even if it exists, and never reads or writes its contents.
+- Motorsport 2023 Steam: [player discussion](https://steamcommunity.com/app/2440510/discussions/0/6993586036989169927/) explicitly identifies LocalAppData/Microsoft.ForzaMotorsport/User_SteamLocalStorageDirectory/ConnectedStorage/InputTranslationManager and a selector file, not a verified wheel input XML. The locator checks the directory only; never reads LastUsedProfile or treats it as a write candidate.

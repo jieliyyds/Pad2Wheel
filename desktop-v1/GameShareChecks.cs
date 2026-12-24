@@ -183,6 +183,16 @@ internal static class GameShareChecks
         var hint=GameConfigLocations.Hints(missingGame).Single();
         require(hint.Path==Path.Combine(Path.GetDirectoryName(missingExe),"media","inputmappingprofiles.zip")&&
             GameConfigLocations.ExistingFolder(hint.Path)==Path.GetDirectoryName(missingExe),"missing install resource shows actual path and nearest folder");
+        string weak=Put("Steam/userdata/123/1551360/remote/InputTranslationManager_Profiles.Profiles","opaque community candidate");
+        Put("Steam/userdata/abc/1551360/remote/InputTranslationManager_Profiles.Profiles","unnamed");
+        Put("Steam/userdata/123/1293830/remote/InputTranslationManager_Profiles.Profiles","FH4 only");
+        var clues=GameConfigLocations.DiscoverForzaCommunity(missingGame,[Path.Combine(root,"Steam")],local);
+        require(clues.Length==1&&clues[0].Path==weak&&!clues[0].Player&&!clues[0].Hint&&File.ReadAllText(weak)=="opaque community candidate","FH5 exact inferred path remains community and opaque");
+        require(GameConfigLocations.DiscoverForzaCommunity(missingGame with {Platform=GamePlatform.Xbox},[Path.Combine(root,"Steam")],local).Length==0,"FH5 community Steam only");
+        string fmLast=Put("LocalAppData/Microsoft.ForzaMotorsport/User_SteamLocalStorageDirectory/ConnectedStorage/InputTranslationManager/LastUsedProfile","selector");
+        var fmClue=GameConfigLocations.DiscoverForzaCommunity(fmGame with {Platform=GamePlatform.Steam},[],local).Single();
+        require(fmClue.Path==Path.GetDirectoryName(fmLast)&&!fmClue.Player&&!fmClue.Hint,"FM directory only; not selector");
+
 
 
 

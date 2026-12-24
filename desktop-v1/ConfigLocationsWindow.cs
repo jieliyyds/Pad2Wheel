@@ -18,16 +18,18 @@ internal sealed partial class MainWindow
             var data=verifying&&VerifyLocationData!=null?VerifyLocationData(game):await Task.Run(()=>
             {
                 var found=GameConfigLocations.Discover(game);
-                return (found,found.Length==0?GameConfigLocations.Hints(game):Array.Empty<GameConfigLocations.Location>());
+                return (found,found.Any(x=>!x.Hint)?Array.Empty<GameConfigLocations.Location>():GameConfigLocations.Hints(game));
             });
             var items=data.Item1.OrderByDescending(x=>x.Player).ToArray();
             var hints=data.Item2;
+            int foundCount=items.Count(x=>!x.Hint);
+            var rows=items.Concat(hints).DistinctBy(x=>x.Path,StringComparer.OrdinalIgnoreCase).ToArray();
             if(closing)return;
             var dialog=Dialog("游戏配置位置 · "+game.Name,850,465);
             var body=(Canvas)dialog.Content;
             Add(body,Text(GameConfigLocations.Status(game),14,colors.Muted),24,60,800,50);
-            Add(body,Text(items.Length==0?"未自动找到。先在游戏主页确认版本和安装主程序，再尝试；在游戏内保存配置后重试，或手动分享可识别输入文件。":"已找到 "+items.Length+" 项。本页仅定位，不会写入、上传或假装安装资源是玩家配置。",14),24,112,800,52);
-            var list=new ListBox{ItemsSource=items.Length==0?hints:items,DisplayMemberPath=nameof(GameConfigLocations.Location.Label),Background=colors.Recess,Foreground=colors.Ink,BorderBrush=colors.Edge,Template=(ControlTemplate)Templates["GameCandidateListFrame"],IsEnabled=items.Length+hints.Length>0};
+            Add(body,Text(foundCount==0?"未自动找到。先在游戏主页确认版本和安装主程序，再尝试；在游戏内保存配置后重试，或手动分享可识别输入文件。":"已找到 "+foundCount+" 项。本页仅定位，不会写入、上传或假装安装资源是玩家配置。",14),24,112,800,52);
+            var list=new ListBox{ItemsSource=rows,DisplayMemberPath=nameof(GameConfigLocations.Location.Label),Background=colors.Recess,Foreground=colors.Ink,BorderBrush=colors.Edge,Template=(ControlTemplate)Templates["GameCandidateListFrame"],IsEnabled=rows.Length>0};
             ScrollViewer.SetHorizontalScrollBarVisibility(list,ScrollBarVisibility.Auto);
             Identify(list,"config-location-results");
             Add(body,list,24,170,802,215);

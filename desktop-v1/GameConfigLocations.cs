@@ -5,7 +5,7 @@ namespace G7Pro;
 // Read-only locations. Never pass installation resources or unknown formats to a writer or exporter.
 internal static class GameConfigLocations
 {
-    internal sealed record Location(string Path,string Kind,string Format,string Platform)
+    internal sealed record Location(string Path,string Kind,string Format,string Platform,bool Hint=false)
     {
         internal bool Player=>Kind.StartsWith("玩家输入配置",StringComparison.Ordinal);
         public string Label => $"{Kind} · {Format} · {Platform}  {Path}";
@@ -136,8 +136,49 @@ internal static class GameConfigLocations
                 xboxRoots.Add(Path.Combine(drive.Name,"XboxGames",name,"Content"));
         }
         result.AddRange(DiscoverAdditional(game,docs,home,installs,xboxRoots));
+        if(game.Platform==GamePlatform.Steam && (game.Id is "fh5" or "fm2023"))
+            result.AddRange(DiscoverForzaCommunity(game,GameConfig.SteamRoots(),Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)));
         return result.DistinctBy(x=>x.Path,StringComparer.OrdinalIgnoreCase).OrderByDescending(x=>x.Player).Take(100).ToArray();
     }
+    // Weak evidence is never promoted into Player=true and never passed to the
+    // existing FH4 writer or sharing parser. Check only exact known local paths.
+    internal static Location[] DiscoverForzaCommunity(GameProfile game,IEnumerable<string> steamRoots,string localData)
+    {
+        if(game.Platform!=GamePlatform.Steam)return [];
+        var result=new List<Location>();
+        void Clue(string path,string format,string label,bool directory=false)
+        {
+            bool exists=Safe(path)&&(directory?Directory.Exists(path):File.Exists(path));
+            result.Add(new(path,exists?"社区线索存在（格式及可写性未验证）":"社区线索（未找到，格式未验证）",format,label,!exists));
+        }
+        if(game.Id=="fh5")
+        {
+            foreach(string root in steamRoots.Where(Safe).Distinct(StringComparer.OrdinalIgnoreCase).Take(16))
+            {
+                string userdata=Path.Combine(root,"userdata");
+                if(!Safe(userdata))continue;
+                try
+                {
+                    foreach(string account in Directory.EnumerateDirectories(userdata).Take(100)
+                        .Where(d=>Path.GetFileName(d).All(char.IsAsciiDigit)&&Safe(d)))
+                    {
+                        string app=Path.Combine(account,"1551360");
+                        if(!Safe(app)||!Directory.Exists(app))continue;
+                        Clue(Path.Combine(app,"remote","InputTranslationManager_Profiles.Profiles"),
+                            "由 FH4 同名结构及 FH5 appid 推断，非玩家实测证据","Steam");
+                    }
+                }
+                catch(Exception e)when(e is IOException or UnauthorizedAccessException){}
+            }
+            if(result.Count==0)Clue("<Steam>/userdata/<账号>/1551360/remote/InputTranslationManager_Profiles.Profiles",
+                "推断路径（非 FH5 实测证据）","Steam");
+        }
+        if(game.Id=="fm2023"&&Path.IsPathFullyQualified(localData??""))
+            Clue(Path.Combine(localData,"Microsoft.ForzaMotorsport","User_SteamLocalStorageDirectory","ConnectedStorage","InputTranslationManager"),
+                "玩家帖明确目录，未确认输入 XML；不读 LastUsedProfile","Steam",true);
+        return result.Take(100).ToArray();
+    }
+
     internal static Location[] DiscoverAdditional(GameProfile game,string docs,string home,
         IEnumerable<(string Path,string Label)> installs,IEnumerable<string> xboxRoots)
     {
