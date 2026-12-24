@@ -22,6 +22,20 @@ internal sealed partial class MainWindow
     }
     private void ShowInputReport()
     {
+        SupportAnswer answer=null;
+        bool revise;
+        do
+        {
+            SupportAnswer picked=null;
+            BuildSupportSurveyWindow(a=>picked=a,answer).ShowDialog();
+            if(picked==null)return;
+            answer=picked;
+            revise=ShowInputReportPreview(answer);
+        }while(revise);
+    }
+
+    private bool ShowInputReportPreview(SupportAnswer answer)
+    {
         // Only one native scan per app. A reopened dialog can reuse an ongoing inventory,
         // but its game selection is captured afresh and never inherited from a timed-out request.
         if(activeInputScan==null || activeInputScan.IsCompleted) {
@@ -33,13 +47,17 @@ internal sealed partial class MainWindow
             });
         }
         var target=DiagnosticTarget();
-        var version=System.Threading.Tasks.Task.Run(()=>SupportDiagnostics.VersionText(target.Saved?target.Game:null));
+        var feedbackGame=answer?.GameId!=null && answer.Platform!=GamePlatform.Unknown && store.HasSavedGame(answer.GameId)
+            ?store.Games.FirstOrDefault(g=>g.Id==answer.GameId && g.Platform==answer.Platform):null;
+        var version=System.Threading.Tasks.Task.Run(()=>(Selected:SupportDiagnostics.VersionText(target.Saved?target.Game:null),
+            Feedback:SupportDiagnostics.VersionText(feedbackGame)));
         var scan=activeInputScan;
         var elapsed=Stopwatch.StartNew();
         var timer=new System.Windows.Threading.DispatcherTimer {Interval=TimeSpan.FromMilliseconds(100)};
         TextBox reportText=null;
         Button saveButton=null;
-        Window dialog=BuildInputReportWindow(liveEvidence:["正在读取设备和驱动能力，请稍候。最多等待 10 秒；如超时可保存已完成部分。"],
+        bool revise=false;
+        Window dialog=BuildInputReportWindow(answer:answer,revise:()=>revise=true,liveEvidence:["正在读取设备和驱动能力，请稍候。最多等待 10 秒；如超时可保存已完成部分。"],
             collecting:(text,save)=>{reportText=text;saveButton=save;});
         timer.Tick+=(_,_)=>{
             if((!scan.IsCompleted || !version.IsCompleted) && elapsed.Elapsed < TimeSpan.FromSeconds(10))return;
@@ -48,29 +66,36 @@ internal sealed partial class MainWindow
             if(scan.IsCompletedSuccessfully)evidence=scan.Result;
             else evidence=System.Threading.Volatile.Read(ref latestInputEvidence).Append(
                 "本次实时检测尚未全部结束（超时或读取失败）；上列为已经完成的部分。同一后台扫描仍在进行时不会重复启动。").ToArray();
-            reportText.Text=RenderInputReport(target,version.IsCompletedSuccessfully?version.Result:null,evidence);
+            reportText.Text=RenderInputReport(target,version.IsCompletedSuccessfully?version.Result.Selected:null,evidence,answer,
+                version.IsCompletedSuccessfully?version.Result.Feedback:null);
             saveButton.IsEnabled=true;
         };
         dialog.Closed+=(_,_)=>timer.Stop();
         timer.Start();
         dialog.ShowDialog();
+        return revise;
     }
 
-    private string RenderInputReport((GameProfile Game,bool Saved,string Source) target,string version,string[] evidence)
+    private string RenderInputReport((GameProfile Game,bool Saved,string Source) target,string version,string[] evidence,SupportAnswer answer=null,string feedbackVersion=null)
     {
         var enabled=store.Games.Count(g=>g.Allowed);
         var context=SupportDiagnostics.Context(target.Game,target.Saved,store.Settings.AutoSwitch,target.Source,version);
-        return inputReport.Preview(InputReport.Route(Map.Steering),Snapshot,[..context,$"前台白名单：{enabled}/{store.Games.Count} 条允许输出（含内置规则，不代表已安装这些游戏）。",inputReport.ConfigStatus(),"",..(evidence??[])]);
+        var feedback=SupportSurvey.Normalize(answer);
+        string[] feedbackEvidence=feedback?.GameId!=null?["反馈所指游戏的文件版本（仅查已保存的同平台游戏路径）："+
+            (feedbackVersion??"未知（未读取或超时）")]:[];
+        return inputReport.Preview(InputReport.Route(Map.Steering),Snapshot,[..feedbackEvidence,..context,$"前台白名单：{enabled}/{store.Games.Count} 条允许输出（含内置规则，不代表已安装这些游戏）。",inputReport.ConfigStatus(),"",..(evidence??[])],answer);
     }
 
     private Window BuildInputReportWindow(Action<string> saveFixture = null, string[] liveEvidence = null,
-        Action<TextBox,Button> collecting = null, Action<Uri> launchFixture = null, string fixtureAddress = null, Func<bool> saveConsentFixture = null)
+        Action<TextBox,Button> collecting = null, Action<Uri> launchFixture = null, string fixtureAddress = null, Func<bool> saveConsentFixture = null,SupportAnswer answer=null,Action revise=null)
     {
-        string preview=RenderInputReport(DiagnosticTarget(),null,liveEvidence);
+        string preview=RenderInputReport(DiagnosticTarget(),null,liveEvidence,answer);
         Window dialog = Dialog("输入诊断 · 查看与反馈", 700, 560);
         var body = (Canvas)dialog.Content;
         var compose=SupportMailbox.Compose(verifying && launchFixture!=null ? fixtureAddress : SupportMailbox.Recipient);
-        Add(body, Text("检查结果只留在本机。请先看一遍，分享由你决定。", 15, colors.Muted), 24, 70, 650, 34);
+        var topic=answer==null?null:SupportSurvey.Find(answer.Category);
+        Add(body, Text(topic==null?"检查结果只留在本机。请先看一遍，分享由你决定。":
+            "已选："+topic.Label+" · 检查下方内容后再决定是否反馈。",15, colors.Muted),24,70,650,34);
         var text = new TextBox
         {
             Text = preview, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, FontSize = 15,
@@ -80,7 +105,7 @@ internal sealed partial class MainWindow
         System.Windows.Automation.AutomationProperties.SetName(text, "本地诊断报告预览");
         Add(body, text, 24, 110, 650, 303);
         var note=Text(compose==null?"可保存本地报告；此构建未启用邮件反馈。":
-            "写邮件会先保存报告。请附上这个 .txt，再写一句卡在哪一步，由你点发送。",14,colors.Muted);
+            "写邮件会先保存报告。请在邮件里附上这份 .txt，再由你点发送。",14,colors.Muted);
         Add(body,note,24,419,650,61);
         bool savedHere=false;
         bool Save()
@@ -98,6 +123,7 @@ internal sealed partial class MainWindow
             if(Save()) note.Text=compose==null?"已保存到你选择的位置，未发送。":"已保存。要反馈，请点「写邮件」并自行添加刚保存的 .txt。";
         },primary:compose==null);
         Add(body,Action("关闭",dialog.Close),24,490,86,40);
+        if(revise!=null)Add(body,Action("返回修改选择",()=>{revise();dialog.Close();}),122,490,142,40);
         Add(body,save,388,490,120,40);
         var email=Action("写邮件…",()=>{
             if(compose==null || !save.IsEnabled || (!savedHere && !Save()))return;
@@ -118,6 +144,6 @@ internal sealed partial class MainWindow
     }
 
     internal Window VerifyInputReportWindow(Action<string> savePreview, string[] liveEvidence = null,
-        Action<Uri> launchFixture=null, string fixtureAddress=null,Func<bool> saveConsentFixture=null) =>
-        BuildInputReportWindow(savePreview,liveEvidence,launchFixture:launchFixture,fixtureAddress:fixtureAddress,saveConsentFixture:saveConsentFixture);
+        Action<Uri> launchFixture=null, string fixtureAddress=null,Func<bool> saveConsentFixture=null,SupportAnswer answer=null,Action revise=null) =>
+        BuildInputReportWindow(savePreview,liveEvidence,launchFixture:launchFixture,fixtureAddress:fixtureAddress,saveConsentFixture:saveConsentFixture,answer:answer,revise:revise);
 }

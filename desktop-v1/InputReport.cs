@@ -307,9 +307,10 @@ internal sealed class InputReport(Profiles profiles)
         _ => "未确认"
     };
 
-    internal string Preview(InputRunRoute assigned, Telemetry t, string[] liveEvidence = null)
+    internal string Preview(InputRunRoute assigned, Telemetry t, string[] liveEvidence = null, SupportAnswer answer = null)
     {
         InputAttempt now = Current;
+        InputAttempt attempt = now ?? (Valid(earlier) ? earlier : null);
         var lines = new List<string> {
             "Pad2Wheel · 输入诊断（仅本地预览）",
             $"本次运行的软件版本：{Build}",
@@ -317,9 +318,9 @@ internal sealed class InputReport(Profiles profiles)
             "已保存转向来源：" + SourceText(assigned),
             ""
         };
+        if(answer!=null){lines.AddRange(SupportSurvey.Lines(answer));lines.AddRange(SupportSurvey.Focus(answer,attempt,now!=null,liveEvidence));}
         lock (sync) if (latestPreflight != null) { lines.AddRange(latestPreflight); lines.Add(""); }
         if(liveEvidence != null) { lines.AddRange(liveEvidence); lines.Add(""); }
-        InputAttempt attempt = now ?? (Valid(earlier) ? earlier : null);
         if (now == null) lines.Add("本次打开软件尚未启动；这里不会把其他文件夹的日志算作本次失败。");
         if (attempt != null)
         {
