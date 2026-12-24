@@ -55,6 +55,15 @@ internal static class GameShareChecks
             require(text.Contains(snapshot.Digest) && !text.Contains(root) && text.Contains("未读取"),"manifest digest, no source directory and honest version");
         }
         require(File.ReadAllText(control).Contains("AXIS=3"),"no changes to source");
+        var validSubmission=new GameProfileShare.Submission(snapshot,new("Steam","unknown",true),true,true,true);
+        bool BatchRejected(params GameProfileShare.Submission[] entries)
+        {
+            try{GameProfileShare.CheckBatch(entries);return false;}catch(InvalidOperationException){return true;}
+        }
+        require(BatchRejected(validSubmission with { Configured=false }) && BatchRejected(validSubmission with { Found=false }) &&
+            BatchRejected(validSubmission with { Previewed=false }) && BatchRejected(validSubmission with { Metadata=new("Steam","unknown",false) }),"batch requires each independent gate");
+        require(BatchRejected(validSubmission,validSubmission),"batch rejects conflicting duplicate game");
+        require(BatchRejected(validSubmission with { Metadata=new("Steam","",true) }),"batch requires explicit version");
         bool rejected=false;
         try{snapshot.Save(Path.Combine(root,"unplayed.zip"),new("Steam","1.0",false));}catch(InvalidOperationException){rejected=true;}
         require(rejected && !File.Exists(Path.Combine(root,"unplayed.zip")),"unplayed community submission is rejected");
