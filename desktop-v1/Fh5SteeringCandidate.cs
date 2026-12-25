@@ -79,7 +79,11 @@ internal static class Fh5SteeringCandidate
     {
         if(bytes.Length is <=0 or >MaxBytes)throw new InvalidOperationException("输入配置大小异常。");
         using var stream=new MemoryStream(bytes,false);
-        using var reader=XmlReader.Create(stream,new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=MaxBytes,MaxCharactersFromEntities=0});
+        var settings=new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=MaxBytes,MaxCharactersFromEntities=0};
+        using(var depthReader=XmlReader.Create(stream,settings))
+            while(depthReader.Read())if(depthReader.Depth>24)throw new XmlException("玩家布局层级超限。");
+        stream.Position=0;
+        using var reader=XmlReader.Create(stream,settings);
         return XDocument.Load(reader,LoadOptions.PreserveWhitespace);
     }
     internal static Preview Prepare(string name,byte[] bytes)
