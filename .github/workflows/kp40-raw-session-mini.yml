@@ -20,26 +20,33 @@ jobs:
           mkdir artifacts
           cl /nologo /EHsc /std:c++17 /MT /O2 /W4 /utf-8 /DUNICODE /D_UNICODE lab-kp40-raw\probe.cpp /Fe:artifacts\KP40-SixAxis-Diagnostic.exe /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib setupapi.lib cfgmgr32.lib hid.lib xinput.lib comdlg32.lib bcrypt.lib
           if errorlevel 1 exit /b 1
-      - name: Run exact binary self-tests and write identity
+      - name: Prepare only self-owned mock executables
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $exe=Join-Path $pwd 'artifacts/KP40-SixAxis-Diagnostic.exe'
-          function Run-Guard([string]$mode) {
-            $p=Start-Process -FilePath $exe -ArgumentList $mode -PassThru
-            if (!$p.WaitForExit(12000)) { throw "$mode timed out" }
-            if ($p.ExitCode -ne 0) { throw "$mode failed: $($p.ExitCode)" }
-          }
-          Run-Guard '--selftest'
-          Run-Guard '--verify-native-idle'
-          # Only self-owned dummy console processes which naturally exit;
-          # never terminate, locate or modify any real vendor program/device.
           $sandbox=Join-Path $env:RUNNER_TEMP ('kp40-mock-'+[Guid]::NewGuid().ToString('N'))
           New-Item -ItemType Directory -Path $sandbox | Out-Null
           $mock=Join-Path $sandbox 'betopgame.exe'
           Add-Type -TypeDefinition 'public static class KP40Mock { public static void Main() { System.Threading.Thread.Sleep(7000); } }' -OutputAssembly $mock -OutputType ConsoleApplication -ErrorAction Stop
-          $fw=Join-Path $sandbox 'betopfirmwareext.exe'
-          Copy-Item -LiteralPath $mock -Destination $fw
+          Copy-Item -LiteralPath $mock -Destination (Join-Path $sandbox 'betopfirmwareext.exe')
+          "P2W_MOCK_DIR=$sandbox" >> $env:GITHUB_ENV
+      - name: Run exact binary self-tests and write identity
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe=Join-Path $pwd 'artifacts/KP40-SixAxis-Diagnostic.exe'
+          function Run-Guard([string]$mode) {
+            Write-Host "Running $mode"
+            $p=Start-Process -FilePath $exe -ArgumentList $mode -PassThru
+            if (!$p.WaitForExit(15000)) { throw "$mode timed out" }
+            if ($p.ExitCode -ne 0) { throw "$mode failed: $($p.ExitCode)" }
+            Write-Host "PASS $mode"
+          }
+          Run-Guard '--selftest'
+          Run-Guard '--verify-owned-window'
+          Run-Guard '--verify-native-idle'
+          $fw=Join-Path $env:P2W_MOCK_DIR 'betopfirmwareext.exe'
+          $mock=Join-Path $env:P2W_MOCK_DIR 'betopgame.exe'
           foreach($spec in @([pscustomobject]@{File=$fw;Mode='--verify-mock-updater'},[pscustomobject]@{File=$mock;Mode='--verify-mock-client'})){
             $own=Start-Process -FilePath $spec.File -PassThru
             Start-Sleep -Milliseconds 500

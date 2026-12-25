@@ -789,9 +789,16 @@ static int SelfTest(){
     if(!MainTitleClass(L"BetopGameMain",L"Chrome_WidgetWin_1")||MainTitleClass(L"BetopJoystickAssistant",L"Chrome_WidgetWin_1")||MainTitleClass(L"BetopGameMain",L"OtherClass"))return 34;
     const unsigned char expectedSha[32]={0x42,0xf6,0x9e,0xc4,0x34,0x55,0x74,0x62,0x0e,0x75,0xa2,0xb1,0xc1,0xca,0xc7,0x3b,0x2b,0x55,0x1c,0x50,0x4b,0xa2,0xe7,0x6c,0x24,0x9a,0x9e,0xe3,0x7b,0x81,0x6e,0xdf};
     if(!std::equal(OfficialMainSha.begin(),OfficialMainSha.end(),expectedSha))return 35;
+    lastGate.clear();return 0;
+}
+static LRESULT CALLBACK FixtureWndProc(HWND w,UINT m,WPARAM a,LPARAM b){
+    if(m==WM_PAINT){PAINTSTRUCT p{};BeginPaint(w,&p);EndPaint(w,&p);return 0;}
+    return DefWindowProcW(w,m,a,b);
+}
+static int VerifyOwnedWindow(){
     // Actual Windows window ownership / hidden-window recovery. The only
     // HWNDs created/shown/destroyed here belong to this self-test process.
-    HINSTANCE module=GetModuleHandleW(nullptr);WNDCLASSW wc{};wc.hInstance=module;wc.lpfnWndProc=DefWindowProcW;wc.lpszClassName=L"Chrome_WidgetWin_1";
+    HINSTANCE module=GetModuleHandleW(nullptr);WNDCLASSW wc{};wc.hInstance=module;wc.lpfnWndProc=FixtureWndProc;wc.lpszClassName=L"Chrome_WidgetWin_1";
     if(!RegisterClassW(&wc))return 36;
     HWND own=CreateWindowW(wc.lpszClassName,L"BetopGameMain",WS_OVERLAPPEDWINDOW,100,100,180,100,nullptr,nullptr,module,nullptr);
     HWND otherWindow=CreateWindowW(wc.lpszClassName,L"Own unrelated fixture",WS_OVERLAPPEDWINDOW,100,100,180,100,nullptr,nullptr,module,nullptr);
@@ -801,7 +808,7 @@ static int SelfTest(){
     if(!EnumWindows(FindMainWindow,(LPARAM)&fixture)||fixture.found.size()!=1||fixture.found[0].first!=own||MainWindowMatches(otherWindow,GetCurrentProcessId())||MainWindowMatches(own,GetCurrentProcessId()+1))return 38;
     Handle me(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,GetCurrentProcessId()));std::wstring ownPath;FILETIME ownBorn{};
     if(!ProcessIdentity(me.value,GetCurrentProcessId(),ownPath,ownBorn)||ProcessIdentity(me.value,GetCurrentProcessId()+1,ownPath,ownBorn))return 39;
-    ShowWindowAsync(own,SW_SHOW);auto startTick=GetTickCount64();while(!IsWindowVisible(own)&&GetTickCount64()-startTick<2000){MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}Sleep(20);}
+    ShowWindowAsync(own,SW_SHOW);auto startTick=GetTickCount64();while(!IsWindowVisible(own)&&GetTickCount64()-startTick<2000){MSG m{};for(int i=0;i<32&&PeekMessageW(&m,nullptr,0,0,PM_REMOVE);++i){TranslateMessage(&m);DispatchMessageW(&m);}Sleep(20);}
     if(!IsWindowVisible(own)||IsWindowVisible(otherWindow))return 40;
     lastGate.clear();return 0;
 }
@@ -921,6 +928,7 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
 }
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int show){
     if(args&&wcscmp(args,L"--selftest")==0)return SelfTest();
+    if(args&&wcscmp(args,L"--verify-owned-window")==0)return VerifyOwnedWindow();
     if(args&&wcscmp(args,L"--verify-native-idle")==0)return VerifyNativeIdle();
     if(args&&wcscmp(args,L"--verify-mock-updater")==0)return VerifyMockBlocker(true);
     if(args&&wcscmp(args,L"--verify-mock-client")==0)return VerifyMockBlocker(false);
