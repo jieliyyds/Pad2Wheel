@@ -157,8 +157,27 @@ internal static class GameShareChecks
         string am=Put("RedirectedDocuments/Automobilista 2/savegame/123/automobilista 2/profiles/default.controllersettings.v1.03.sav","opaque");
         Put("RedirectedDocuments/Automobilista 2/savegame/abc/automobilista 2/profiles/default.controllersettings.v1.03.sav","not numeric");
         require(GameConfigLocations.DiscoverAdditional(GameCatalog.Find("ams2").Profile,redirected,root,[],[]).Single().Path==am,"AMS2 exact numeric profile");
-        string rr=Put("RedirectedDocuments/My Games/SimBin/RaceRoom Racing Experience/UserData/ControlSet/Test.rcs","wheel");
+        const string rrFixture="Control - Steer Left=\"(1, 2, 7, 0)\"\nControl - Steer Right=\"(1, 1, 7, 0)\"\nControl - Accelerate=\"(1, 4, 8, 1)\"\nControl - Brake=\"(1, 12, 8, 5)\"";
+        string rr=Put("RedirectedDocuments/My Games/SimBin/RaceRoom Racing Experience/UserData/ControlSet/Test.rcs",rrFixture);
         require(GameConfigLocations.DiscoverAdditional(GameCatalog.Find("raceroom").Profile,redirected,root,[],[]).Single().Path==rr,"RaceRoom control set");
+        var rrGame=GameCatalog.Find("raceroom").Profile;
+        require(GameProfileShare.DiscoverUserFiles(rrGame,root,redirected).Single().Path==rr,"RaceRoom private share finds exact player ControlSet");
+        var rrSnap=GameProfileShare.Read(rrGame,GameProfileShare.Manual(rrGame,rr));
+        require(rrSnap.CommunityBlock!=null&&rrSnap.Name=="controller.rcs"&&rrSnap.Preview==rrFixture,"RaceRoom validated RCS private only and user filename omitted");
+        Reject(rrGame,Put("manual/bad.rcs","Control - Steer Left=(1,2,3,4)"),"RaceRoom incomplete invalid RCS refused");
+        Reject(rrGame,Put("manual/controls.json",rrFixture),"RaceRoom wrong extension refused");
+        Reject(GameCatalog.Find("iracing").Profile,ir1,"iRacing opaque pair cannot be shared as a single file");
+        Reject(GameCatalog.Find("ams2").Profile,am,"AMS2 opaque saved profile not exported");
+        var rfGame=GameCatalog.Find("rfactor2").Profile;
+        var rf=Put("rf2/private/Controller.JSON","{\"General Controls\":{\"Steering Sensitivity\":1,\"Brake Sensitivity\":1,\"Throttle Sensitivity\":1}}");
+        require(GameProfileShare.Read(rfGame,GameProfileShare.Manual(rfGame,rf)).CommunityBlock!=null,"rFactor2 known controller JSON private share only");
+        string rfExe=Put("rf2/game/Bin64/rFactor2.exe","fixture");
+        string rfCurrent=Put("rf2/game/UserData/player/Controller.JSON",File.ReadAllText(rf));
+        Put("rf2/game/UserData/Controller/Other.JSON",File.ReadAllText(rf));
+        require(GameProfileShare.Discover(rfGame with {Executable=rfExe,Platform=GamePlatform.Unknown}).Single().Path==rfCurrent,
+            "rFactor2 sharing discovers matched install active player file only");
+        Reject(rfGame,Put("rf2/private/player.JSON",File.ReadAllText(rf)),"rFactor2 player metadata not exported");
+        Reject(rfGame,Put("rf2/private/Controller.JSON","{\"steering\":0}"),"rFactor2 unrelated valid JSON refused");
         foreach(var (id,exe,relative) in new[]{
           ("fh5","ForzaHorizon5.exe","media/inputmappingprofiles.zip"),
           ("fh6","ForzaHorizon6.exe","media/inputmappingprofiles.zip"),
@@ -175,6 +194,21 @@ internal static class GameShareChecks
             require(locations.Length==1&&locations[0].Path==resource&&File.ReadAllText(resource)=="synthetic",id+" exact relative read-only location");
             require(GameConfigLocations.DiscoverAdditional(game,redirected,root,[(ir1,"wrong exe")],[]).Length==0,id+" wrong executable refused");
         }
+        var pc2=GameCatalog.Find("pcars2").Profile;
+        string pc2File=Put("RedirectedDocuments/Project CARS 2/savegame/123/project cars 2/profiles/default.controllersettings.v1.03.sav","opaque control settings");
+        Put("RedirectedDocuments/Project CARS 2/savegame/123/project cars 2/profiles/default.sav","unrelated save");
+        Put("RedirectedDocuments/Project CARS 2/savegame/abc/project cars 2/profiles/default.controllersettings.v1.03.sav","not numeric");
+        require(GameConfigLocations.DiscoverAdditional(pc2,redirected,root,[],[]).Single().Path==pc2File,"PCARS2 exact controller SAV only, no unrelated saves");
+        Reject(pc2,pc2File,"PCARS2 opaque SAV cannot be exported");
+        var lmu=GameCatalog.Find("lmu").Profile;
+        string lmuExe=Put("Installs/lmu/Bin64/Le Mans Ultimate.exe","fixture");
+        string[] lmuExpected=new[]{"current controls.json","direct input.json","keyboard.json","gamepad.json"}
+            .Select(name=>Put("Installs/lmu/UserData/player/"+name,"{}")).ToArray();
+        Put("Installs/lmu/UserData/player/Settings.JSON","private unrelated");
+        var lmLocations=GameConfigLocations.DiscoverAdditional(lmu,redirected,root,[(lmuExe,"测试")],[]);
+        require(lmLocations.Length==4&&lmLocations.All(x=>x.Player)&&lmLocations.Select(x=>x.Path).ToHashSet().SetEquals(lmuExpected),"LMU four official input files only");
+        require(GameConfigLocations.DiscoverAdditional(lmu,redirected,root,[(ir1,"wrong exe")],[]).Length==0,"LMU wrong executable refused");
+        Reject(lmu,lmuExpected[0],"LMU unvalidated multi-file configuration not blindly shared");
         string fm=Put("XboxGames/Forza Motorsport/Content/media/base/inputmappingprofiles/custom.xml","synthetic");
         string content=Path.Combine(root,"XboxGames","Forza Motorsport","Content");
         var fmGame=GameCatalog.Find("fm2023").Profile with {Platform=GamePlatform.Xbox};
@@ -189,14 +223,17 @@ internal static class GameShareChecks
         require(GameConfigLocations.ExistingFolder(@"\\invalid.invalid\share\file")==null,"UNC folders not opened");
         string missingExe=Put("Steam/steamapps/common/ForzaHorizon5/ForzaHorizon5.exe","synthetic");
         var missingGame=GameCatalog.Find("fh5").Profile with {Executable=missingExe,Platform=GamePlatform.Steam};
-        var hint=GameConfigLocations.Hints(missingGame).Single();
+        var hints=GameConfigLocations.Hints(missingGame);
+        var hint=hints.Single(x=>x.Path.EndsWith("inputmappingprofiles.zip",StringComparison.OrdinalIgnoreCase));
+        require(hints.Any(x=>x.Platform=="Steam"&&x.Path.EndsWith("InputTranslationManager.Profiles",StringComparison.OrdinalIgnoreCase)||x.Platform=="Steam"&&x.Format.Contains("玩家报告路径")),"FH5 player path hint is separate from read-only install resource");
         require(hint.Path==Path.Combine(Path.GetDirectoryName(missingExe),"media","inputmappingprofiles.zip")&&
             GameConfigLocations.ExistingFolder(hint.Path)==Path.GetDirectoryName(missingExe),"missing install resource shows actual path and nearest folder");
         string weak=Put("Steam/userdata/123/1551360/remote/InputTranslationManager_Profiles.Profiles","opaque community candidate");
         Put("Steam/userdata/abc/1551360/remote/InputTranslationManager_Profiles.Profiles","unnamed");
         Put("Steam/userdata/123/1293830/remote/InputTranslationManager_Profiles.Profiles","FH4 only");
+        string dot=Put("Steam/userdata/123/1551360/remote/456/InputTranslationManager.Profiles","opaque public-sample path");
         var clues=GameConfigLocations.DiscoverForzaCommunity(missingGame,[Path.Combine(root,"Steam")],local);
-        require(clues.Length==1&&clues[0].Path==weak&&!clues[0].Player&&!clues[0].Hint&&File.ReadAllText(weak)=="opaque community candidate","FH5 exact inferred path remains community and opaque");
+        require(clues.Length==2&&clues.Any(x=>x.Path==weak)&&clues.Any(x=>x.Path==dot)&&clues.All(x=>!x.Player&&!x.Hint)&&File.ReadAllText(weak)=="opaque community candidate"&&File.ReadAllText(dot)=="opaque public-sample path","FH5 inferred and public sample dot-name paths remain community clues; no reading or writing opaque content");
         require(GameConfigLocations.DiscoverForzaCommunity(missingGame with {Platform=GamePlatform.Xbox},[Path.Combine(root,"Steam")],local).Length==0,"FH5 community Steam only");
         string fmLast=Put("LocalAppData/Microsoft.ForzaMotorsport/User_SteamLocalStorageDirectory/ConnectedStorage/InputTranslationManager/LastUsedProfile","selector");
         var fmClue=GameConfigLocations.DiscoverForzaCommunity(fmGame with {Platform=GamePlatform.Steam},[],local).Single();
