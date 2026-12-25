@@ -82,7 +82,69 @@ internal static partial class Verification
         Require(live.UpdateInput(At(3.571), true, false, default) && live.Recenter &&
             !live.MaySend(true, default), "输出中 250 毫秒先恢复到新帧也必须手动回中");
         proof.Add("断流对比：输出中 250 毫秒即要求手动回中；待机短暂停发，回正、松开按钮和扳机可续用；超过 1.5 秒需手动回中。");
+        TestPhysicalMotionAdapter(proof);
         proof.Add("控制：125 Hz 模拟时间戳无 60 Hz 丢弃，完整短转校准、带油门禁止接入、250 ms 超时断开通过。");
+    }
+
+    private sealed class MotionFixtureFeed : IPhysicalMotionFeed
+    {
+        internal readonly List<PhysicalMotionSample> Batch=[];
+        internal bool Complete=true,Disposed;
+        public string Name=>"合成六轴";
+        public void Open(CancellationToken token){}
+        public void Heartbeat(long now){}
+        public void Check(){}
+        public bool Drain(Action<PhysicalMotionSample> consume){foreach(var s in Batch)consume(s);Batch.Clear();return Complete;}
+        public void Dispose()=>Disposed=true;
+    }
+    private static void TestPhysicalMotionAdapter(List<string> proof)
+    {
+        Require(MotionAxisMap.Identity.Valid&&new MotionAxisMap(2,-1,3).Valid&&!new MotionAxisMap(1,2,-3).Valid&&
+            !new MotionAxisMap(1,1,3).Valid&&!new MotionAxisMap(int.MinValue,2,3).Valid,"物理轴只接受右手旋转");
+        var rotated=new MotionAxisMap(2,-1,3).Apply(new Vec(2,3,4));
+        Require(rotated.X==3&&rotated.Y==-2&&rotated.Z==4,"标准轴符号与位置");
+        long start=Stopwatch.GetTimestamp(),now=start;long seq=0;
+        var fixture=new MotionFixtureFeed();
+        using var adapter=new PhysicalMotionAdapter(fixture,MotionAxisMap.Identity,()=>now);
+        adapter.Open(CancellationToken.None);
+        var legacy=new DriveSession();var physical=new DriveSession();
+        long At(double s)=>start+(long)(Stopwatch.Frequency*s);
+        void Feed(double time,double angle,double speed)
+        {
+            now=At(time);double radians=angle*Math.PI/180;
+            var gyro=new Vec(4-14*speed,1,-2);var accel=new Vec(7600*Math.Cos(radians),7600*Math.Sin(radians),800);
+            // This is a synthetic physical equivalence fixture, not inferred
+            // hardware scales. Both motions represent the same known clock and
+            // angular-velocity path in the reference estimator space.
+            var canonical=new PhysicalMotionSample(now,++seq,1,Extensions.SourceHealth.Ready,
+                gyro*(1.0/PhysicalMotionAdapter.LegacyGyroReference),accel*(PhysicalMotionAdapter.Gravity/PhysicalMotionAdapter.LegacyAccelReference));
+            fixture.Batch.Add(canonical);Require(legacy.Accept(new Frame(now,gyro,accel)),"旧样本接受");
+            int forwarded=0;Require(adapter.Drain(f=>{Require(physical.Accept(f),"物理样本接受");forwarded++;})&&forwarded==1,"真实 adapter 入口每帧一次");
+        }
+        Feed(0,0,0);legacy.StartCalibration(now,true);physical.StartCalibration(now,true);
+        for(int i=1;i<=157;i++)Feed(i/125.0,0,0);
+        legacy.CheckCalibration(At(1.26));physical.CheckCalibration(At(1.26));
+        Require(legacy.Stage==2&&physical.Stage==2,"两种来源完整静置校准");
+        for(int i=158;i<=410;i++)
+        {
+            double t=i/125.0,a=Math.Clamp((t-1.26)*60,0,60);Feed(t,a,a is >0 and <60?60:0);
+            legacy.CheckCalibration(now);physical.CheckCalibration(now);
+        }
+        Require(legacy.Stage==3&&physical.Stage==3,"物理单位桥接后短转校准一致");
+        Feed(3.32,0,0);legacy.Center(true,default);physical.Center(true,default);
+        Require(legacy.MaySend(true,default)&&physical.MaySend(true,default),"回中门槛一致");
+        for(int i=1;i<=125;i++)Feed(3.32+i/125.0,60*i/125.0,60);
+        Require(Math.Abs(legacy.Angle-physical.Angle)<1e-6&&Math.Abs(physical.Angle)>30,"已知角速度与时间路径的积分等效");
+        var t0=new PhysicalMotionSample(now+1,seq+1,1,Extensions.SourceHealth.Ready,new Vec(),new Vec(0,0,9.80665));
+        Require(!PhysicalMotionAdapter.TryFrame(t0,MotionAxisMap.Identity,now,out _)&&
+            !PhysicalMotionAdapter.TryFrame(t0 with{At=now,Health=Extensions.SourceHealth.Offline},MotionAxisMap.Identity,now,out _)&&
+            !PhysicalMotionAdapter.TryFrame(t0 with{At=now,DegreesPerSecond=new Vec(double.NaN,0,0)},MotionAxisMap.Identity,now,out _)&&
+            !PhysicalMotionAdapter.TryFrame(t0 with{At=now-Stopwatch.Frequency},MotionAxisMap.Identity,now,out _),"未来/离线/非有限/过期物理帧拒绝");
+        now+=Stopwatch.Frequency/100;fixture.Batch.Add(t0);fixture.Batch.Add(t0 with{At=t0.At+1,Sequence=t0.Sequence+1,Epoch=2});
+        int rejected=0;Require(!adapter.Drain(f=>rejected++)&&rejected==0,"跨连接代断流：整个批次拒绝，不送入控制");
+        Require(!adapter.Drain(f=>rejected++)&&rejected==0,"故障后不自动复用旧流");
+        adapter.Dispose();Require(fixture.Disposed,"关闭适配器释放来源");
+        proof.Add("多品牌体感合同：右手轴与物理单位、旧参考估计器125 Hz等效校准/积分/回中、过期/跨代拒绝、来源释放；只合成验证，未接入新品牌。");
     }
 
     private static void TestShutdown(List<string> proof)

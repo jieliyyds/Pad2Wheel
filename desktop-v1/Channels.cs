@@ -22,8 +22,10 @@ internal sealed record ChannelSetup(
     internal static readonly ChannelSetup Default = new();
 }
 
-// 转向源：送来原始 6 轴样本（陀螺仪 + 重力）。校准、多圈角度和防漂移由 DriveSession 统一处理，
-// 所以 G7 Pro 和以后的手机陀螺仪共用同一套算法。
+// Legacy drive boundary: G7 and new physical six-axis adapters deliver Frame
+// in the existing calibrated estimator scale. Phone uses its own cumulative
+// angle path and absolute devices their position path in Engine. For NEW
+// devices use PhysicalMotionAdapter; do not assume legacy/sensor count units.
 internal interface IMotionSource : IDisposable
 {
     string Name { get; }
