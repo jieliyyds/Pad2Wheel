@@ -454,9 +454,9 @@ static bool Recheck(const Identity& exact,HANDLE h=INVALID_HANDLE_VALUE){
     return Same(exact,next)||Fail(L"TargetPathRootOrSlotChanged");
 }
 using kp40_preflight::AxisStats;
-static bool Observe(const Identity& id,DWORD duration,AxisStats& s,kp40_preflight::SamplingTiming* timing=nullptr,const wchar_t* cue=nullptr){
-    if(!Recheck(id))return false;
-    if(cue&&!StageVisible(cue))return Fail(L"StagePromptNotPresentedOrCancelled");
+// Read-only sampling stream. The caller establishes and revalidates the whole
+// identity, while every sample checks slot identity and PnP/cancel. No HID requests here.
+static bool ObserveSamples(const Identity& id,DWORD duration,AxisStats& s,kp40_preflight::SamplingTiming* timing){
     ULONGLONG begin=GetTickCount64();
     if(timing)timing->begin=begin;
     while(GetTickCount64()-begin<duration){
@@ -472,6 +472,12 @@ static bool Observe(const Identity& id,DWORD duration,AxisStats& s,kp40_prefligh
     // The preflight classifier handles short/tardy windows as a bounded read-only recovery.
     // Other uses retain the original failure behavior.
     if(!timing&&s.n<4)return Fail(L"XInputSamplesInsufficient");
+    return true;
+}
+static bool Observe(const Identity& id,DWORD duration,AxisStats& s,kp40_preflight::SamplingTiming* timing=nullptr,const wchar_t* cue=nullptr){
+    if(!Recheck(id))return false;
+    if(cue&&!StageVisible(cue))return Fail(L"StagePromptNotPresentedOrCancelled");
+    if(!ObserveSamples(id,duration,s,timing))return false;
     return Recheck(id);
 }
 static bool ActiveMapping(const AxisStats& base,const AxisStats& right,const AxisStats& left){
@@ -493,10 +499,17 @@ static PreflightResult ReadOnlyPreflight(const Identity& id,std::wostringstream&
         log<<L"只读预检轮次="<<cycle<<L"（最多"<<PreflightCycleMax<<L"轮）\r\n";
         if(!PrepareReadOnly(id,L"把手柄放平，松开摇杆、扳机和按键，保持不动。"))return PreflightResult::Interrupted;
         StabilityTracker stability;SamplingTiming previousTiming{};
+        // One continuous read-only stream. Full PnP enumeration is outside the
+        // adjacent-window pair; per-sample slot and cancellation remain active.
+        if(!Recheck(id))return PreflightResult::Interrupted;
+        if(!StageVisible(L"静止检查：保持手柄不动，等待连续稳定。")){Fail(L"StagePromptNotPresentedOrCancelled");return PreflightResult::Interrupted;}
         for(int i=1;i<=StableWindowMax;++i){
             Status(L"静止检查：保持手柄不动（等待连续稳定） "+std::to_wstring(i)+L"/"+std::to_wstring(StableWindowMax));
             AxisStats window{};SamplingTiming timing{};
-            if(!Observe(id,StableWindowMs,window,&timing,i==1?L"静止检查：保持手柄不动，等待连续稳定。":nullptr))return PreflightResult::Interrupted;
+            // Lightweight process snapshot between windows catches clients
+            // before permission. Any real gap (including snapshot time) is measured.
+            if(Cancelled()){Fail(L"CancelledOrPnpChanged");return PreflightResult::Interrupted;}
+            if(BusyPrograms(&lastGate)||!ObserveSamples(id,StableWindowMs,window,&timing))return PreflightResult::Interrupted;
             const bool hadPrevious=stability.hasPrevious;
             const auto joint=hadPrevious?Merge(stability.previous,window):AxisStats{};
             const bool adjacent=!hadPrevious||Adjacent(previousTiming,timing);
@@ -508,6 +521,7 @@ static PreflightResult ReadOnlyPreflight(const Identity& id,std::wostringstream&
             if(step.jointChecked)log<<L"连续两窗联合 "<<Aggregate(joint,step.jointIssues)<<L"\r\n";
             if(step.accepted)break;
         }
+        if(!Recheck(id))return PreflightResult::Interrupted;
         if(!stability.accepted){
             log<<L"本轮未取得两段连续且联合达标的静止样本；未查询。\r\n";
             if(cycle<PreflightCycleMax)continue;
@@ -561,9 +575,13 @@ static Io Transfer(HANDLE h,Report& bytes,bool write,DWORD timeout,DWORD& n){
     if(w==WAIT_TIMEOUT&&retireError==ERROR_OPERATION_ABORTED)return Io::Timeout;
     return Io::Error;
 }
-enum class QueryResult{Valid,Guard,EchoOrZero,Timeout,ReadFault,WriteFault,PriorResponse,BadStatus};
+enum class QueryResult{Valid,Guard,MotionTimingGuard,EchoOrZero,Timeout,ReadFault,WriteFault,PriorResponse,BadStatus};
 static bool PriorAcceptable(Reply reply){return reply==Reply::Other;}
-static QueryResult DrainPrior(const Identity& id,HANDLE h,const wchar_t* action,bool moving,std::wostringstream& log){
+struct DrainObservation{bool present{};AxisStats stats{};uint64_t maxGap{};unsigned issues{};};
+static void LogDrain(const DrainObservation& o,std::wostringstream& log){
+    if(o.present)log<<L"查询前只读动作窗口 "<<kp40_preflight::Aggregate(o.stats,o.issues)<<L" 窗内最大采样间隔ms="<<o.maxGap<<L"\r\n";
+}
+static QueryResult DrainPrior(const Identity& id,HANDLE h,const wchar_t* action,bool moving,DrainObservation& observation){
     // Two independent bounded response windows, before EVERY send. A 0x35
     // packet here is unsolicited/stale/periodic and invalidates correlation.
     for(int window=0;window<2;++window){
@@ -590,8 +608,11 @@ static QueryResult DrainPrior(const Identity& id,HANDLE h,const wchar_t* action,
             movementTiming.end=GetTickCount64();
             unsigned issues=kp40_preflight::DrainIssues(movement);
             if(!movementTiming.Pass(budget))issues|=kp40_preflight::SampleGap;
-            log<<L"查询前只读动作窗口 "<<kp40_preflight::Aggregate(movement,issues)<<L" 窗内最大采样间隔ms="<<movementTiming.maxGap<<L"\r\n";
-            if(issues){Fail(L"QueryMotionGuard: "+kp40_preflight::IssueNames(issues));return QueryResult::Guard;}
+            observation={true,movement,movementTiming.maxGap,issues};
+            if(issues){
+                Fail(L"QueryMotionGuard: "+kp40_preflight::IssueNames(issues));
+                return kp40_preflight::IsReadOnlyMotionTimingIssue(issues)?QueryResult::MotionTimingGuard:QueryResult::Guard;
+            }
         }
     }
     return QueryResult::Valid;
@@ -640,6 +661,7 @@ static const wchar_t* QueryText(QueryResult r){
     switch(r){
         case QueryResult::Valid:return L"取得非零候选六轴响应";
         case QueryResult::Guard:return L"请求已停止：安全门禁/设备/取消状态变化";
+        case QueryResult::MotionTimingGuard:return L"请求前的只读动作或采样间隔未满足条件，停止";
         case QueryResult::EchoOrZero:return L"首个精确响应为回显或六轴全零，停止";
         case QueryResult::Timeout:return L"未等到精确状态响应，停止";
         case QueryResult::WriteFault:return L"写入状态不确定或失败，停止且不重试";
@@ -758,14 +780,33 @@ static void Run(){
         L"六轴 2/3：现在缓慢持续向左旋转，不碰摇杆（勿停住）",
         L"六轴 3/3：改变手柄倾斜方向并保持姿态，勿碰摇杆"};
     QueryResult failure=QueryResult::Valid;
+    bool firstDrainRecovered=false;
     for(size_t i=0;i<hints.size();++i){
         const wchar_t* prep=i==0?L"准备右转，等到继续旋转提示再动。":i==1?L"准备左转，等到继续旋转提示再动。":L"准备改变倾斜姿态，等到提示再动。";
-        if(!PrepareReadOnly(id,prep,h.value)){failure=QueryResult::Guard;break;}
-        Status(L"正在排除旧35、自发响应（两个有界窗口约2.4秒），暂时不动作…");
-        auto prior=DrainPrior(id,h.value,hints[i],i<2,log);
-        if(prior!=QueryResult::Valid){failure=prior;break;}
+        DrainObservation observation{};
+        auto prepareAndDrain=[&](){
+            observation={};
+            if(!PrepareReadOnly(id,prep,h.value))return QueryResult::Guard;
+            Status(L"正在排除旧35、自发响应（两个有界窗口约2.4秒），暂时不动作…");
+            return DrainPrior(id,h.value,hints[i],i<2,observation);
+        };
+        auto prior=prepareAndDrain();
+        // Exactly one additional full passive observation, and only before ANY write
+        // for the exact motion/timing-only insufficiency. No stale/IO/background/identity/
+        // other-input/cancel fault can enter this path. Recheck the entire identity.
+        if(kp40_preflight::MayRecoverFirstDrain(prior==QueryResult::MotionTimingGuard,attempts,firstDrainRecovered,Cancelled())){
+            const auto firstReason=lastGate;
+            LogDrain(observation,log);
+            if(!Recheck(id,h.value)){failure=QueryResult::Guard;break;}
+            log<<L"首次查询前只读动作/时序未满足，零次查询："<<firstReason<<L"。本次运行只再准备并完整观察两窗一次。\r\n";
+            firstDrainRecovered=true;lastGate.clear();
+            prior=prepareAndDrain();
+        }
+        if(prior!=QueryResult::Valid){LogDrain(observation,log);failure=prior;break;}
         DWORD responseMs{};
+        // No formatting or new wait is inserted between the clean drain and the original guarded send.
         auto r=OneQuery(id,h.value,values[i],attempts,responseMs);
+        LogDrain(observation,log);
         if(r!=QueryResult::Valid){failure=r;break;}
         log<<L"查询"<<i+1<<L"：完整非零、状态字段1..4，写入开始至响应≤"<<responseMs<<L" ms（不代表传感器采样延迟），查询前两个有界窗口无0x35。\r\n";
         ++count;
@@ -787,10 +828,21 @@ static void Run(){
            <<values[1][j]-values[0][j]<<L"/"<<values[2][j]-values[0][j]<<L"（固件数值，不是角度/比例）。\r\n";
     }
     log<<L"变化候选轴数="<<changed<<L"；有限帧只证实数据响应，不能保证真实物理轴、单位、频率或游戏可用。\r\n";
-    Status(L"最后只读检查：手柄摆正，分别按下/松开 LT、RT（3秒）");
-    AxisStats pedals{};
-    if(!Observe(id,3000,pedals)){done(L"最后油刹对照未完成。");return;}
-    log<<L"油刹 XInput 相同槽：LT跨度="<<pedals.Span(0)<<L"；RT跨度="<<pedals.Span(1)<<L"。\r\n";
+    const std::array<const wchar_t*,2> pedalPrep={
+        L"摆正手柄，准备检查左扳机LT。先松开两只扳机。",
+        L"准备检查右扳机RT。先松开两只扳机。"};
+    const std::array<const wchar_t*,2> pedalCue={
+        L"现在只缓慢按下并松开左扳机LT，右扳机RT保持不动（3秒）",
+        L"现在只缓慢按下并松开右扳机RT，左扳机LT保持不动（3秒）"};
+    for(size_t i=0;i<pedalCue.size();++i){
+        if(!PrepareReadOnly(id,pedalPrep[i])){done(L"最后油刹对照未完成。");return;}
+        AxisStats pedal{};kp40_preflight::SamplingTiming timing{};
+        if(!Observe(id,3000,pedal,&timing,pedalCue[i])){done(L"最后油刹对照未完成。");return;}
+        log<<L"油刹 XInput 同一槽、"<<(i==0?L"单独LT":L"单独RT")<<L"阶段：n="<<pedal.n<<L" LT跨度="<<pedal.Span(0)
+           <<L" RT跨度="<<pedal.Span(1)<<L" LT峰值="<<pedal.hi[0]<<L" RT峰值="<<pedal.hi[1]
+           <<L" 最大采样间隔ms="<<timing.maxGap<<L"；分段观察，不代表已验证独立线性踏板。\r\n";
+        if(pedal.n<4||!timing.Pass(3000)){Fail(L"PedalObservationInsufficient");done(L"最后油刹证据采样不足，不追加查询。");return;}
+    }
     done(changed?L"候选六轴出现变化，需开发者进一步核对。":L"候选数据未见动作变化，不能宣布已支持。");
 }
 static int SelfTest(){

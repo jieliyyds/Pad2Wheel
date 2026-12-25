@@ -68,6 +68,7 @@ inline unsigned RunPreflightSelftest(){
     if(gap.Pass(1300))return 29;
     SamplingTiming adjacent{};adjacent.begin=2400;for(uint64_t t=2400;t<=3700;t+=50)adjacent.Add(t);adjacent.end=3700;
     if(!Adjacent(good,adjacent)||!adjacent.Pass(1300))return 30;
+    // Explicit 300ms blind interval as if a slow PnP enumeration interrupted adjacent windows.
     SamplingTiming delayed{};delayed.begin=2600;for(uint64_t t=2600;t<=3900;t+=50)delayed.Add(t);delayed.end=3900;
     if(Adjacent(good,delayed)||!delayed.Pass(1300))return 31;
     StabilityTracker discontinuous;
@@ -78,6 +79,12 @@ inline unsigned RunPreflightSelftest(){
     if(insufficient.Push(center).accepted||insufficient.Push(center,false).accepted||insufficient.Push(center).accepted||!insufficient.Push(center).accepted)return 34;
     auto shortWindow=good;shortWindow.end=2299;if(shortWindow.Pass(1300))return 35;
     auto missing=SamplingTiming{};if(missing.Pass(1300)||Adjacent(good,missing))return 36;
+    if(!IsReadOnlyMotionTimingIssue(DrainMotion)||!IsReadOnlyMotionTimingIssue(Samples|SampleGap|DrainMotion)||
+       IsReadOnlyMotionTimingIssue(None)||IsReadOnlyMotionTimingIssue(DrainMotion|LTActive)||
+       IsReadOnlyMotionTimingIssue(DrainMotion|RXSpan))return 37;
+    if(!MayRecoverFirstDrain(true,0,false,false)||MayRecoverFirstDrain(false,0,false,false)||
+       MayRecoverFirstDrain(true,1,false,false)||MayRecoverFirstDrain(true,0,true,false)||
+       MayRecoverFirstDrain(true,0,false,true))return 38;
     return 0;
 }
 }

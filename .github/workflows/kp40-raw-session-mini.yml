@@ -61,7 +61,7 @@ jobs:
           @{
             source_commit=(git rev-parse HEAD).Trim(); tree=(git rev-parse 'HEAD^{tree}').Trim(); file=$file.Name
             bytes=$file.Length; sha256=$hash; hardware_verified=$false; publication=$false
-            selftest='PASS 36 preflight regression cases, acknowledged real GUI cue/hidden timeout/stale/cancel; original V2 query/response, stale rejection, mapped-stick activity, identity, consent/attempt gate and exact topology; process categories, SHA/path/title guards, actual owned hidden-window recovery, native no-device, mock updater refusal, unverified client/no-window refusal, timeout/cancel/clear policy; no real hardware or vendor process exercised'
+            selftest='PASS 38 preflight regression cases, acknowledged real GUI cue/hidden timeout/stale/cancel; original V2 query/response, stale rejection, mapped-stick activity, identity, consent/attempt gate and exact topology; process categories, SHA/path/title guards, actual owned hidden-window recovery, native no-device, mock updater refusal, unverified client/no-window refusal, timeout/cancel/clear policy; no real hardware or vendor process exercised'
           } | ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath artifacts/source-identity.json
       - name: Upload standalone diagnostic
         uses: actions/upload-artifact@v4

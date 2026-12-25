@@ -101,6 +101,13 @@ inline unsigned DrainIssues(const AxisStats& movement){
     if(movement.Span(2)<DrainMotionSpanMin)issues|=DrainMotion;
     return issues;
 }
+inline bool IsReadOnlyMotionTimingIssue(unsigned issues){
+    constexpr unsigned allowed=Samples|DrainMotion|SampleGap;
+    return issues&&(issues&~allowed)==0;
+}
+inline bool MayRecoverFirstDrain(bool motionTimingOnly,int attempts,bool alreadyRecovered,bool cancelled){
+    return motionTimingOnly&&attempts==0&&!alreadyRecovered&&!cancelled;
+}
 inline std::wstring IssueNames(unsigned issues){
     if(!issues)return L"PASS";
     struct Named{unsigned bit;const wchar_t* label;};
