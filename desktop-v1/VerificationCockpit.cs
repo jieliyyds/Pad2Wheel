@@ -38,8 +38,8 @@ internal static partial class Verification
                 Angle:86.234375, Throttle:163, Brake:37, InputRate:61.2, OutputRate:61.2,
                 Game:"fh4", Foreground:"forzahorizon4.exe", FrameAt:Stopwatch.GetTimestamp(),
                 MotionReady:true, PadReady:true);
-            var negative = live with {Angle:-219.875, Throttle:1, Brake:254};
-            var centered = live with {Angle:0, Throttle:0, Brake:0};
+            var negative = live with {Angle=-219.875, Throttle=1, Brake=254};
+            var centered = live with {Angle=0, Throttle=0, Brake=0};
             var stopped = new Telemetry("体感服务已停止。");
             void Shot(string name) => Render((FrameworkElement)win.Content, folder, "game-entry-cockpit-" + name + ".png");
             void Palette(PitPalette p) => store.Save(store.Settings with {Livery=p.Id, Light=p.Light});
@@ -73,7 +73,7 @@ internal static partial class Verification
             var wheel = CheckLive(live, "+86.2°");
             int initialArcStep = wheel.SignalArcStep;
             // Less than half a decorative step apart, but a distinct exact angle, numerical text and pedal byte.
-            var next = live with {Angle:86.28125, Throttle:164, Brake:36};
+            var next = live with {Angle=86.28125, Throttle=164, Brake=36};
             Require(ReferenceEquals(wheel, CheckLive(next, "+86.3°")) && wheel.SignalArcStep == initialArcStep,
                 "sub-step input updates synchronously without smoothing or rebuilding");
             CheckLive(negative, "-219.9°");
