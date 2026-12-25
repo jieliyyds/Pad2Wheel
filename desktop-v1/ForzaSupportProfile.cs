@@ -81,7 +81,7 @@ internal static class ForzaSupportProfile
     private static string SafeAction(string context,string key)
     {
         // These are independently source-backed FH5 named tokens only and FM numeric racing tokens.
-        if(context=="INPUTCONTEXT_RACING" && key=="INPUTCMD_GAS")return "FH5 INPUTCMD_GAS";
+        if(context=="INPUTCONTEXT_RACING" && key is ("INPUTCMD_GAS" or "INPUTCMD_BRAKE" or "INPUTCMD_STEERING" or "INPUTCMD_HANDBRAKE" or "INPUTCMD_SHIFTUP" or "INPUTCMD_SHIFTDOWN" or "INPUTCMD_CLUTCH"))return "FH5 "+key;
         if(context=="0" && key is "0" or "1" or "2" or "3" or "4" or "5" or "6")return "Context 0 Key "+key+"（FM2023 样本："+
             (key switch{"0"=>"油门","1"=>"刹车","2"=>"转向","3"=>"手刹","4"=>"升挡","5"=>"降挡",_=>"离合"})+"；FH5 不套用此映射）";
         return null;
@@ -90,13 +90,32 @@ internal static class ForzaSupportProfile
     {
         var t=new Totals();
         using var reader=XmlReader.Create(stream,new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=MaxXml,MaxCharactersFromEntities=0,IgnoreComments=true});
-        int profile=-1,context=-1;
-        string contextName=null;
+        int profile=-1,context=-1,valueDepth=-1;
+        string contextName=null,valueKey=null;
+        void Binding(string key)
+        {
+            if(Device(reader.GetAttribute("VidPid")) is not uint d)return;
+            if(t.Devices.Count<64)t.Devices.Add(d);
+            if(d!=VJoy)return;
+            t.VJoyBindings++;
+            if(SafeAction(contextName,key) is not string a)return;
+            var inputKind=reader.GetAttribute("InputType");
+            string kind=inputKind switch {"Axis"=>"Axis","Button"=>"Button","POV"=>"POV","Switch"=>"Switch",_=>uint.TryParse(inputKind,NumberStyles.None,CultureInfo.InvariantCulture,out var typeCode)&&typeCode<256?typeCode.ToString(CultureInfo.InvariantCulture):"未知"};
+            string index=uint.TryParse(reader.GetAttribute("Index"),NumberStyles.None,CultureInfo.InvariantCulture,out var idx)&&idx<256?idx.ToString(CultureInfo.InvariantCulture):"未知";
+            string axis=uint.TryParse(reader.GetAttribute("AxisIndex"),NumberStyles.None,CultureInfo.InvariantCulture,out var ax)&&ax<256?ax.ToString(CultureInfo.InvariantCulture):"未知";
+            string tuple=a+" "+kind+" Index="+index+" AxisIndex="+axis;
+            if(t.VJoyActions.Contains(tuple)||t.VJoyActions.Count<32)t.VJoyActions.Add(tuple);else t.Limited=true;
+        }
         while(reader.Read())
         {
             if(reader.Depth>24)throw new XmlException("Depth cap");
             if(reader.NodeType==XmlNodeType.EndElement)
-            {if(reader.Depth==profile){profile=-1;context=-1;contextName=null;}else if(reader.Depth==context){context=-1;contextName=null;}continue;}
+            {
+                if(reader.Depth==profile){profile=-1;context=-1;contextName=null;valueDepth=-1;valueKey=null;}
+                else if(reader.Depth==context){context=-1;contextName=null;valueDepth=-1;valueKey=null;}
+                else if(reader.Depth==valueDepth){valueDepth=-1;valueKey=null;}
+                continue;
+            }
             if(reader.NodeType!=XmlNodeType.Element||reader.NamespaceURI.Length!=0)continue;
             if(reader.Name=="RawGameControllerInputMappingProfile"&&profile<0)
             {
@@ -111,21 +130,15 @@ internal static class ForzaSupportProfile
                 t.Bindings++;var key=reader.GetAttribute("Key");
                 if(key?.StartsWith("INPUTCMD_",StringComparison.Ordinal)==true)t.Named++;
                 else if(uint.TryParse(key,NumberStyles.None,CultureInfo.InvariantCulture,out _))t.Numeric++;
-                if(Device(reader.GetAttribute("VidPid")) is uint d)
-                {
-                    if(t.Devices.Count<64)t.Devices.Add(d);
-                    if(d==VJoy)
-                    {
-                        t.VJoyBindings++;
-                        if(SafeAction(contextName,key) is string a)
-                        {
-                            var inputKind=reader.GetAttribute("InputType");string kind=inputKind switch {"Axis"=>"Axis","Button"=>"Button","POV"=>"POV",_=>uint.TryParse(inputKind,NumberStyles.None,CultureInfo.InvariantCulture,out var typeCode)&&typeCode<256?typeCode.ToString(CultureInfo.InvariantCulture):"未知"};
-                            string index=uint.TryParse(reader.GetAttribute("Index"),NumberStyles.None,CultureInfo.InvariantCulture,out var idx)&&idx<256?idx.ToString(CultureInfo.InvariantCulture):"未知";
-                            string axis=uint.TryParse(reader.GetAttribute("AxisIndex"),NumberStyles.None,CultureInfo.InvariantCulture,out var ax)&&ax<256?ax.ToString(CultureInfo.InvariantCulture):"未知";
-                            string tuple=a+" "+kind+" Index="+index+" AxisIndex="+axis;if(t.VJoyActions.Contains(tuple)||t.VJoyActions.Count<32)t.VJoyActions.Add(tuple);else t.Limited=true;
-                        }
-                    }
-                }
+                Binding(key);
+                if(!reader.IsEmptyElement){valueDepth=reader.Depth;valueKey=key;}
+            }
+            else if(valueDepth>=0&&reader.Depth==valueDepth+1&&reader.Name is ("InputCmdLow" or "InputCmdHigh"))
+            {
+                // Player-saved FH5 Version 3 wheel layouts use nested commands;
+                // installed defaults use direct Value attributes. Do not infer a
+                // semantic action from anything beyond the known key allowlist.
+                Binding(valueKey);
             }
         }
         return t;
@@ -138,7 +151,7 @@ internal static class ForzaSupportProfile
         string stem=Path.GetFileNameWithoutExtension(name);
         bool fm=name.EndsWith(".xml",StringComparison.OrdinalIgnoreCase)&&stem.StartsWith("userrawgamecontrollermappingprofile",StringComparison.OrdinalIgnoreCase)&&
             stem["userrawgamecontrollermappingprofile".Length..] is {Length:>0 and <=5} suffix && suffix.All(char.IsAsciiDigit);
-        bool fh=name.Equals("InputTranslationManager_Profiles.Profiles",StringComparison.OrdinalIgnoreCase)||name.Equals("Profiles",StringComparison.OrdinalIgnoreCase);
+        bool fh=name.Equals("InputTranslationManager_Profiles.Profiles",StringComparison.OrdinalIgnoreCase)||name.Equals("InputTranslationManager.Profiles",StringComparison.OrdinalIgnoreCase)||name.Equals("Profiles",StringComparison.OrdinalIgnoreCase);
         if(!fm&&!fh)return [no];
         try
         {
@@ -205,6 +218,6 @@ internal static class ForzaSupportProfile
     }
     private static string[] Summary(Totals t,string format)=> [$"映射结构摘要：{format}；检查文件={t.Files}，解析失败={t.Invalid}，映射结构={t.Profiles}，Context={t.Contexts}，Value={t.Bindings}；"+(t.Limited?"达到限制/跳过项，结果不完整。":"仅检查允许的候选文件。"),
             $"绑定格式：命名键={t.Named}，数字键={t.Numeric}；识别出硬件 VIDPID 种类={t.Devices.Count}（不含实例/序列号）。",
-            $"本软件已知 vJoy VIDPID 305446573：PrimaryDeviceVidPid 匹配={t.VJoyPrimary}，Value VidPid 匹配={t.VJoyBindings}；不是当前游戏实际识别结果。",
+            $"本软件已知 vJoy VIDPID 305446573：PrimaryDeviceVidPid 匹配={t.VJoyPrimary}，Value 或 InputCmdLow/High VidPid 匹配={t.VJoyBindings}；不是当前游戏实际识别结果。",
             "已核对的 vJoy 动作：" +(t.VJoyActions.Count==0?"未在被检查结构中发现":" "+string.Join("；",t.VJoyActions.OrderBy(x=>x,StringComparer.Ordinal)))+"。动作仅为被检查结构里的键，不能证明当前布局有效。"];
 }
