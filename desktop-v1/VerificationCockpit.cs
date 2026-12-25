@@ -160,24 +160,26 @@ internal static partial class Verification
             var sheen = (FrameworkElement)control.Template.FindName("MotionSheen", control);
             Require(control.IsLoaded && sheen != null && !sheen.IsHitTestVisible, "loaded production sheen is noninteractive");
             ((Canvas)home).Children.Add(overlay);
-            CockpitPolish.SetSheen(control, true, .8, 60);
-            CockpitPolish.Pulse(overlay,true,60);
-            Require(DependencyPropertyHelper.GetValueSource(overlay, UIElement.OpacityProperty).IsAnimated,
-                "state pulse actually attaches a compositor clock");
+            CockpitPolish.SetSheen(control, true, .8, 250);
+            // The compositor applies a clock on its next render pass, not necessarily synchronously.
+            // Sample across a full real pulse duration before asserting visible motion.
+            CockpitPolish.Pulse(overlay,true,800);
             // The UI animates normally. Wait for BOTH final values, not any
             // exact frame/time budget (CI and Remote Desktop can skip frames).
             var pump = new DispatcherFrame();
             var elapsed = Stopwatch.StartNew();
             var tick = new DispatcherTimer(DispatcherPriority.Background) {Interval=TimeSpan.FromMilliseconds(25)};
-            bool finished = false;
+            bool finished = false, observedPulse = false;
             tick.Tick += (_,_) =>
             {
-                finished = Math.Abs(sheen.Opacity - .8) < .00001 && overlay.Opacity == 0 && elapsed.ElapsedMilliseconds >= 100;
+                observedPulse |= overlay.Opacity > .001 && DependencyPropertyHelper.GetValueSource(overlay, UIElement.OpacityProperty).IsAnimated;
+                finished = observedPulse && Math.Abs(sheen.Opacity - .8) < .00001 && overlay.Opacity == 0 && elapsed.ElapsedMilliseconds >= 800;
                 if (finished || elapsed.ElapsedMilliseconds > 3000) pump.Continue = false;
             };
             tick.Start();
             try { Dispatcher.PushFrame(pump); }
             finally { tick.Stop(); }
+            Require(observedPulse, "WPF pulse visibly animates during a dispatcher render pass");
             Require(finished, "finite WPF sheen settles at its intended value and state pulse disappears");
             CockpitPolish.SetSheen(control, false, 1, 60);
             Require(sheen.Opacity == 0 && control.IsEnabled, "disabling decorative sheen is immediate; button remains enabled");
