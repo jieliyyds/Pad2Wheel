@@ -50,22 +50,29 @@ internal sealed partial class MainWindow
         Add(gamePanel,platform,364,28,348,42);
         var structure=new CheckBox{Content="自愿检查 Forza 安装配置结构（不导出文件）",Foreground=colors.Ink,FontSize=13,Visibility=Visibility.Collapsed};
         AutomationProperties.SetAutomationId(structure,"support-forza-structure");
-        Add(gamePanel,structure,0,71,712,25);
+        Add(gamePanel,structure,0,71,445,25);
+        string localProfile=null;
+        var chooseProfile=Action("可选：指定玩家布局…",()=>{
+            var pick=new Microsoft.Win32.OpenFileDialog {Filter="输入 XML 或 Profiles (*.xml;*.Profiles)|*.xml;*.Profiles",CheckFileExists=true,Multiselect=false};
+            if(pick.ShowDialog(dialog)==true){localProfile=pick.FileName;structure.IsChecked=true;}
+        });
+        AutomationProperties.SetAutomationId(chooseProfile,"support-forza-profile");
+        Add(gamePanel,chooseProfile,455,71,257,25);
         void UpdateStructure()
         {
             bool available=current!=null&&ForzaSupportProfile.Available(current.Id,game.SelectedValue as string,
                 platform.SelectedValue is GamePlatform p?p:GamePlatform.Unknown);
-            structure.Visibility=available?Visibility.Visible:Visibility.Collapsed;
-            if(!available)structure.IsChecked=false;
+            structure.Visibility=chooseProfile.Visibility=available?Visibility.Visible:Visibility.Collapsed;
+            if(!available){structure.IsChecked=false;localProfile=null;}
         }
-        game.SelectionChanged+=(_,_)=>{structure.IsChecked=false;UpdateStructure();};
-        platform.SelectionChanged+=(_,_)=>{structure.IsChecked=false;UpdateStructure();};
+        game.SelectionChanged+=(_,_)=>{structure.IsChecked=false;localProfile=null;UpdateStructure();};
+        platform.SelectionChanged+=(_,_)=>{structure.IsChecked=false;localProfile=null;UpdateStructure();};
         var next=Action("生成并预览诊断  ›",()=>{
             if(current==null)return;
             var observation=observations.FirstOrDefault(x=>x.IsChecked==true)?.Tag is SupportObservation o?o:SupportObservation.Unknown;
             receive(SupportSurvey.Normalize(new(current.Id,observation,
                 current.GameContext && game.SelectedItem is SupportGameChoice g?g.Id:null,
-                current.GameContext && platform.SelectedItem is SupportPlatformChoice p?p.Id:GamePlatform.Unknown,structure.IsChecked==true)));
+                current.GameContext && platform.SelectedItem is SupportPlatformChoice p?p.Id:GamePlatform.Unknown,structure.IsChecked==true,localProfile)));
             dialog.Close();
         },true);
         AutomationProperties.SetAutomationId(next,"support-feedback-next");
@@ -106,7 +113,7 @@ internal sealed partial class MainWindow
             observations.Single(b=>Equals(b.Tag,previous.Observation)).IsChecked=true;
             if(previous.GameId!=null)game.SelectedValue=previous.GameId;
             platform.SelectedValue=previous.Platform;
-            structure.IsChecked=previous.ShareForzaStructure;
+            structure.IsChecked=previous.ShareForzaStructure;localProfile=previous.ForzaLocalFile;
         }
         return dialog;
     }

@@ -25,8 +25,10 @@ internal static class ForzaSupportProfile
                 _=>"玩家尚未确认游戏端现象。"},
             "Steam Input："+(answer.Platform==GamePlatform.Steam?(selected==null?"未知（没有同平台已保存游戏）":selected.SteamInputOff?"P2W 已勾选说明步骤（Steam 实际状态未读取）":"P2W 未勾选说明步骤（Steam 实际状态未读取）"):"Xbox App 版不以 Steam Input 设置为依据。"),
             "vJoy FFB 能力见实时驱动段。FM2023 有社区用户报告未启用 FFB 时 vJoy 不列出；这不是本机验证，也不会自动改设置。",
-            "游戏玩家档案：未读取或推断；本报告不扫描存档/WGS，安装资源不是当前玩家配置。"};
-        if(!answer.ShareForzaStructure){lines.Add("安装资源结构：未勾选自愿检查。");return lines.ToArray();}
+            "不自动读取玩家档案，不扫描存档/WGS；安装资源不是当前玩家配置。手动选择的 XML 仅检查结构。"};
+        if(!answer.ShareForzaStructure){lines.Add("配置结构：未勾选自愿检查。");return lines.ToArray();}
+        if(answer.ForzaLocalFile!=null)lines.AddRange(InspectPlayer(answer.ForzaLocalFile));
+        else lines.Add("实际玩家布局：未手动选择；不把安装资源视为当前布局。");
         try
         {
             if(selected==null||selected.Id!=answer.GameId||selected.Platform!=answer.Platform||
@@ -71,12 +73,18 @@ internal static class ForzaSupportProfile
         return parts.Length<=4&&parts.All(p=>p.Length>0&&p!="."&&p!="..")&&XmlName(parts[^1])&&
             parts[^1].StartsWith("DefaultRawGameControllerMappingProfile",StringComparison.OrdinalIgnoreCase);
     }
-    private static uint? Device(string value)=>uint.TryParse(value,NumberStyles.None,CultureInfo.InvariantCulture,out var id)&&id!=0?id:null;
+    private static uint? Device(string value)
+    {
+        if(string.IsNullOrEmpty(value)||value.Length>12)return null;
+        bool hex=value.StartsWith("0x",StringComparison.OrdinalIgnoreCase);
+        return uint.TryParse(hex?value[2..]:value,hex?NumberStyles.AllowHexSpecifier:NumberStyles.None,CultureInfo.InvariantCulture,out var id)&&id!=0?id:null;
+    }
     private static string SafeAction(string context,string key)
     {
         // These are independently source-backed FH5 named tokens only and FM numeric racing tokens.
         if(context=="INPUTCONTEXT_RACING" && key=="INPUTCMD_GAS")return "FH5 INPUTCMD_GAS";
-        if(context=="0" && key is "0" or "1" or "2" or "3" or "4" or "5" or "6")return "数字手柄动作键 "+key+"（Context 0，语义未由本报告断言）";
+        if(context=="0" && key is "0" or "1" or "2" or "3" or "4" or "5" or "6")return "Context 0 Key "+key+"（FM2023 样本："+
+            (key switch{"0"=>"油门","1"=>"刹车","2"=>"转向","3"=>"手刹","4"=>"升挡","5"=>"降挡",_=>"离合"})+"；FH5 不套用此映射）";
         return null;
     }
     private static Totals Parse(Stream stream)
@@ -107,11 +115,43 @@ internal static class ForzaSupportProfile
                 if(Device(reader.GetAttribute("VidPid")) is uint d)
                 {
                     if(t.Devices.Count<64)t.Devices.Add(d);
-                    if(d==VJoy){t.VJoyBindings++;if(SafeAction(contextName,key) is string a)t.VJoyActions.Add(a);}
+                    if(d==VJoy)
+                    {
+                        t.VJoyBindings++;
+                        if(SafeAction(contextName,key) is string a && t.VJoyActions.Count<32)
+                        {
+                            string kind=reader.GetAttribute("InputType") switch {"Axis"=>"Axis","Button"=>"Button","POV"=>"POV",_=>"未知"};
+                            string index=uint.TryParse(reader.GetAttribute("Index"),NumberStyles.None,CultureInfo.InvariantCulture,out var idx)&&idx<256?idx.ToString(CultureInfo.InvariantCulture):"未知";
+                            string axis=uint.TryParse(reader.GetAttribute("AxisIndex"),NumberStyles.None,CultureInfo.InvariantCulture,out var ax)&&ax<256?ax.ToString(CultureInfo.InvariantCulture):"未知";
+                            t.VJoyActions.Add(a+" "+kind+" Index="+index+" AxisIndex="+axis);
+                        }
+                    }
                 }
             }
         }
         return t;
+    }
+    internal static string[] InspectPlayer(string path)
+    {
+        const string no="手动选定玩家布局：未读取（必须是本地非 WGS 输入 XML 或已知 Profiles 文件名，拒绝链接）。";
+        if(!GameConfigLocations.Safe(path)||!File.Exists(path))return [no];
+        string name=Path.GetFileName(path);
+        string stem=Path.GetFileNameWithoutExtension(name);
+        bool fm=name.EndsWith(".xml",StringComparison.OrdinalIgnoreCase)&&stem.StartsWith("userrawgamecontrollermappingprofile",StringComparison.OrdinalIgnoreCase)&&
+            stem["userrawgamecontrollermappingprofile".Length..] is {Length:>0 and <=5} suffix && suffix.All(char.IsAsciiDigit);
+        bool fh=name.Equals("InputTranslationManager_Profiles.Profiles",StringComparison.OrdinalIgnoreCase)||name.Equals("Profiles",StringComparison.OrdinalIgnoreCase);
+        if(!fm&&!fh)return [no];
+        try
+        {
+            using var input=File.Open(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+            if(input.Length<1||input.Length>MaxXml)return ["手动选定玩家布局：大小超限，未解析。"];
+            using var bounded=new MemoryStream();var b=new byte[8192];int n;
+            while((n=input.Read(b,0,b.Length))>0){if(bounded.Length+n>MaxXml)throw new IOException();bounded.Write(b,0,n);}
+            bounded.Position=0;var t=Parse(bounded);t.Files=1;
+            return ["手动选定玩家布局（玩家自行指定本地文件，不能证明游戏当前加载）：",..Summary(t,"XML")];
+        }
+        catch(Exception e)when(e is IOException or UnauthorizedAccessException or XmlException or ArgumentException or NotSupportedException or System.Security.SecurityException)
+        {return ["手动选定玩家布局：无法解析为安全 XML；不读取专有存档，不导出原文件。"];}
     }
     internal static string[] Inspect(string path,string game)
     {
@@ -162,9 +202,10 @@ internal static class ForzaSupportProfile
         }
         catch(Exception e)when(e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or NotSupportedException or System.Security.SecurityException)
         {return ["安装资源结构：读取失败或不是有效 ZIP/XML。未导出异常路径。"];}
-        return [$"安装资源结构：{(game=="fh5"?"ZIP":"XML 目录")}；检查文件={t.Files}，解析失败={t.Invalid}，映射结构={t.Profiles}，Context={t.Contexts}，Value={t.Bindings}；"+(t.Limited?"达到限制/跳过项，结果不完整。":"仅检查允许的候选文件。"),
-            $"绑定格式：命名键={t.Named}，数字键={t.Numeric}；识别出十进制硬件 VIDPID 种类={t.Devices.Count}（不含实例/序列号）。",
-            $"本软件已知 vJoy VIDPID 305446573：PrimaryDeviceVidPid 匹配={t.VJoyPrimary}，Value VidPid 匹配={t.VJoyBindings}；不是当前游戏实际识别结果。",
-            "已核对的 vJoy 动作：" +(t.VJoyActions.Count==0?"未在被检查结构中发现":" "+string.Join("；",t.VJoyActions.OrderBy(x=>x,StringComparer.Ordinal)))+"。动作仅为安装资源里的键，不能证明当前布局有效。"];
+        return Summary(t,game=="fh5"?"ZIP":"XML 目录");
     }
+    private static string[] Summary(Totals t,string format)=> [$"映射结构摘要：{format}；检查文件={t.Files}，解析失败={t.Invalid}，映射结构={t.Profiles}，Context={t.Contexts}，Value={t.Bindings}；"+(t.Limited?"达到限制/跳过项，结果不完整。":"仅检查允许的候选文件。"),
+            $"绑定格式：命名键={t.Named}，数字键={t.Numeric}；识别出硬件 VIDPID 种类={t.Devices.Count}（不含实例/序列号）。",
+            $"本软件已知 vJoy VIDPID 305446573：PrimaryDeviceVidPid 匹配={t.VJoyPrimary}，Value VidPid 匹配={t.VJoyBindings}；不是当前游戏实际识别结果。",
+            "已核对的 vJoy 动作：" +(t.VJoyActions.Count==0?"未在被检查结构中发现":" "+string.Join("；",t.VJoyActions.OrderBy(x=>x,StringComparer.Ordinal)))+"。动作仅为被检查结构里的键，不能证明当前布局有效。"];
 }

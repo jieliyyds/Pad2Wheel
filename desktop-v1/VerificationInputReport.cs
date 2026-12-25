@@ -111,13 +111,17 @@ internal static partial class Verification
             Check(Walk(testActiveReport).OfType<TextBox>().Single().Text.Contains(chosen[0]),"Active diagnostic evidence appears in frozen actual report preview");testActiveReport.Close();
             var forzaFolder=Path.Combine(lab.Root,"forza-fixture");Directory.CreateDirectory(forzaFolder);
             var fixtureXml=Path.Combine(forzaFolder,"sample.xml");
-            File.WriteAllText(fixtureXml,"<RawGameControllerInputMappingProfile Id='private-profile' PrimaryDeviceVidPid='305446573'><Context Context='0'><Value Key='2' VidPid='305446573' InputType='Axis' Index='0'/><Value Key='private-value'/></Context></RawGameControllerInputMappingProfile>");
+            File.WriteAllText(fixtureXml,"<RawGameControllerInputMappingProfile Id='private-profile' PrimaryDeviceVidPid='305446573'><Context Context='0'><Value Key='2' VidPid='0x1234BEAD' InputType='Axis' Index='0'/><Value Key='private-value'/></Context></RawGameControllerInputMappingProfile>");
             var dtd=Path.Combine(forzaFolder,"dtd.xml");File.WriteAllText(dtd,"<!DOCTYPE X [<!ENTITY zz SYSTEM 'file:///private'>]><X>&zz;</X>");
             var forensic=string.Join("\n",ForzaSupportProfile.Inspect(forzaFolder,"fm2023"));
-            Check(forensic.Contains("映射结构=1")&&forensic.Contains("解析失败=1")&&forensic.Contains("PrimaryDeviceVidPid 匹配=1")&&!forensic.Contains("private")&&!forensic.Contains(forzaFolder),"Forza local structure caps, vJoy evidence, invalid XML refusal and private identifiers excluded");
+            Check(forensic.Contains("映射结构=1")&&forensic.Contains("解析失败=1")&&forensic.Contains("PrimaryDeviceVidPid 匹配=1")&&forensic.Contains("Value VidPid 匹配=1")&&forensic.Contains("Axis Index=0")&&!forensic.Contains("private")&&!forensic.Contains(forzaFolder),"Forza local structure caps, vJoy evidence, invalid XML refusal and private identifiers excluded");
             Check(!SupportSurvey.Normalize(new(SupportCategory.Device,SupportObservation.Unknown,"fh5",GamePlatform.Xbox,true)).ShareForzaStructure&&
                 SupportSurvey.Normalize(new(SupportCategory.Game,SupportObservation.InvalidConfig,"fh5",GamePlatform.Xbox,true)).ShareForzaStructure,
                 "Forza structure option is scoped to explicitly chosen issue/game/platform");
+            var playerXml=Path.Combine(forzaFolder,"userrawgamecontrollermappingprofile1.xml");File.Copy(fixtureXml,playerXml);
+            var selectedSummary=string.Join("\n",ForzaSupportProfile.InspectPlayer(playerXml));
+            Check(selectedSummary.Contains("手动选定玩家布局")&&selectedSummary.Contains("Context 0 Key 2")&&!selectedSummary.Contains("private")&&!selectedSummary.Contains(playerXml),"Explicit player XML emits only sanitized profile and binding facts");
+            Check(ForzaSupportProfile.InspectPlayer(fixtureXml).Single().Contains("未读取"),"Arbitrary XML filename is rejected");
             var evidence=InputDiagnosticInventory.Capture();
             Check(evidence.Any(x=>x.Contains("本次导出时")) && evidence.Any(x=>x.Contains("XInput 槽位 0")) &&
                 evidence.Any(x=>x.StartsWith("GameInput v3")) && evidence.Any(x=>x.StartsWith("vJoy")) && evidence.Any(x=>x.StartsWith("HidHide")),
@@ -193,6 +197,8 @@ internal static partial class Verification
             Observation(survey,SupportObservation.InvalidConfig).IsChecked=true;
             Combo(survey,"support-feedback-game").SelectedValue="fh5";
             Combo(survey,"support-feedback-platform").SelectedValue=GamePlatform.Xbox;
+            var opt=Walk(survey).OfType<CheckBox>().Single(b=>Id(b)=="support-forza-structure");
+            Check(opt.Visibility==Visibility.Visible&&opt.IsChecked!=true,"Forza structure opt-in is visible only after actual game/platform choices");opt.IsChecked=true;
             RenderSupportDialog(survey,folder,"support-feedback-02-game.png");
             Category(survey,SupportCategory.Device).IsChecked=true;
             Check(Walk(survey).OfType<RadioButton>().Count(b=>Id(b).StartsWith("support-category-")&&b.IsChecked==true)==1&&

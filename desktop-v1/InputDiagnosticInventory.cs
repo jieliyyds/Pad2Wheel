@@ -320,6 +320,12 @@ internal static unsafe class InputDiagnosticInventory
                 try {result.Add($"vJoy 离散 POV 数={Get<VStatus>("GetVJDDiscPovNumber")(1)}");}catch{result.Add("vJoy 离散 POV 数：未知。");}
             }
         }catch{result.Add("vJoy 设备能力：部分读取失败。");}
+        try
+        {
+            const string key=@"System\CurrentControlSet\Control\MediaProperties\PrivateProperties\Joystick\OEM\VID_1234&PID_BEAD";
+            string Mark(RegistryKey root){using var k=root.OpenSubKey(key,false);return k?.GetValue("OEMData") is byte[] data&&data.Length>0?(data[0]&0x40)!=0?"已标记":"未标记":"无数据";}
+            result.Add("vJoy 赛车标记：HKCU="+Mark(Registry.CurrentUser)+"；HKLM="+Mark(Registry.LocalMachine)+"（只读，非游戏识别确认）");
+        }catch{result.Add("vJoy 赛车标记：未知。");}
         return result.ToArray();
     }
 
