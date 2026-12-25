@@ -87,146 +87,253 @@ struct Identity{
     DWORD slot{};
 };
 static bool Same(const Identity&a,const Identity&b){return !a.path.empty()&&a.path==b.path&&a.root==b.root&&a.slot==b.slot;}
+// Worker-thread-only diagnostic. Export literal reason codes/numeric native
+// error codes, never instance IDs, addresses, arbitrary app names or raw paths.
+static std::wstring lastGate;
+static bool Fail(const std::wstring& reason){lastGate=reason;return false;}
+static std::wstring Code(const wchar_t* label,unsigned long rc){return std::wstring(label)+L" (code="+std::to_wstring(rc)+L")";}
 static std::wstring Id(DEVINST d){
-    wchar_t id[MAX_DEVICE_ID_LEN]{};
-    return CM_Get_Device_IDW(d,id,MAX_DEVICE_ID_LEN,0)==CR_SUCCESS?Up(id):L"";
-}
-static bool TargetModel(const std::wstring& id){
-    auto k=id.find(L"VID_20BC&PID_5127");
-    if(k==std::wstring::npos)return false;
-    k+=wcslen(L"VID_20BC&PID_5127");
-    return k==id.size()||id[k]==L'&'||id[k]==L'\\'||id[k]==L'#';
+    ULONG len{};
+    if(CM_Get_Device_ID_Size(&len,d,0)!=CR_SUCCESS||len==0||len>4096)return L"";
+    std::vector<wchar_t> id((size_t)len+1);
+    return CM_Get_Device_IDW(d,id.data(),(ULONG)id.size(),0)==CR_SUCCESS?Up(id.data()):L"";
 }
 static bool Prefix(const std::wstring&s,const wchar_t *p){return s.rfind(p,0)==0;}
-static std::wstring PhysicalRoot(DEVINST d){
-    std::wstring highest;std::vector<DEVINST> seen;
-    for(int i=0;i<32;++i){
-        if(std::find(seen.begin(),seen.end(),d)!=seen.end())return L"";
-        seen.push_back(d);auto id=Id(d);if(id.empty())return L"";
+static std::wstring HardwarePart(const std::wstring& id){
+    auto a=id.find(L'\\');if(a==std::wstring::npos)return L"";
+    auto b=id.find(L'\\',a+1);return id.substr(a+1,b==std::wstring::npos?b:b-a-1);
+}
+static bool ExactToken(const std::wstring& part,const wchar_t* token){
+    auto k=part.find(token);if(k==std::wstring::npos)return false;
+    auto end=k+wcslen(token);
+    return (k==0||part[k-1]==L'&')&&(end==part.size()||part[end]==L'&');
+}
+static bool TargetModel(const std::wstring& id){return ExactToken(HardwarePart(id),L"VID_20BC&PID_5127");}
+static bool InterfaceNumber(const std::wstring& id,const wchar_t* token){return ExactToken(HardwarePart(id),token);}
+static bool OtherKnownController(const std::wstring& id){
+    if(TargetModel(id))return false;
+    auto model=HardwarePart(id);
+    if(!(Prefix(id,L"USB\\")||Prefix(id,L"HID\\")||Prefix(id,L"BTHENUM\\")||Prefix(id,L"BTHLEDEVICE\\")||Prefix(id,L"XUSB\\")||Prefix(id,L"XBOXGIP\\")))return false;
+    // Preserve the existing known-family exclusion. Unrelated keyboard/mouse,
+    // ROOT\\vJoy and HID 1234:BEAD are not competing physical candidates.
+    return Includes(model,L"VID_20BC&PID_")||Includes(model,L"VID_20DD&PID_")||Includes(model,L"VID_3537&PID_")||
+      Includes(model,L"VID&000220BC_PID&")||Includes(model,L"VID&000220DD_PID&")||Includes(model,L"VID&00023537_PID&");
+}
+// Pure resolution policy, exercised against the exact anonymized Probe2/4
+// topology. The low same-VID/PID no-MI USB alias (hidusb) is NOT the root.
+static std::wstring RootFromChain(const std::vector<std::wstring>& chain){
+    std::wstring highest;std::vector<std::wstring> seen;
+    for(const auto& id:chain){
+        if(id.empty()||std::find(seen.begin(),seen.end(),id)!=seen.end())return L"";
+        seen.push_back(id);
         if(!TargetModel(id)){
-            // Only an independently verified USB hub/root marks the end.
-            if(Prefix(id,L"USB\\")&&!Includes(id,L"VID_20BC")&&!Includes(id,L"VID_20DD")&&
-                (Includes(id,L"ROOT_HUB")||(Includes(id,L"VID_")&&Includes(id,L"PID_"))))return highest;
+            if(Prefix(id,L"USB\\")&&!Includes(HardwarePart(id),L"VID_20BC")&&!Includes(HardwarePart(id),L"VID_20DD")&&
+                (Includes(HardwarePart(id),L"ROOT_HUB")||(Includes(HardwarePart(id),L"VID_")&&Includes(HardwarePart(id),L"PID_"))))return highest;
             return L"";
         }
         if(!Prefix(id,L"USB\\")&&!Prefix(id,L"HID\\")&&!Prefix(id,L"XUSB\\")&&!Prefix(id,L"XBOXGIP\\"))return L"";
-        if(Prefix(id,L"USB\\")&&!Includes(id,L"&MI_"))highest=id;
+        if(Prefix(id,L"USB\\")&&!Includes(HardwarePart(id),L"&MI_"))highest=id;
+    }
+    return L""; // missing real USB boundary
+}
+static std::wstring PhysicalRoot(DEVINST d){
+    std::vector<std::wstring> chain;std::vector<DEVINST> seen;
+    for(int i=0;i<32;++i){
+        if(std::find(seen.begin(),seen.end(),d)!=seen.end())return L"";
+        seen.push_back(d);auto id=Id(d);if(id.empty())return L"";
+        chain.push_back(id);
+        if(!TargetModel(id))return RootFromChain(chain);
         DEVINST parent{};
         if(CM_Get_Parent(&parent,d,0)!=CR_SUCCESS)return L"";
         d=parent;
     }
     return L"";
 }
-static bool SingleSlot(DWORD& slot,XINPUT_GAMEPAD* state=nullptr){
+struct NodeEvidence{std::wstring id,root,service;};
+static bool CheckTopology(const std::vector<NodeEvidence>& nodes,std::wstring& root){
+    root.clear();bool mi0=false,mi1=false;
+    for(const auto& n:nodes){
+        if(!TargetModel(n.id)){
+            if(OtherKnownController(n.id))return Fail(L"OtherKnownPhysicalController");
+            continue;
+        }
+        if(n.root.empty())return Fail(L"TargetUsbAncestryUnproven");
+        if(root.empty())root=n.root;else if(root!=n.root)return Fail(L"MultipleTargetUsbRoots");
+        if(Prefix(n.id,L"USB\\")&&InterfaceNumber(n.id,L"MI_00")){
+            if(n.service!=L"XUSB22"&&n.service!=L"XUSB21"&&n.service!=L"XUSB")return Fail(L"TargetMI00XInputServiceMismatch");
+            mi0=true;
+        }
+        if(Prefix(n.id,L"USB\\")&&InterfaceNumber(n.id,L"MI_01"))mi1=true;
+    }
+    if(root.empty())return Fail(L"TargetNotPresent");
+    if(!mi0)return Fail(L"TargetMI00Missing");
+    if(!mi1)return Fail(L"TargetMI01Missing");
+    return true;
+}
+static bool SingleSlot(DWORD& slot,XINPUT_GAMEPAD* state=nullptr,std::wstring* reason=nullptr){
     int found=-1;
     for(DWORD i=0;i<4;++i){
         XINPUT_STATE x{};DWORD rc=XInputGetState(i,&x);
         if(rc==ERROR_DEVICE_NOT_CONNECTED)continue;
-        if(rc!=ERROR_SUCCESS||found>=0)return false;
+        if(rc!=ERROR_SUCCESS){if(reason)*reason=Code(L"XInputStateError",rc);return false;}
+        if(found>=0){if(reason)*reason=L"MultipleXInputSlots";return false;}
         found=(int)i;if(state)*state=x.Gamepad;
     }
-    if(found<0)return false;slot=(DWORD)found;return true;
+    if(found<0){if(reason)*reason=L"NoXInputSlot";return false;}
+    slot=(DWORD)found;return true;
 }
+// Official 1.1.8 dongle descriptor at file offset 0x25912 is exact:
+// 05 FF 09 03 A1 01 85 02 ... 75 08 95 3F 81 02 ... 75 08 95 3F 91 02 C0.
+// Both input and output fields inherit 00FF and report ID 02; no Feature.
 static bool Descriptor(HANDLE h){
     HIDD_ATTRIBUTES a{};a.Size=sizeof(a);
-    if(!HidD_GetAttributes(h,&a)||a.VendorID!=0x20BC||a.ProductID!=0x5127||a.VersionNumber!=0x0100)return false;
+    if(!HidD_GetAttributes(h,&a))return Fail(Code(L"TargetHidAttributesError",GetLastError()));
+    if(a.VendorID!=0x20BC||a.ProductID!=0x5127||a.VersionNumber!=0x0100)
+        return Fail(L"TargetHidVidPidRevisionMismatch");
     PHIDP_PREPARSED_DATA data{};
-    if(!HidD_GetPreparsedData(h,&data))return false;
-    HIDP_CAPS caps{};bool ok=HidP_GetCaps(data,&caps)==HIDP_STATUS_SUCCESS &&
-        caps.UsagePage==0x00ff&&caps.Usage==3&&caps.InputReportByteLength==64&&caps.OutputReportByteLength==64&&caps.FeatureReportByteLength==0;
-    bool any=false;
-    if(ok){
-        USHORT n=caps.NumberInputValueCaps;
-        if(n>256)ok=false;
-        else if(n){
-            std::vector<HIDP_VALUE_CAPS> v(n);
-            if(HidP_GetValueCaps(HidP_Input,v.data(),&n,data)!=HIDP_STATUS_SUCCESS||n>v.size())ok=false;
-            else for(USHORT i=0;i<n;++i){any=true;ok=ok&&v[i].ReportID==2&&v[i].UsagePage==0x00ff;}
-        }
-        n=caps.NumberInputButtonCaps;
-        if(n>256)ok=false;
-        else if(n){
-            std::vector<HIDP_BUTTON_CAPS> v(n);
-            if(HidP_GetButtonCaps(HidP_Input,v.data(),&n,data)!=HIDP_STATUS_SUCCESS||n>v.size())ok=false;
-            else for(USHORT i=0;i<n;++i){any=true;ok=ok&&v[i].ReportID==2&&v[i].UsagePage==0x00ff;}
-        }
+    if(!HidD_GetPreparsedData(h,&data))return Fail(Code(L"TargetHidPreparsedError",GetLastError()));
+    struct ReleaseData{PHIDP_PREPARSED_DATA value;~ReleaseData(){HidD_FreePreparsedData(value);}} release{data};
+    HIDP_CAPS caps{};auto rc=HidP_GetCaps(data,&caps);
+    if(rc!=HIDP_STATUS_SUCCESS)return Fail(Code(L"TargetHidCapsError",(unsigned long)rc));
+    if(caps.UsagePage!=0x00ff||caps.Usage!=3||caps.InputReportByteLength!=64||caps.OutputReportByteLength!=64||caps.FeatureReportByteLength!=0)
+        return Fail(L"TargetHidCapsMismatch page="+std::to_wstring(caps.UsagePage)+L" usage="+std::to_wstring(caps.Usage)+
+            L" input="+std::to_wstring(caps.InputReportByteLength)+L" output="+std::to_wstring(caps.OutputReportByteLength)+L" feature="+std::to_wstring(caps.FeatureReportByteLength));
+    bool any=false;USHORT n=caps.NumberInputValueCaps;
+    if(n>256)return Fail(L"TargetHidInputValueCountUnexpected");
+    if(n){
+        std::vector<HIDP_VALUE_CAPS> v(n);rc=HidP_GetValueCaps(HidP_Input,v.data(),&n,data);
+        if(rc!=HIDP_STATUS_SUCCESS||n>v.size())return Fail(Code(L"TargetHidInputValueCapsError",(unsigned long)rc));
+        for(USHORT i=0;i<n;++i){any=true;if(v[i].ReportID!=2||v[i].UsagePage!=0x00ff)return Fail(L"TargetHidInputValueFieldMismatch id="+std::to_wstring(v[i].ReportID)+L" page="+std::to_wstring(v[i].UsagePage));}
     }
-    HidD_FreePreparsedData(data);return ok&&any;
+    n=caps.NumberInputButtonCaps;
+    if(n>256)return Fail(L"TargetHidInputButtonCountUnexpected");
+    if(n){
+        std::vector<HIDP_BUTTON_CAPS> v(n);rc=HidP_GetButtonCaps(HidP_Input,v.data(),&n,data);
+        if(rc!=HIDP_STATUS_SUCCESS||n>v.size())return Fail(Code(L"TargetHidInputButtonCapsError",(unsigned long)rc));
+        for(USHORT i=0;i<n;++i){any=true;if(v[i].ReportID!=2||v[i].UsagePage!=0x00ff)return Fail(L"TargetHidInputButtonFieldMismatch id="+std::to_wstring(v[i].ReportID)+L" page="+std::to_wstring(v[i].UsagePage));}
+    }
+    return any||Fail(L"TargetHidInputFieldsMissing");
 }
-static bool BusyPrograms(){
-    Handle snap(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0));if(!snap)return true;
+static bool BusyPrograms(std::wstring* reason=nullptr){
+    auto busy=[&](const std::wstring& why){if(reason)*reason=why;return true;};
+    Handle snap(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0));if(!snap)return busy(Code(L"ProcessSnapshotError",GetLastError()));
     PROCESSENTRY32W p{};p.dwSize=sizeof(p);
-    if(!Process32FirstW(snap.value,&p))return true;
+    if(!Process32FirstW(snap.value,&p))return busy(Code(L"ProcessListError",GetLastError()));
     do{
         auto s=Up(p.szExeFile);
-        if(s==L"BETOPGAME.EXE"||s==L"AIPAN70.EXE"||s==L"PAD2WHEEL.EXE"||s==L"G7PRO.EXE"||
-            s==L"G7PRO.MOTION.EXE"||s==L"BETOPFIRMWAREEXT.EXE")return true;
+        if(s==L"BETOPGAME.EXE"||s==L"AIPAN70.EXE"||s==L"BETOPFIRMWAREEXT.EXE")return busy(L"OfficialSoftwareStillRunning");
+        if(s==L"PAD2WHEEL.EXE"||s==L"G7PRO.EXE"||s==L"G7PRO.MOTION.EXE")return busy(L"Pad2WheelStillRunning");
     }while(Process32NextW(snap.value,&p));
-    return GetLastError()!=ERROR_NO_MORE_FILES;
+    auto rc=GetLastError();return rc!=ERROR_NO_MORE_FILES&&busy(Code(L"ProcessListError",rc));
+}
+// Read a bounded, complete PRESENT multi-string snapshot. Retrying a read-only
+// size race is safe; never retry a write. No detail query on unrelated devices.
+static bool MultiString(const std::vector<wchar_t>& data,std::vector<std::wstring>& output){
+    size_t pos=0;output.clear();
+    while(pos<data.size()){
+        auto it=std::find(data.begin()+pos,data.end(),L'\0');
+        if(it==data.end())return false;
+        size_t end=(size_t)(it-data.begin());
+        if(end==pos)return true;
+        output.emplace_back(data.data()+pos,end-pos);pos=end+1;
+    }
+    return false;
+}
+static bool PresentNodes(std::vector<std::wstring>& ids){
+    for(int retry=0;retry<3;++retry){
+        ULONG chars{};auto rc=CM_Get_Device_ID_List_SizeW(&chars,nullptr,CM_GETIDLIST_FILTER_PRESENT);
+        if(rc!=CR_SUCCESS)return Fail(Code(L"PnpPresentListSizeError",rc));
+        if(chars<1||chars>1048576)return Fail(L"PnpPresentListSizeUnexpected");
+        std::vector<wchar_t> data(chars);
+        rc=CM_Get_Device_ID_ListW(nullptr,data.data(),chars,CM_GETIDLIST_FILTER_PRESENT);
+        if(rc==CR_BUFFER_SMALL)continue;
+        if(rc!=CR_SUCCESS)return Fail(Code(L"PnpPresentListError",rc));
+        if(!MultiString(data,ids))return Fail(L"PnpPresentListMalformed");
+        return true;
+    }
+    return Fail(L"PnpPresentListChanging");
+}
+static bool TargetInterfaces(const std::wstring& id,std::vector<std::wstring>& paths){
+    for(int retry=0;retry<3;++retry){
+        ULONG chars{};auto rc=CM_Get_Device_Interface_List_SizeW(&chars,&hidGuid,const_cast<wchar_t*>(id.c_str()),CM_GET_DEVICE_INTERFACE_LIST_PRESENT);
+        if(rc!=CR_SUCCESS)return Fail(Code(L"TargetHidListSizeError",rc));
+        if(chars<1||chars>65536)return Fail(L"TargetHidListSizeUnexpected");
+        std::vector<wchar_t> data(chars);
+        rc=CM_Get_Device_Interface_ListW(&hidGuid,const_cast<wchar_t*>(id.c_str()),data.data(),chars,CM_GET_DEVICE_INTERFACE_LIST_PRESENT);
+        if(rc==CR_BUFFER_SMALL)continue;
+        if(rc!=CR_SUCCESS)return Fail(Code(L"TargetHidListError",rc));
+        if(!MultiString(data,paths))return Fail(L"TargetHidListMalformed");
+        return true;
+    }
+    return Fail(L"TargetHidListChanging");
 }
 // Exact physical topology and unique XInput logical slot. Never derive physical
 // ownership from a slot index alone. The guided movement correlation is separate.
+static bool AddTargetPath(const std::wstring& candidate,std::wstring& path){
+    auto c=Up(candidate);
+    const std::wstring prefix=LR"(\\?\HID#)";
+    if(!Prefix(c,prefix.c_str()))return Fail(L"TargetHidPathShapeMismatch");
+    auto end=c.find(L'#',prefix.size());
+    if(end==std::wstring::npos)return Fail(L"TargetHidPathShapeMismatch");
+    auto part=c.substr(prefix.size(),end-prefix.size());
+    if(!ExactToken(part,L"VID_20BC&PID_5127")||!ExactToken(part,L"MI_01")||Includes(part,L"&IG_"))
+        return Fail(L"TargetHidPathShapeMismatch");
+    // The same symbolic link may be reported via a USB MI01 and its HID
+    // child; deduplicate full paths only, never model names or containers.
+    if(path.empty()){path=c;return true;}
+    return path==c||Fail(L"MultipleTargetMI01HidInterfaces");
+}
 static bool Gate(Identity& result,HANDLE existing=INVALID_HANDLE_VALUE){
-    if(Cancelled()||BusyPrograms())return false;
-    DWORD slot{};if(!SingleSlot(slot))return false;
-    InfoSet nodes(SetupDiGetClassDevsW(nullptr,nullptr,nullptr,DIGCF_ALLCLASSES|DIGCF_PRESENT));if(!nodes)return false;
-    std::wstring root;bool mi0=false,mi1=false;
-    for(DWORD i=0;;++i){
-        SP_DEVINFO_DATA n{};n.cbSize=sizeof(n);
-        if(!SetupDiEnumDeviceInfo(nodes.value,i,&n)){if(GetLastError()!=ERROR_NO_MORE_ITEMS)return false;break;}
-        auto id=Id(n.DevInst);if(id.empty())return false;
+    lastGate.clear();
+    if(Cancelled())return Fail(L"CancelledOrPnpChanged");
+    if(BusyPrograms(&lastGate))return false;
+    DWORD slot{};if(!SingleSlot(slot,nullptr,&lastGate))return false;
+    std::vector<std::wstring> ids;if(!PresentNodes(ids))return false;
+    std::vector<NodeEvidence> nodes;
+    for(auto id:ids){
+        if(Cancelled())return Fail(L"CancelledOrPnpChanged");
+        id=Up(id);
         if(!TargetModel(id)){
-            // Refuse any other known BETOP or G7 physical endpoint. Ignore
-            // unrelated keyboard/mouse and the player's virtual vJoy.
-            if((Includes(id,L"VID_20BC&PID_")||Includes(id,L"VID_20DD&PID_")||Includes(id,L"VID_3537&PID_"))&&
-                (Prefix(id,L"USB\\")||Prefix(id,L"HID\\")||Prefix(id,L"BTHENUM\\")))return false;
+            if(OtherKnownController(id))return Fail(L"OtherKnownPhysicalController");
             continue;
         }
-        auto thisRoot=PhysicalRoot(n.DevInst);if(thisRoot.empty())return false;
-        if(root.empty())root=thisRoot;else if(root!=thisRoot)return false;
-        if(Prefix(id,L"USB\\")&&Includes(id,L"&MI_00")){
-            wchar_t service[80]{};DWORD type{},needed{};
-            if(!SetupDiGetDeviceRegistryPropertyW(nodes.value,&n,SPDRP_SERVICE,&type,(PBYTE)service,sizeof(service),&needed))return false;
-            auto serviceName=Up(service);if(serviceName!=L"XUSB22"&&serviceName!=L"XUSB21"&&serviceName!=L"XUSB")return false;
-            mi0=true;
+        DEVINST dev{};auto rc=CM_Locate_DevNodeW(&dev,id.data(),CM_LOCATE_DEVNODE_NORMAL);
+        if(rc!=CR_SUCCESS)return Fail(Code(L"TargetPnpLocateError",rc));
+        NodeEvidence n{id,PhysicalRoot(dev),L""};
+        if(n.root.empty())return Fail(L"TargetUsbAncestryUnproven");
+        if(Prefix(id,L"USB\\")&&InterfaceNumber(id,L"MI_00")){
+            wchar_t service[80]{};ULONG type{},bytes=sizeof(service);
+            rc=CM_Get_DevNode_Registry_PropertyW(dev,CM_DRP_SERVICE,&type,service,&bytes,0);
+            if(rc!=CR_SUCCESS)return Fail(Code(L"TargetMI00ServiceReadError",rc));
+            if(type!=REG_SZ||bytes<sizeof(wchar_t)||bytes>sizeof(service)||bytes%sizeof(wchar_t)||service[bytes/sizeof(wchar_t)-1]!=0)return Fail(L"TargetMI00ServiceMalformed");
+            n.service=Up(service);
         }
-        if(Prefix(id,L"USB\\")&&Includes(id,L"&MI_01"))mi1=true;
+        nodes.push_back(n);
     }
-    if(root.empty()||!mi0||!mi1)return false;
-    InfoSet hids(SetupDiGetClassDevsW(&hidGuid,nullptr,nullptr,DIGCF_PRESENT|DIGCF_DEVICEINTERFACE));if(!hids)return false;
+    std::wstring root;if(!CheckTopology(nodes,root))return false;
     std::wstring path;
-    for(DWORD i=0;;++i){
-        SP_DEVICE_INTERFACE_DATA iface{};iface.cbSize=sizeof(iface);
-        if(!SetupDiEnumDeviceInterfaces(hids.value,nullptr,&hidGuid,i,&iface)){
-            if(GetLastError()!=ERROR_NO_MORE_ITEMS)return false;break;
-        }
-        DWORD bytes{};
-        SetupDiGetDeviceInterfaceDetailW(hids.value,&iface,nullptr,0,&bytes,nullptr);
-        if(bytes<sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W)||bytes>65536)return false;
-        std::vector<unsigned char> storage(bytes);
-        auto detail=reinterpret_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_W*>(storage.data());
-        detail->cbSize=sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);
-        SP_DEVINFO_DATA n{};n.cbSize=sizeof(n);
-        if(!SetupDiGetDeviceInterfaceDetailW(hids.value,&iface,detail,bytes,nullptr,&n))return false;
-        auto id=Id(n.DevInst);
-        if(!TargetModel(id)||!Includes(id,L"&MI_01"))continue;
-        if(PhysicalRoot(n.DevInst)!=root||!path.empty())return false;
-        std::wstring candidate=detail->DevicePath;
-        if(existing!=INVALID_HANDLE_VALUE){
-            // An existing *exclusive* handle cannot be reopened even for
-            // metadata on all drivers. Compare topology/path, validate caps on it.
-            if(!Descriptor(existing))return false;
-        }else{
-            Handle meta(CreateFileW(candidate.c_str(),0,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,0,nullptr));
-            if(!meta||!Descriptor(meta.value))return false;
-        }
-        path=candidate;
+    // Enumerate only HID interfaces attached to verified target MI_01 nodes;
+    // metadata failure on an unrelated/virtual HID cannot block this probe.
+    for(const auto& n:nodes){
+        if(!InterfaceNumber(n.id,L"MI_01"))continue;
+        std::vector<std::wstring> paths;if(!TargetInterfaces(n.id,paths))return false;
+        for(const auto& candidate:paths)if(!AddTargetPath(candidate,path))return false;
     }
-    if(path.empty())return false;
-    result={Up(path),root,slot};return true;
+    if(path.empty())return Fail(L"TargetMI01HidInterfaceMissing");
+    if(existing!=INVALID_HANDLE_VALUE){
+        // Do not reopen the exclusive handle; caller must also compare the
+        // enumerated path/root/slot with the original identity before writing.
+        if(!Descriptor(existing))return false;
+    }else{
+        Handle meta(CreateFileW(path.c_str(),0,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,FILE_FLAG_OVERLAPPED,nullptr));
+        if(!meta)return Fail(Code(L"TargetHidMetadataOpenError",GetLastError()));
+        if(!Descriptor(meta.value))return false;
+    }
+    result={path,root,slot};return true;
 }
 static bool Recheck(const Identity& exact,HANDLE h=INVALID_HANDLE_VALUE){
-    Identity next;return Gate(next,h)&&Same(exact,next);
+    Identity next;if(!Gate(next,h))return false;
+    return Same(exact,next)||Fail(L"TargetPathRootOrSlotChanged");
 }
 struct AxisStats{
     int n{};std::array<int,6> lo{},hi{};std::array<long long,6> sum{};
@@ -241,11 +348,14 @@ static bool Observe(const Identity& id,DWORD duration,AxisStats& s){
     ULONGLONG begin=GetTickCount64();
     while(GetTickCount64()-begin<duration){
         DWORD slot{};XINPUT_GAMEPAD p{};
-        if(Cancelled()||!SingleSlot(slot,&p)||slot!=id.slot)return false;
+        if(Cancelled())return Fail(L"CancelledOrPnpChanged");
+        if(!SingleSlot(slot,&p,&lastGate))return false;
+        if(slot!=id.slot)return Fail(L"TargetSlotChanged");
         s.Add({p.bLeftTrigger,p.bRightTrigger,p.sThumbLX,p.sThumbLY,p.sThumbRX,p.sThumbRY});
-        if(!Pause(45))return false;
+        if(!Pause(45))return Fail(L"CancelledOrPnpChanged");
     }
-    return s.n>=4&&Recheck(id);
+    if(s.n<4)return Fail(L"XInputSamplesInsufficient");
+    return Recheck(id);
 }
 static bool ActiveMapping(const AxisStats& base,const AxisStats& right,const AxisStats& left){
     if(base.n<4||right.n<4||left.n<4||base.Span(2)>5000||std::abs(base.Mean(2))>7000)return false;
@@ -291,7 +401,9 @@ static QueryResult DrainPrior(const Identity& id,HANDLE h,const wchar_t* action,
         unsigned frames=0;AxisStats movement{};
         while(GetTickCount64()-begin<budget){
             DWORD slot{};XINPUT_GAMEPAD pad{};
-            if(Cancelled()||!SingleSlot(slot,&pad)||slot!=id.slot)return QueryResult::Guard;
+            if(Cancelled()){Fail(L"CancelledOrPnpChanged");return QueryResult::Guard;}
+            if(!SingleSlot(slot,&pad,&lastGate))return QueryResult::Guard;
+            if(slot!=id.slot){Fail(L"TargetSlotChanged");return QueryResult::Guard;}
             if(window==1)movement.Add({pad.bLeftTrigger,pad.bRightTrigger,pad.sThumbLX,pad.sThumbLY,pad.sThumbRX,pad.sThumbRY});
             DWORD n{};Report p{};Six sample{};
             auto elapsed=GetTickCount64()-begin;
@@ -314,14 +426,21 @@ static QueryResult OneQuery(const Identity& id,HANDLE h,Six& output,int& attempt
     // Full physical revalidation was made just before the second drain.
     // Use immediate guards here to avoid leaving an unobserved stale-frame
     // window while enumerating PnP nodes again.
-    DWORD slot{};bool same=SingleSlot(slot)&&slot==id.slot;
-    if(!SendPermitted(approved.load(),Cancelled(),attempts,same,BusyPrograms()))return QueryResult::Guard;
-    if(Cancelled())return QueryResult::Guard;
+    DWORD slot{};bool same=SingleSlot(slot,nullptr,&lastGate)&&slot==id.slot;
+    if(!same&&lastGate.empty())Fail(L"TargetSlotChanged");
+    auto busy=BusyPrograms(&lastGate);
+    if(!SendPermitted(approved.load(),Cancelled(),attempts,same,busy)){
+        if(lastGate.empty())Fail(L"ConsentCancelledOrAttemptLimit");return QueryResult::Guard;
+    }
+    if(Cancelled()){Fail(L"CancelledOrPnpChanged");return QueryResult::Guard;}
     DWORD n{};auto request=Request();++attempts;queryAttempted=true;
     ULONGLONG start=GetTickCount64();
     if(Transfer(h,request,true,300,n)!=Io::Complete||n!=64)return QueryResult::WriteFault;
     for(int i=0;i<100&&GetTickCount64()-start<900;++i){
-        DWORD observed{};if(Cancelled()||!SingleSlot(observed)||observed!=id.slot)return QueryResult::Guard;
+        DWORD observed{};
+        if(Cancelled()){Fail(L"CancelledOrPnpChanged");return QueryResult::Guard;}
+        if(!SingleSlot(observed,nullptr,&lastGate))return QueryResult::Guard;
+        if(observed!=id.slot){Fail(L"TargetSlotChanged");return QueryResult::Guard;}
         Report bytes{};
         auto elapsed=GetTickCount64()-start;
         DWORD remaining=elapsed<900?(DWORD)std::min<ULONGLONG>(100,900-elapsed):0;
@@ -357,13 +476,13 @@ static void ReportDone(std::wostringstream& log){
     if(!PostMessageW(mainWindow,MSG_DONE,0,(LPARAM)value))delete value;
 }
 static void Run(){
-    std::wostringstream log;
-    log<<L"KP40 真实六轴 · 独立一次性诊断\r\n"
+    std::wostringstream log;lastGate.clear();
+    log<<L"KP40 真实六轴 · 独立一次性诊断 mini v2\r\n"
        <<L"玩家自述已核对手柄固件1.2.2/接收器1.1.8（USB REV0100 不等于固件版本）。\r\n"
        <<L"只测已启用的原有官方体感映射；经单独确认才允许向唯一接口写入最多3个已核对的读取请求，无工厂/固件/配对/配置/驱动操作，不输出 vJoy。\r\n"
        <<L"所有数据仅为汇总，不含设备路径/序列号、绝对样本或原始帧。\r\n";
     int attempts=0;
-    auto done=[&](const wchar_t* reason){log<<reason<<L"\r\n状态查询尝试次数="<<attempts<<L"（最多3；不保证每次写入成功）\r\n";ReportDone(log);};
+    auto done=[&](const wchar_t* reason){log<<reason<<L"\r\n";if(!lastGate.empty())log<<L"门禁详细原因="<<lastGate<<L"\r\n";log<<L"状态查询尝试次数="<<attempts<<L"（最多3；不保证每次写入成功）\r\n";ReportDone(log);};
     Handle global(CreateMutexW(nullptr,FALSE,L"Global\\OpenBot.G7ProWheelM1.Control"));
     if(!global){done(L"无法确认其他方向盘实例未占用，未查询。");return;}
     auto got=WaitForSingleObject(global.value,0);
@@ -371,7 +490,14 @@ static void Run(){
     struct Release{HANDLE h;~Release(){ReleaseMutex(h);}} release{global.value};
     Identity id;
     Status(L"正在核对唯一接收器、XInput槽和关闭的官方软件…");
-    if(!Gate(id)){done(L"安全门禁未通过：请核对仅一只 20BC:5127 REV0100、已关闭官方软件/旧版 Pad2Wheel、无其他手柄。未查询。");return;}
+    if(!Gate(id)){
+        if(lastGate==L"OfficialSoftwareStillRunning")done(L"官方软件进程仍在运行，即使窗口关闭也不能并行查询。未查询。");
+        else if(lastGate==L"Pad2WheelStillRunning")done(L"Pad2Wheel 或配套体感程序仍在运行，未查询。");
+        else if(lastGate==L"NoXInputSlot")done(L"没有可读 XInput 手柄槽，未查询；不要求切换模式或配置。");
+        else if(lastGate==L"MultipleXInputSlots"||lastGate==L"MultipleTargetUsbRoots"||lastGate==L"OtherKnownPhysicalController")done(L"存在多手柄或设备歧义，未查询。");
+        else done(L"目标接口未能通过精确安全门禁，未查询。请把详细原因随报告交给开发者，不用改驱动或反复测试。");
+        return;
+    }
     log<<L"门禁：唯一可确认 USB 根 / MI_01 00FF:0003 / 64:64:0 / ID02 / 单一 XInput 槽。\r\n";
     AxisStats baseline,right,left;
     Status(L"1/3 只读预检：摆正静止，松开摇杆、扳机和按键（1.3秒）");
@@ -382,7 +508,7 @@ static void Run(){
     if(!Observe(id,3000,left)){done(L"左转观察失败或取消，未查询。");return;}
     log<<L"只读预检 LX：静止跨度="<<baseline.Span(2)<<L" 右/左相对静止均值差="<<right.Mean(2)-baseline.Mean(2)
        <<L"/"<<left.Mean(2)-baseline.Mean(2)<<L"；只证明映射可能仍活跃，不是六轴或角度。\r\n";
-    if(!ActiveMapping(baseline,right,left)){done(L"原映射活跃条件未通过；为安全不查询、不要求改变配置。");return;}
+    if(!ActiveMapping(baseline,right,left)){Fail(L"OriginalMotionMappingNotVerified");done(L"关闭官方程序后原有映射未能确认仍活跃；为安全不查询、不要求改变配置。");return;}
     if(!Recheck(id)){done(L"设备状态变更，未查询。");return;}
     log<<L"活跃条件通过：无需修改设备或配置。\r\n";
     PostMessageW(mainWindow,MSG_APPROVE,0,0);
@@ -392,7 +518,8 @@ static void Run(){
     }
     // No shared writer: exclusive open. This cannot start or modify the app.
     Handle h(CreateFileW(id.path.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,FILE_FLAG_OVERLAPPED,nullptr));
-    if(!h||!Recheck(id,h.value)){done(L"厂商接口独占访问失败/描述符变更；不抢占其他软件，不查询。");return;}
+    if(!h){Fail(Code(L"TargetHidExclusiveOpenError",GetLastError()));done(L"厂商接口独占访问失败；不抢占其他软件，不查询。");return;}
+    if(!Recheck(id,h.value)){done(L"独占句柄的设备身份或描述符变更，不查询。");return;}
     std::array<Six,3> values{};int count=0;
     const std::array<const wchar_t*,3> hints={
         L"六轴 1/3：现在缓慢持续向右旋转，不碰摇杆（勿停住）",
@@ -456,7 +583,46 @@ static int SelfTest(){
     if(!SendPermitted(true,false,2,true,false)||SendPermitted(false,false,0,true,false)||
        SendPermitted(true,true,0,true,false)||SendPermitted(true,false,3,true,false)||
        SendPermitted(true,false,0,false,false)||SendPermitted(true,false,0,true,true))return 14;
-    return 0;
+    // Probe2 and correct Probe4 reported these exact relationships, with local
+    // private instance IDs replaced by synthetic suffixes. The vJoy pair and
+    // unknown HID metadata are deliberately not considered target nodes.
+    const std::wstring hub=LR"(USB\VID_05E3&PID_0610\HUB)",root=LR"(USB\VID_20BC&PID_5127\ROOT)",
+        mi0=LR"(USB\VID_20BC&PID_5127&MI_00\M0)",mi1=LR"(USB\VID_20BC&PID_5127&MI_01\M1)",
+        alias=LR"(USB\VID_20BC&PID_5127\XUSBALIAS)",pad=LR"(HID\VID_20BC&PID_5127\GAMEPAD)",
+        vendor=LR"(HID\VID_20BC&PID_5127&MI_01\VENDOR)";
+    std::vector<NodeEvidence> observed={
+        {root,RootFromChain({root,hub}),L"USBCCGP"},
+        {mi0,RootFromChain({mi0,root,hub}),L"XUSB22"},
+        {mi1,RootFromChain({mi1,root,hub}),L"HIDUSB"},
+        {alias,RootFromChain({alias,mi0,root,hub}),L"HIDUSB"},
+        {pad,RootFromChain({pad,alias,mi0,root,hub}),L""},
+        {vendor,RootFromChain({vendor,mi1,root,hub}),L""},
+        {LR"(HID\VID_1234&PID_BEAD\VJOY)",L"",L""},
+        {LR"(ROOT\VJOY\SYNTHETIC)",L"",L"VJOY"},
+        {LR"(HID\UNKNOWN\KEYBOARD)",L"",L""}};
+    std::wstring actual;
+    if(!CheckTopology(observed,actual)||actual!=root)return 15;
+    auto ambiguous=observed;ambiguous.push_back({LR"(USB\VID_20BC&PID_5127\OTHER)",LR"(USB\VID_20BC&PID_5127\OTHER)",L"USBCCGP"});
+    if(CheckTopology(ambiguous,actual)||lastGate!=L"MultipleTargetUsbRoots")return 16;
+    auto incomplete=observed;incomplete[5].root=RootFromChain({vendor,mi1});
+    if(CheckTopology(incomplete,actual)||lastGate!=L"TargetUsbAncestryUnproven")return 17;
+    auto badService=observed;badService[1].service=L"HIDUSB";
+    if(CheckTopology(badService,actual)||lastGate!=L"TargetMI00XInputServiceMismatch")return 18;
+    auto otherKnown=observed;otherKnown.push_back({LR"(USB\VID_20DD&PID_5127\OTHER)",L"",L""});
+    if(CheckTopology(otherKnown,actual)||lastGate!=L"OtherKnownPhysicalController")return 19;
+    if(RootFromChain({vendor,LR"(BTHENUM\VID_20BC&PID_5127\BT)",hub})!=L"")return 20;
+    auto bluetooth=observed;bluetooth.push_back({LR"(BTHENUM\VID&000220BC_PID&5127\BT)",L"",L""});
+    if(CheckTopology(bluetooth,actual)||lastGate!=L"OtherKnownPhysicalController")return 21;
+    if(TargetModel(LR"(HID\UNRELATED\VID_20BC&PID_5127)")||!InterfaceNumber(vendor,L"MI_01")||InterfaceNumber(vendor,L"MI_010"))return 22;
+    std::vector<std::wstring> list;
+    if(!MultiString({L'a',0,L'b',0,0},list)||list.size()!=2||list[1]!=L"b"||
+        !MultiString({0},list)||!list.empty()||MultiString({L'a',0},list))return 23;
+    std::wstring selected;
+    if(!AddTargetPath(LR"(\\?\HID#VID_20BC&PID_5127&MI_01#ONE#{GUID})",selected)||
+        !AddTargetPath(LR"(\\?\hid#vid_20bc&pid_5127&mi_01#one#{guid})",selected))return 24;
+    if(AddTargetPath(LR"(\\?\HID#VID_20BC&PID_5127&MI_01#TWO#{GUID})",selected)||lastGate!=L"MultipleTargetMI01HidInterfaces")return 25;
+    if(AddTargetPath(LR"(\\?\HID#VID_1234&PID_BEAD#VJOY#{GUID})",selected)||lastGate!=L"TargetHidPathShapeMismatch")return 26;
+    lastGate.clear();return 0;
 }
 static HFONT font{};
 static HWND Ctrl(const wchar_t* cls,const wchar_t* text,DWORD style,int x,int y,int w,int h,int id=0,DWORD ex=0){
