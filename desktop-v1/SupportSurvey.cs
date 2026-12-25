@@ -37,6 +37,7 @@ internal static class SupportSurvey
             C(SupportObservation.StartupOrDriver,"打开软件 / 安装驱动"),C(SupportObservation.Configuration,"设置设备或游戏"),C(SupportObservation.UpdateOrOther,"更新 / 其他功能"))
     });
 
+    internal static bool ForzaAvailable(SupportCategory c,string id,GamePlatform platform) => c==SupportCategory.Game && (id is "fh5" or "fm2023") && (platform is GamePlatform.Steam or GamePlatform.Xbox);
     internal static Topic Find(SupportCategory id)=>Topics.FirstOrDefault(t=>t.Id==id);
     internal static SupportAnswer Normalize(SupportAnswer answer)
     {
@@ -44,8 +45,8 @@ internal static class SupportSurvey
         return new(t.Id,t.Choices.Any(c=>c.Id==answer.Observation)?answer.Observation:SupportObservation.Unknown,
             t.GameContext&&GameCatalog.IsBuiltIn(answer.GameId)?answer.GameId:null,
             t.GameContext&&Enum.IsDefined(answer.Platform)?answer.Platform:GamePlatform.Unknown,
-            answer.ShareForzaStructure&&ForzaSupportProfile.Available(answer.Category,answer.GameId,answer.Platform),
-            answer.ShareForzaStructure&&ForzaSupportProfile.Available(answer.Category,answer.GameId,answer.Platform)&& answer.ForzaLocalFile is {Length:>0 and <=1024}?answer.ForzaLocalFile:null);
+            answer.ShareForzaStructure&&ForzaAvailable(answer.Category,answer.GameId,answer.Platform),
+            answer.ShareForzaStructure&&ForzaAvailable(answer.Category,answer.GameId,answer.Platform)&& answer.ForzaLocalFile is {Length:>0 and <=1024}?answer.ForzaLocalFile:null);
     }
     internal static string[] Lines(SupportAnswer answer)
     {

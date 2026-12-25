@@ -11,8 +11,7 @@ internal static class ForzaSupportProfile
 {
     const uint VJoy = 0x1234BEAD;
     const int MaxFiles=256, MaxXml=512*1024, MaxTotal=16*1024*1024;
-    internal static bool Available(SupportCategory c,string id,GamePlatform platform) =>
-        c==SupportCategory.Game && (id is "fh5" or "fm2023") && (platform is GamePlatform.Steam or GamePlatform.Xbox);
+    internal static bool Available(SupportCategory c,string id,GamePlatform platform) => SupportSurvey.ForzaAvailable(c,id,platform);
     private static string Relative(string game)=>game=="fh5"?"media/inputmappingprofiles.zip":"media/base/inputmappingprofiles";
     internal static string[] Capture(SupportAnswer answer,GameProfile selected)
     {
@@ -61,8 +60,8 @@ internal static class ForzaSupportProfile
         internal readonly HashSet<uint> Devices=new();
         internal bool Limited;
         internal void Merge(Totals t){Profiles+=t.Profiles;Contexts+=t.Contexts;Bindings+=t.Bindings;VJoyPrimary+=t.VJoyPrimary;VJoyBindings+=t.VJoyBindings;Named+=t.Named;Numeric+=t.Numeric;
-            foreach(var a in t.VJoyActions) VJoyActions.Add(a);
-            foreach(var id in t.Devices)if(Devices.Count<64)Devices.Add(id);}
+            foreach(var a in t.VJoyActions){if(VJoyActions.Contains(a))continue;if(VJoyActions.Count<32)VJoyActions.Add(a);else Limited=true;}
+            foreach(var id in t.Devices)if(Devices.Count<64)Devices.Add(id); Limited|=t.Limited;}
     }
     private static bool XmlName(string name)=>name.Length is >4 and <=150 &&
         name.EndsWith(".xml",StringComparison.OrdinalIgnoreCase) && name.All(c=>char.IsAsciiLetterOrDigit(c)||c is '_' or '-' or '.');
@@ -118,12 +117,12 @@ internal static class ForzaSupportProfile
                     if(d==VJoy)
                     {
                         t.VJoyBindings++;
-                        if(SafeAction(contextName,key) is string a && t.VJoyActions.Count<32)
+                        if(SafeAction(contextName,key) is string a)
                         {
-                            string kind=reader.GetAttribute("InputType") switch {"Axis"=>"Axis","Button"=>"Button","POV"=>"POV",_=>"未知"};
+                            var inputKind=reader.GetAttribute("InputType");string kind=inputKind switch {"Axis"=>"Axis","Button"=>"Button","POV"=>"POV",_=>uint.TryParse(inputKind,NumberStyles.None,CultureInfo.InvariantCulture,out var typeCode)&&typeCode<256?typeCode.ToString(CultureInfo.InvariantCulture):"未知"};
                             string index=uint.TryParse(reader.GetAttribute("Index"),NumberStyles.None,CultureInfo.InvariantCulture,out var idx)&&idx<256?idx.ToString(CultureInfo.InvariantCulture):"未知";
                             string axis=uint.TryParse(reader.GetAttribute("AxisIndex"),NumberStyles.None,CultureInfo.InvariantCulture,out var ax)&&ax<256?ax.ToString(CultureInfo.InvariantCulture):"未知";
-                            t.VJoyActions.Add(a+" "+kind+" Index="+index+" AxisIndex="+axis);
+                            string tuple=a+" "+kind+" Index="+index+" AxisIndex="+axis;if(t.VJoyActions.Contains(tuple)||t.VJoyActions.Count<32)t.VJoyActions.Add(tuple);else t.Limited=true;
                         }
                     }
                 }
