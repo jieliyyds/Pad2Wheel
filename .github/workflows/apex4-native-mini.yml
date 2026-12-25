@@ -1,0 +1,48 @@
+name: Build isolated Apex4 native-input mini diagnostic
+on:
+  push:
+    branches: ['lab/flydigi-apex4-native-candidate']
+permissions:
+  contents: read
+jobs:
+  mini-probe:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile standalone static CRT x64
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          mkdir artifacts
+          cl /nologo /EHsc /std:c++17 /MT /O2 /W4 /utf-8 /DUNICODE /D_UNICODE lab-flydigi-apex4-raw\probe.cpp /Fe:artifacts\Apex4-Native-Diagnostic.exe /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib cfgmgr32.lib hid.lib comdlg32.lib
+          if errorlevel 1 exit /b 1
+      - name: Run exact binary self-tests and Windows no-device guard
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe=Join-Path $pwd 'artifacts/Apex4-Native-Diagnostic.exe'
+          foreach($mode in @('--selftest','--native-no-device')) {
+            $p=Start-Process -FilePath $exe -ArgumentList $mode -PassThru
+            if (!$p.WaitForExit(15000)) { $p.Kill(); throw "$mode timeout" }
+            if ($p.ExitCode -ne 0) { throw "$mode failed: $($p.ExitCode)" }
+          }
+          $file=Get-Item -LiteralPath $exe
+          $hash=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+          if ($file.Length -gt 1000000) { throw 'Standalone package unexpectedly large' }
+          Copy-Item -LiteralPath lab-flydigi-apex4-raw/README.md -Destination artifacts/README.md
+          @{
+            source_commit=(git rev-parse HEAD).Trim(); tree=(git rev-parse 'HEAD^{tree}').Trim(); file=$file.Name
+            bytes=$file.Length; sha256=$hash; hardware_verified=$false; publication=$false
+            selftest='PASS 34 pure policy/decoder checks; native Windows no-device PnP guard; explicit 05 EC consent/attempt gate, 04 FE vs FF identity and type84, raw IMU and analog controls, full/partial freeze, gravity/pose/direction, physical topology, exact path, descriptor and malformed framing'
+          } | ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath artifacts/source-identity.json
+      - name: Upload exact tested standalone diagnostic
+        uses: actions/upload-artifact@v4
+        with:
+          name: Apex4-Native-Diagnostic-mini-candidate
+          path: artifacts/*
+          retention-days: 7
+          if-no-files-found: error
