@@ -142,6 +142,7 @@ internal static partial class Verification
             WalkTarget(targetPage).OfType<CheckBox>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-target-allow-output").IsChecked=true;
             WalkTarget(targetPage).OfType<Button>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-target-confirm").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Require(window.VerifyCurrentPage=="fh4" && new Profiles(scratch).Games.Single(g=>g.Id=="fh4") is {Platform:GamePlatform.Steam,Allowed:true},"explicit enable checkbox plus final confirmation enters detail and allows only this game");
+            VerifyFh5Steering(folder);
             foreach(string id in new[]{"fh5","fm2023"})
             {
                 var page = (Canvas)window.VerifyPage(id,new Telemetry("未启动"));
@@ -157,6 +158,7 @@ internal static partial class Verification
                     "both reference and unverified game pages offer in-context double-input help");
                 Require(Walk(page).OfType<Button>().Count(b=>AutomationProperties.GetAutomationId(b)=="forza-input-help")==1,
                     id+" game page shows dedicated input troubleshooting");
+                if(id=="fh5")Require(Walk(page).OfType<Button>().Count(b=>AutomationProperties.GetAutomationId(b)=="fh5-steering-candidate")==1,"FH5 exposes distinct candidate export entrypoint");
                 Require(!Walk(page).OfType<Button>().Any(b=>AutomationProperties.GetAutomationId(b)=="write-game-profile"),
                     id+" does not offer an unverified profile writer");
             }
