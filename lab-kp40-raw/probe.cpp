@@ -31,7 +31,7 @@ static constexpr const wchar_t *Title=L"北通鲲鹏40 · 六轴一次性验证"
 static constexpr UINT MSG_TEXT=WM_APP+1, MSG_DONE=WM_APP+2, MSG_APPROVE=WM_APP+3;
 static HWND mainWindow{},intro{},progress{},dataBox{},versionCheck{},startButton{},cancelButton{},copyButton{},saveButton{};
 static HANDLE cancelEvent{},decisionEvent{};
-static std::atomic<bool> active{false},approved{false};
+static std::atomic<bool> active{false},approved{false},queryAttempted{false};
 static std::thread worker;
 static HDEVNOTIFY notification{};
 static GUID hidGuid{};
@@ -256,7 +256,8 @@ static bool ActiveMapping(const AxisStats& base,const AxisStats& right,const Axi
 }
 enum class Io{Complete,Timeout,Interrupted,Error};
 static Io Transfer(HANDLE h,Report& bytes,bool write,DWORD timeout,DWORD& n){
-    n=0;Handle event(CreateEventW(nullptr,TRUE,FALSE,nullptr));if(!event)return Io::Error;
+    n=0;if(Cancelled())return Io::Interrupted;
+    Handle event(CreateEventW(nullptr,TRUE,FALSE,nullptr));if(!event)return Io::Error;
     OVERLAPPED ov{};ov.hEvent=event.value;
     BOOL ok=write?WriteFile(h,bytes.data(),(DWORD)bytes.size(),&n,&ov):ReadFile(h,bytes.data(),(DWORD)bytes.size(),&n,&ov);
     if(ok)return Io::Complete;
@@ -267,30 +268,42 @@ static Io Transfer(HANDLE h,Report& bytes,bool write,DWORD timeout,DWORD& n){
     // The pending operation must be retired before its stack buffer/event
     // goes away. No retry and no next write after timeout/cancellation.
     CancelIoEx(h,&ov);
-    GetOverlappedResult(h,&ov,&n,TRUE);
-    return w==WAIT_TIMEOUT?Io::Timeout:Io::Interrupted;
+    if(WaitForSingleObject(event.value,1000)==WAIT_TIMEOUT)
+        Status(L"已停止后续请求；正在等待 Windows 完成这次只读/状态请求取消。");
+    BOOL retired=GetOverlappedResult(h,&ov,&n,TRUE);
+    DWORD retireError=retired?ERROR_SUCCESS:GetLastError();
+    if(Cancelled())return Io::Interrupted;
+    // A completion can win the cancellation race. Never silently discard
+    // that frame (it might be an old 0x35) just because the wait timed out.
+    if(retired)return Io::Complete;
+    if(w==WAIT_TIMEOUT&&retireError==ERROR_OPERATION_ABORTED)return Io::Timeout;
+    return Io::Error;
 }
 enum class QueryResult{Valid,Guard,EchoOrZero,Timeout,ReadFault,WriteFault,PriorResponse,BadStatus};
 static bool PriorAcceptable(Reply reply){return reply==Reply::Other;}
-static QueryResult DrainPrior(const Identity& id,HANDLE h,const wchar_t* action){
+static QueryResult DrainPrior(const Identity& id,HANDLE h,const wchar_t* action,bool moving){
     // Two independent bounded response windows, before EVERY send. A 0x35
     // packet here is unsolicited/stale/periodic and invalidates correlation.
     for(int window=0;window<2;++window){
         if(!Recheck(id,h))return QueryResult::Guard;
         if(window==1)Status(action); // motion starts DURING the final drain; no unobserved delay before the write.
-        ULONGLONG begin=GetTickCount64();
-        unsigned frames=0;
-        while(GetTickCount64()-begin<900){
-            if(Cancelled())return QueryResult::Guard;
+        ULONGLONG begin=GetTickCount64(),budget=window==0?900:1500;
+        unsigned frames=0;AxisStats movement{};
+        while(GetTickCount64()-begin<budget){
+            DWORD slot{};XINPUT_GAMEPAD pad{};
+            if(Cancelled()||!SingleSlot(slot,&pad)||slot!=id.slot)return QueryResult::Guard;
+            if(window==1)movement.Add({pad.bLeftTrigger,pad.bRightTrigger,pad.sThumbLX,pad.sThumbLY,pad.sThumbRX,pad.sThumbRY});
             DWORD n{};Report p{};Six sample{};
             auto elapsed=GetTickCount64()-begin;
-            auto io=Transfer(h,p,false,(DWORD)(elapsed<900?900-elapsed:0),n);
-            if(io==Io::Timeout)break;
+            auto io=Transfer(h,p,false,(DWORD)(elapsed<budget?std::min<ULONGLONG>(100,budget-elapsed):0),n);
+            if(io==Io::Timeout)continue;
             if(io!=Io::Complete||++frames>256)return QueryResult::ReadFault;
             auto type=Decode(p,n,sample);
             if(type==Reply::EchoOrZero||type==Reply::Sensor||type==Reply::BadStatus)return QueryResult::PriorResponse;
             if(!PriorAcceptable(type))return QueryResult::ReadFault;
         }
+        if(window==1&&moving&&(movement.n<3||movement.Span(2)<2000||movement.hi[0]>3||
+            movement.hi[1]>3||movement.Span(4)>3000||movement.Span(5)>3000))return QueryResult::Guard;
     }
     return QueryResult::Valid;
 }
@@ -303,16 +316,17 @@ static QueryResult OneQuery(const Identity& id,HANDLE h,Six& output,int& attempt
     // window while enumerating PnP nodes again.
     DWORD slot{};bool same=SingleSlot(slot)&&slot==id.slot;
     if(!SendPermitted(approved.load(),Cancelled(),attempts,same,BusyPrograms()))return QueryResult::Guard;
-    DWORD n{};auto request=Request();++attempts;
+    if(Cancelled())return QueryResult::Guard;
+    DWORD n{};auto request=Request();++attempts;queryAttempted=true;
     ULONGLONG start=GetTickCount64();
     if(Transfer(h,request,true,300,n)!=Io::Complete||n!=64)return QueryResult::WriteFault;
     for(int i=0;i<100&&GetTickCount64()-start<900;++i){
-        if(Cancelled())return QueryResult::Guard;
+        DWORD observed{};if(Cancelled()||!SingleSlot(observed)||observed!=id.slot)return QueryResult::Guard;
         Report bytes{};
         auto elapsed=GetTickCount64()-start;
-        DWORD remaining=elapsed<900?(DWORD)(900-elapsed):0;
+        DWORD remaining=elapsed<900?(DWORD)std::min<ULONGLONG>(100,900-elapsed):0;
         auto io=Transfer(h,bytes,false,remaining,n);
-        if(io==Io::Timeout)return QueryResult::Timeout;
+        if(io==Io::Timeout)continue;
         if(io!=Io::Complete)return QueryResult::ReadFault;
         auto r=Decode(bytes,n,output);
         if(r==Reply::Malformed||r==Reply::Unexpected)return QueryResult::ReadFault;
@@ -386,8 +400,8 @@ static void Run(){
         L"六轴 3/3：改变手柄倾斜方向并保持姿态，勿碰摇杆"};
     QueryResult failure=QueryResult::Valid;
     for(size_t i=0;i<hints.size();++i){
-        Status(L"正在排除旧35、自发响应（两个有界窗口约1.8秒），暂时不动作…");
-        auto prior=DrainPrior(id,h.value,hints[i]);
+        Status(L"正在排除旧35、自发响应（两个有界窗口约2.4秒），暂时不动作…");
+        auto prior=DrainPrior(id,h.value,hints[i],i<2);
         if(prior!=QueryResult::Valid){failure=prior;break;}
         DWORD responseMs{};
         auto r=OneQuery(id,h.value,values[i],attempts,responseMs);
@@ -399,7 +413,9 @@ static void Run(){
     CloseHandle(h.value);h.value=INVALID_HANDLE_VALUE;
     log<<L"精确非零候选响应数="<<count<<L"\r\n";
     if(count<3){
-        log<<L"定向查询已经停止，未继续请求或改变配置。\r\n";
+        if(count==2)for(size_t j=0;j<6;++j)
+            log<<(j<3?L"GYR":L"ACC")<<(j%3+1)<<L" 反向相对首次右转差="<<values[1][j]-values[0][j]<<L"（候选固件数值）。\r\n";
+        log<<L"定向查询已经停止，保留已取得的差分证据；未继续请求或改变配置。\r\n";
         done(QueryText(failure));return;
     }
     int changed=0;
@@ -447,7 +463,7 @@ static HWND Ctrl(const wchar_t* cls,const wchar_t* text,DWORD style,int x,int y,
     HWND child=CreateWindowExW(ex,cls,text,WS_CHILD|WS_VISIBLE|style,x,y,w,h,mainWindow,(HMENU)(INT_PTR)id,GetModuleHandleW(nullptr),nullptr);
     if(child)SendMessageW(child,WM_SETFONT,(WPARAM)font,TRUE);return child;
 }
-static void SetWorking(bool isWorking){EnableWindow(startButton,!isWorking&&SendMessageW(versionCheck,BM_GETCHECK,0,0)==BST_CHECKED);EnableWindow(versionCheck,!isWorking);EnableWindow(cancelButton,isWorking);EnableWindow(copyButton,!isWorking&&!finalReport.empty());EnableWindow(saveButton,!isWorking&&!finalReport.empty());}
+static void SetWorking(bool isWorking){EnableWindow(startButton,!isWorking&&!queryAttempted&&SendMessageW(versionCheck,BM_GETCHECK,0,0)==BST_CHECKED);EnableWindow(versionCheck,!isWorking&&!queryAttempted);EnableWindow(cancelButton,isWorking);EnableWindow(copyButton,!isWorking&&!finalReport.empty());EnableWindow(saveButton,!isWorking&&!finalReport.empty());}
 static void Save(){
     wchar_t name[MAX_PATH]=L"KP40-六轴诊断.txt";OPENFILENAMEW o{};o.lStructSize=sizeof(o);o.hwndOwner=mainWindow;
     o.lpstrFile=name;o.nMaxFile=MAX_PATH;o.lpstrFilter=L"文本文件\0*.txt\0\0";o.lpstrDefExt=L"txt";o.Flags=OFN_OVERWRITEPROMPT|OFN_PATHMUSTEXIST;
@@ -487,7 +503,7 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
     }
     case WM_COMMAND:
         if(LOWORD(w)==5&&!active.load()){SetWorking(false);return 0;}
-        if(LOWORD(w)==1&&!active.load()&&SendMessageW(versionCheck,BM_GETCHECK,0,0)==BST_CHECKED){
+        if(LOWORD(w)==1&&!active.load()&&!queryAttempted.load()&&SendMessageW(versionCheck,BM_GETCHECK,0,0)==BST_CHECKED){
             if(worker.joinable())worker.join();finalReport.clear();SetWindowTextW(dataBox,L"");
             if(!notification){SetWindowTextW(progress,L"无法订阅设备变更，已拒绝采样。");return 0;}
             ResetEvent(cancelEvent);ResetEvent(decisionEvent);approved=false;active=true;SetWorking(true);
