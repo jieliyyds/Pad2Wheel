@@ -34,6 +34,8 @@ internal static partial class Verification
         byte[] source=Encoding.UTF8.GetBytes(fixture);File.WriteAllBytes(path,source);
         var found=Fh5SteeringCandidate.DiscoverSteam([root]);
         Require(found.SequenceEqual(new[]{path}),"FH5 Steam nested dot-name player layout found via actual discovery");
+        var summary=string.Join("\n",ForzaSupportProfile.InspectPlayer(path));
+        Require(summary.Contains("Value VidPid 匹配=5")&&summary.Contains("FH5 INPUTCMD_STEERING Axis Index=3")&&summary.Contains("FH5 INPUTCMD_GAS Axis Index=1")&&!summary.Contains(path),"actual nested player binding report and dot-name recognized, source path not exported");
         var preview=Fh5SteeringCandidate.Read(path,GamePlatform.Steam);
         Require(preview.Plans.Length==1&&preview.Plans[0].Slot==1&&preview.Plans[0].OldIndex==3,"real candidate entrypoint recognizes unique vJoy wheel slot");
         var expected=XDocument.Parse(fixture,LoadOptions.PreserveWhitespace);
