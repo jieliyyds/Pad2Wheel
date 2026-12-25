@@ -1,0 +1,20 @@
+name: QA KP40 normal-exit PowerShell helper only
+on:
+  push:
+    branches: ['lab/kp40-exit-helper-ps-qa-20261225']
+permissions:
+  contents: read
+jobs:
+  helper-qa:
+    runs-on: windows-2022
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test exact paste in Windows PowerShell 5.1 with owned mock windows and processes only
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSVersionTable | Out-String | Write-Host
+          & '.\lab-kp40-exit-helper-qa\verify.ps1'
