@@ -1,7 +1,7 @@
 name: Build isolated KP40 raw-session mini diagnostic
 on:
   push:
-    branches: ['lab/kp40-raw-session-mini-candidate']
+    branches: ['lab/kp40-raw-session-mini-v3-candidate']
 permissions:
   contents: read
 jobs:
@@ -18,27 +18,47 @@ jobs:
           call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
           if errorlevel 1 exit /b 1
           mkdir artifacts
-          cl /nologo /EHsc /std:c++17 /MT /O2 /W4 /utf-8 /DUNICODE /D_UNICODE lab-kp40-raw\probe.cpp /Fe:artifacts\KP40-SixAxis-Diagnostic.exe /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib setupapi.lib cfgmgr32.lib hid.lib xinput.lib comdlg32.lib
+          cl /nologo /EHsc /std:c++17 /MT /O2 /W4 /utf-8 /DUNICODE /D_UNICODE lab-kp40-raw\probe.cpp /Fe:artifacts\KP40-SixAxis-Diagnostic.exe /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib setupapi.lib cfgmgr32.lib hid.lib xinput.lib comdlg32.lib bcrypt.lib
           if errorlevel 1 exit /b 1
       - name: Run exact binary self-tests and write identity
-        shell: pwsh
+        shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $p=Start-Process -FilePath (Join-Path $pwd 'artifacts/KP40-SixAxis-Diagnostic.exe') -ArgumentList '--selftest' -PassThru
-          if (!$p.WaitForExit(12000)) { $p.Kill(); throw 'Self-test timed out' }
-          if ($p.ExitCode -ne 0) { throw "Self-test failed: $($p.ExitCode)" }
+          $exe=Join-Path $pwd 'artifacts/KP40-SixAxis-Diagnostic.exe'
+          function Run-Guard([string]$mode) {
+            $p=Start-Process -FilePath $exe -ArgumentList $mode -PassThru
+            if (!$p.WaitForExit(12000)) { throw "$mode timed out" }
+            if ($p.ExitCode -ne 0) { throw "$mode failed: $($p.ExitCode)" }
+          }
+          Run-Guard '--selftest'
+          Run-Guard '--verify-native-idle'
+          # Only self-owned dummy console processes which naturally exit;
+          # never terminate, locate or modify any real vendor program/device.
+          $sandbox=Join-Path $env:RUNNER_TEMP ('kp40-mock-'+[Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $sandbox | Out-Null
+          $mock=Join-Path $sandbox 'betopgame.exe'
+          Add-Type -TypeDefinition 'public static class KP40Mock { public static void Main() { System.Threading.Thread.Sleep(7000); } }' -OutputAssembly $mock -OutputType ConsoleApplication -ErrorAction Stop
+          $fw=Join-Path $sandbox 'betopfirmwareext.exe'
+          Copy-Item -LiteralPath $mock -Destination $fw
+          foreach($spec in @([pscustomobject]@{File=$fw;Mode='--verify-mock-updater'},[pscustomobject]@{File=$mock;Mode='--verify-mock-client'})){
+            $own=Start-Process -FilePath $spec.File -PassThru
+            Start-Sleep -Milliseconds 500
+            Run-Guard $spec.Mode
+            if($own.WaitForExit(0)){throw 'Owned fixture was prematurely ended'}
+            if(!$own.WaitForExit(15000)){throw 'Owned fixture failed to exit naturally'}
+          }
           $file=Get-Item -LiteralPath 'artifacts/KP40-SixAxis-Diagnostic.exe'
           $hash=(Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
           if ($file.Length -gt 1000000) { throw 'Standalone package unexpectedly large' }
           @{
             source_commit=(git rev-parse HEAD).Trim(); tree=(git rev-parse 'HEAD^{tree}').Trim(); file=$file.Name
             bytes=$file.Length; sha256=$hash; hardware_verified=$false; publication=$false
-            selftest='PASS fixed query/response, old response rejection, mapped-stick activity, identity and consent/attempt gate, Probe2/4 exact six-node topology, unrelated vJoy/unknown HID, ambiguous roots, ancestry, MI00 service, competing Bluetooth/USB, exact deduplicated interface path and bounded MULTI_SZ parsing'
+            selftest='PASS original V2 query/response, stale rejection, mapped-stick activity, identity, consent/attempt gate and exact topology; process categories, SHA/path/title guards, actual owned hidden-window recovery, native no-device, mock updater refusal, unverified client/no-window refusal, timeout/cancel/clear policy; no real hardware or vendor process exercised'
           } | ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath artifacts/source-identity.json
       - name: Upload standalone diagnostic
         uses: actions/upload-artifact@v4
         with:
-          name: KP40-SixAxis-Diagnostic-mini-v2-candidate
+          name: KP40-SixAxis-Diagnostic-mini-v3-candidate
           path: artifacts/*
           retention-days: 7
           if-no-files-found: error

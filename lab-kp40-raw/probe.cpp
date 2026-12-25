@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <setupapi.h>
 #include <cfgmgr32.h>
+#include <bcrypt.h>
 extern "C" {
 #include <hidsdi.h>
 #include <hidpi.h>
@@ -26,12 +27,14 @@ extern "C" {
 #include <vector>
 #include <thread>
 #include <sstream>
+#include <utility>
 
 static constexpr const wchar_t *Title=L"北通鲲鹏40 · 六轴一次性验证";
-static constexpr UINT MSG_TEXT=WM_APP+1, MSG_DONE=WM_APP+2, MSG_APPROVE=WM_APP+3;
-static HWND mainWindow{},intro{},progress{},dataBox{},versionCheck{},startButton{},cancelButton{},copyButton{},saveButton{};
-static HANDLE cancelEvent{},decisionEvent{};
-static std::atomic<bool> active{false},approved{false},queryAttempted{false};
+static constexpr UINT MSG_TEXT=WM_APP+1, MSG_DONE=WM_APP+2, MSG_APPROVE=WM_APP+3, MSG_HELP=WM_APP+4, MSG_HELP_HIDE=WM_APP+5;
+static HWND mainWindow{},intro{},progress{},dataBox{},versionCheck{},startButton{},cancelButton{},copyButton{},saveButton{},helpText{},helpCheck{},helpWait{};
+static HANDLE cancelEvent{},decisionEvent{},helperEvent{};
+static std::atomic<bool> active{false},approved{false},queryAttempted{false},resolvingOfficial{false};
+static std::atomic<int> helperAction{0};
 static std::thread worker;
 static HDEVNOTIFY notification{};
 static GUID hidGuid{};
@@ -214,17 +217,108 @@ static bool Descriptor(HANDLE h){
     }
     return any||Fail(L"TargetHidInputFieldsMissing");
 }
+// This version does not terminate ANY process. The vendor's own main window
+// has a close handler that hides it; a normal quit is a vendor UI action, not
+// a public external command. We may only restore a proven existing main window.
+enum class ClientKind{Other,BetopGame,AiPan70,Firmware,Updater,Pad2Wheel};
+static ClientKind Kind(const std::wstring& name){
+    if(name==L"BETOPGAME.EXE")return ClientKind::BetopGame;
+    if(name==L"AIPAN70.EXE")return ClientKind::AiPan70;
+    if(name==L"BETOPFIRMWAREEXT.EXE")return ClientKind::Firmware;
+    if(name==L"BOOTCOMMANDER.EXE"||(Prefix(name,L"BETOP")&&(Includes(name,L"UPDATE")||Includes(name,L"UPGRADE")||Includes(name,L"FIRMWARE")||Includes(name,L"FLASH"))))return ClientKind::Updater;
+    if(name==L"PAD2WHEEL.EXE"||name==L"G7PRO.EXE"||name==L"G7PRO.MOTION.EXE")return ClientKind::Pad2Wheel;
+    return ClientKind::Other;
+}
+struct BusyInfo{
+    std::vector<DWORD> betop;unsigned aipan{},firmware{},updater{},p2w{};
+    bool Official()const{return !betop.empty()||aipan||firmware||updater;}
+    bool UnsafeUpdate()const{return firmware||updater;}
+    bool Clear()const{return !Official()&&!p2w;}
+    std::wstring Text()const{return L"BetopGame="+std::to_wstring(betop.size())+L"；AiPan70="+std::to_wstring(aipan)+
+        L"；BetopFirmwareExt="+std::to_wstring(firmware)+L"；BootCommander/北通更新辅助="+std::to_wstring(updater)+L"；Pad2Wheel/G7Pro="+std::to_wstring(p2w);}
+    void Add(ClientKind k,DWORD processId){switch(k){case ClientKind::BetopGame:betop.push_back(processId);break;case ClientKind::AiPan70:++aipan;break;case ClientKind::Firmware:++firmware;break;case ClientKind::Updater:++updater;break;case ClientKind::Pad2Wheel:++p2w;break;default:break;}}
+};
+static bool ScanBusy(BusyInfo& out,std::wstring& reason){
+    out={};Handle snap(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0));if(!snap){reason=Code(L"ProcessSnapshotError",GetLastError());return false;}
+    PROCESSENTRY32W p{};p.dwSize=sizeof(p);if(!Process32FirstW(snap.value,&p)){reason=Code(L"ProcessListError",GetLastError());return false;}
+    do{out.Add(Kind(Up(p.szExeFile)),p.th32ProcessID);}while(Process32NextW(snap.value,&p));
+    auto rc=GetLastError();if(rc!=ERROR_NO_MORE_FILES){reason=Code(L"ProcessListError",rc);return false;}return true;
+}
 static bool BusyPrograms(std::wstring* reason=nullptr){
-    auto busy=[&](const std::wstring& why){if(reason)*reason=why;return true;};
-    Handle snap(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0));if(!snap)return busy(Code(L"ProcessSnapshotError",GetLastError()));
-    PROCESSENTRY32W p{};p.dwSize=sizeof(p);
-    if(!Process32FirstW(snap.value,&p))return busy(Code(L"ProcessListError",GetLastError()));
-    do{
-        auto s=Up(p.szExeFile);
-        if(s==L"BETOPGAME.EXE"||s==L"AIPAN70.EXE"||s==L"BETOPFIRMWAREEXT.EXE")return busy(L"OfficialSoftwareStillRunning");
-        if(s==L"PAD2WHEEL.EXE"||s==L"G7PRO.EXE"||s==L"G7PRO.MOTION.EXE")return busy(L"Pad2WheelStillRunning");
-    }while(Process32NextW(snap.value,&p));
-    auto rc=GetLastError();return rc!=ERROR_NO_MORE_FILES&&busy(Code(L"ProcessListError",rc));
+    BusyInfo s;std::wstring why;if(!ScanBusy(s,why)){if(reason)*reason=why;return true;}
+    if(s.Official()){if(reason)*reason=L"OfficialSoftwareStillRunning："+s.Text();return true;}
+    if(s.p2w){if(reason)*reason=L"Pad2WheelStillRunning："+s.Text();return true;}
+    return false;
+}
+static constexpr std::array<unsigned char,32> OfficialMainSha={
+    0x42,0xf6,0x9e,0xc4,0x34,0x55,0x74,0x62,0x0e,0x75,0xa2,0xb1,0xc1,0xca,0xc7,0x3b,
+    0x2b,0x55,0x1c,0x50,0x4b,0xa2,0xe7,0x6c,0x24,0x9a,0x9e,0xe3,0x7b,0x81,0x6e,0xdf};
+static bool OfficialPath(const std::wstring& path){const std::wstring suffix=LR"(\BIN\ELECTRON1.7.12\BETOPGAME.EXE)";auto p=Up(path);return p.size()>suffix.size()&&p.compare(p.size()-suffix.size(),suffix.size(),suffix)==0;}
+// Exact public official archive 1.0.5 (2026-06-12); extracted by ZIP range and
+// independently verified: 56,338,848 bytes, CRC32 14A1BB9D, SHA256 above.
+// This authenticates the known file bytes; no signature/issuer guessing, network,
+// process termination permission or arbitrary path is ever exported.
+static bool OfficialImageHash(const std::wstring& path){
+    Handle file(CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr));
+    if(!file)return Fail(Code(L"OfficialImageReadError",GetLastError()));
+    LARGE_INTEGER bytes{};if(!GetFileSizeEx(file.value,&bytes)||bytes.QuadPart!=56338848)return Fail(L"OfficialImageSizeUnknown");
+    BCRYPT_ALG_HANDLE algorithm{};if(BCryptOpenAlgorithmProvider(&algorithm,BCRYPT_SHA256_ALGORITHM,nullptr,0)<0)return Fail(L"Sha256ProviderError");
+    struct AlgCleanup{BCRYPT_ALG_HANDLE a;~AlgCleanup(){BCryptCloseAlgorithmProvider(a,0);}} algorithmCleanup{algorithm};
+    ULONG objLen{},actual{},hashLen{};
+    if(BCryptGetProperty(algorithm,BCRYPT_OBJECT_LENGTH,(PUCHAR)&objLen,sizeof(objLen),&actual,0)<0||!objLen||objLen>65536||
+       BCryptGetProperty(algorithm,BCRYPT_HASH_LENGTH,(PUCHAR)&hashLen,sizeof(hashLen),&actual,0)<0||hashLen!=32)return Fail(L"Sha256PropertiesError");
+    std::vector<unsigned char> object(objLen);BCRYPT_HASH_HANDLE hash{};
+    if(BCryptCreateHash(algorithm,&hash,object.data(),objLen,nullptr,0,0)<0)return Fail(L"Sha256StartError");
+    struct HashCleanup{BCRYPT_HASH_HANDLE h;~HashCleanup(){BCryptDestroyHash(h);}} hashCleanup{hash};
+    std::vector<unsigned char> buffer(262144);uint64_t total=0;
+    for(;;){if(Cancelled())return Fail(L"Cancelled");DWORD n{};if(!ReadFile(file.value,buffer.data(),(DWORD)buffer.size(),&n,nullptr))return Fail(Code(L"OfficialImageReadError",GetLastError()));if(!n)break;total+=n;if(total>56338848||BCryptHashData(hash,buffer.data(),n,0)<0)return Fail(L"Sha256ReadError");}
+    std::array<unsigned char,32> sum{};if(total!=56338848||BCryptFinishHash(hash,sum.data(),(ULONG)sum.size(),0)<0)return Fail(L"Sha256FinishError");
+    return sum==OfficialMainSha||Fail(L"OfficialImageHashUnverified");
+}
+static bool MainTitleClass(const std::wstring& title,const std::wstring& cls){return Up(title)==L"BETOPGAMEMAIN"&&(cls==L"Chrome_WidgetWin_1"||cls==L"Chrome_WidgetWin_0");}
+static bool MainWindowMatches(HWND w,DWORD pid){
+    DWORD owner{};if(!IsWindow(w)||GetAncestor(w,GA_ROOT)!=w||GetWindow(w,GW_OWNER)!=nullptr||!GetWindowThreadProcessId(w,&owner)||owner!=pid)return false;
+    wchar_t title[80]{},cls[80]{};if(!GetWindowTextW(w,title,80)||!GetClassNameW(w,cls,80))return false;
+    return MainTitleClass(title,cls);
+}
+struct WindowSearch{const std::vector<DWORD>* pids;std::vector<std::pair<HWND,DWORD>> found;};
+static BOOL CALLBACK FindMainWindow(HWND w,LPARAM opaque){
+    auto& search=*(WindowSearch*)opaque;DWORD pid{};if(GetWindowThreadProcessId(w,&pid)&&std::find(search.pids->begin(),search.pids->end(),pid)!=search.pids->end()&&MainWindowMatches(w,pid))search.found.emplace_back(w,pid);return TRUE;
+}
+struct ClientWindow{HWND hwnd{};DWORD pid{};FILETIME created{};std::wstring path;};
+static bool ProcessIdentity(HANDLE h,DWORD pid,std::wstring& path,FILETIME& created){
+    if(!h||h==INVALID_HANDLE_VALUE||WaitForSingleObject(h,0)!=WAIT_TIMEOUT||GetProcessId(h)!=pid)return Fail(L"ClientProcessChanged");
+    DWORD a{},b{};if(!ProcessIdToSessionId(pid,&a)||!ProcessIdToSessionId(GetCurrentProcessId(),&b)||a!=b)return Fail(L"ClientDifferentSession");
+    FILETIME end{},k{},u{};if(!GetProcessTimes(h,&created,&end,&k,&u))return Fail(Code(L"ClientCreateTimeReadError",GetLastError()));
+    std::vector<wchar_t> p(32768);DWORD size=(DWORD)p.size();if(!QueryFullProcessImageNameW(h,0,p.data(),&size)||!size||size>=p.size())return Fail(Code(L"ClientImagePathReadError",GetLastError()));
+    path.assign(p.data(),size);return true;
+}
+static bool LocateMain(const BusyInfo& s,ClientWindow& result){
+    lastGate.clear();
+    if(s.UnsafeUpdate())return Fail(L"UpdateOrBootHelperPresent");
+    if(s.betop.empty())return Fail(L"NoBetopGameMainProcess");
+    WindowSearch windows{&s.betop,{}};if(!EnumWindows(FindMainWindow,(LPARAM)&windows))return Fail(Code(L"MainWindowEnumerationError",GetLastError()));
+    if(windows.found.size()!=1)return Fail(windows.found.empty()?L"MainWindowNotFound":L"MultipleMainWindows");
+    auto w=windows.found[0];Handle h(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,w.second));
+    std::wstring path;FILETIME created{};if(!ProcessIdentity(h.value,w.second,path,created))return false;
+    if(!OfficialPath(path))return Fail(L"OfficialMainPathUnknown");
+    if(!OfficialImageHash(path))return false;
+    if(!MainWindowMatches(w.first,w.second)||WaitForSingleObject(h.value,0)!=WAIT_TIMEOUT)return Fail(L"ClientWindowChanged");
+    result={w.first,w.second,created,path};return true;
+}
+static bool RestoreVerifiedMain(const ClientWindow& x){
+    lastGate.clear();
+    // Recheck exact PID, creation and image path while holding a read-only process
+    // handle. No process-termination rights, no injected input or IPC close.
+    BusyInfo s;std::wstring why;if(!ScanBusy(s,why))return Fail(why);if(s.UnsafeUpdate())return Fail(L"UpdateOrBootHelperPresent");
+    if(std::find(s.betop.begin(),s.betop.end(),x.pid)==s.betop.end())return Fail(L"ClientProcessChanged");
+    Handle h(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,x.pid));std::wstring path;FILETIME created{};
+    if(!ProcessIdentity(h.value,x.pid,path,created))return false;
+    if(CompareFileTime(&created,&x.created)||Up(path)!=Up(x.path)||!OfficialPath(path)||!OfficialImageHash(path)||!MainWindowMatches(x.hwnd,x.pid))return Fail(lastGate.empty()?L"ClientIdentityChanged":lastGate);
+    BusyInfo final;std::wstring finalWhy;if(!ScanBusy(final,finalWhy))return Fail(finalWhy);if(final.UnsafeUpdate()||Cancelled()||WaitForSingleObject(h.value,0)!=WAIT_TIMEOUT||!MainWindowMatches(x.hwnd,x.pid))return Fail(L"ClientOrUpdateStateChanged");
+    if(IsIconic(x.hwnd))ShowWindowAsync(x.hwnd,SW_RESTORE);else if(!IsWindowVisible(x.hwnd))ShowWindowAsync(x.hwnd,SW_SHOW);
+    SetForegroundWindow(x.hwnd);
+    return true; // only an attempt to show; never equate it to process exit
 }
 // Read a bounded, complete PRESENT multi-string snapshot. Retrying a read-only
 // size race is safe; never retry a write. No detail query on unrelated devices.
@@ -475,24 +569,86 @@ static void ReportDone(std::wostringstream& log){
     auto value=new std::wstring(log.str());
     if(!PostMessageW(mainWindow,MSG_DONE,0,(LPARAM)value))delete value;
 }
+// This helper precedes all device access and all mapping tests. It cannot
+// grant device-query consent, and only observes normal exit of the programs.
+enum class ExitWait{Waiting,Clear,Updater,Timeout,Cancelled};
+static ExitWait EvaluateExitWait(const BusyInfo& s,ULONGLONG elapsed,bool cancel){
+    if(cancel)return ExitWait::Cancelled;if(s.UnsafeUpdate())return ExitWait::Updater;
+    if(elapsed>=90000)return ExitWait::Timeout;if(s.Clear())return ExitWait::Clear;return ExitWait::Waiting;
+}
+struct HelpOffer{std::wstring text;bool canShow{};};
+static bool PrepareOfficialExit(std::wostringstream& log){
+    BusyInfo first;std::wstring why;if(!ScanBusy(first,why))return Fail(why);
+    if(!first.Official()){if(first.p2w){log<<L"本次首次后台检测："<<first.Text()<<L"。\r\n";return Fail(L"Pad2WheelStillRunning："+first.Text());}return true;}
+    log<<L"本次首次后台检测："<<first.Text()<<L"。\r\n";
+    if(first.UnsafeUpdate())return Fail(L"OfficialUpdateOrBootHelperPresent："+first.Text());
+    // Device changes while locating an app are harmless: NO device is opened
+    // or queried yet; after this stage we rerun the complete original gate.
+    resolvingOfficial=true;struct Reset{~Reset(){resolvingOfficial=false;PostMessageW(mainWindow,MSG_HELP_HIDE,0,0);}} reset;
+    lastGate.clear();ClientWindow window{};bool canShow=LocateMain(first,window);
+    auto location=canShow?L"已核对官方1.0.5主程序完整SHA及唯一BetopGameMain窗口（包括隐藏窗口）。":L"未找到可安全恢复的官方主窗口："+lastGate;
+    log<<L"窗口定位："<<location<<L"\r\n";if(first.aipan)log<<L"AiPan70 是独立的待核实北通组件；本工具不结束它，也不把它误认成主窗口。\r\n";
+    auto offer=new HelpOffer{first.Text()+L"\r\n"+location+L"\r\n"+(canShow?L"可显示原有窗口。北通窗口右上角 X 只隐藏，真正退出请选官方托盘菜单。":L"不结束未知后台。若没有官方退出入口，仅在确认无升级/写入、已保存后正常重启；不确定不要重启，反馈当前报告。开机不要打开北通，再运行本工具。"),canShow};
+    if(!PostMessageW(mainWindow,MSG_HELP,0,(LPARAM)offer)){delete offer;return Fail(L"HelperUiUnavailable");}
+    HANDLE choices[]={cancelEvent,helperEvent};if(WaitForMultipleObjects(2,choices,FALSE,INFINITE)!=WAIT_OBJECT_0+1||Cancelled()||helperAction.load()!=1)return Fail(L"NormalExitHelpNotAccepted");
+    // The player acknowledges that only THEY may exit vendor software, after
+    // saving their settings and checking that no firmware update is in progress.
+    // The diagnostic will not send WM_CLOSE (vendor main window just hides).
+    lastGate.clear();BusyInfo current;
+    if(!ScanBusy(current,why))return Fail(why);
+    if(current.UnsafeUpdate())return Fail(L"OfficialUpdateOrBootHelperPresent："+current.Text());
+    if(canShow&&current.Official()){
+        if(RestoreVerifiedMain(window)){log<<L"已尝试恢复已验主窗口（没有向该程序发送退出/关闭指令）。\r\n";}
+        else{log<<L"主窗口恢复未完成："<<lastGate<<L"。仍只等待正常退出。\r\n";}
+    }
+    PostMessageW(mainWindow,MSG_HELP_HIDE,0,0);
+    const auto begin=GetTickCount64();ULONGLONG lastUi=0;bool seenClear=false;
+    for(;;){
+        BusyInfo s;if(!ScanBusy(s,why))return Fail(why);
+        auto elapsed=GetTickCount64()-begin;
+        switch(EvaluateExitWait(s,elapsed,Cancelled())){
+            case ExitWait::Cancelled:return Fail(L"NormalExitWaitCancelled："+s.Text());
+            case ExitWait::Updater: return Fail(L"OfficialUpdateOrBootHelperAppeared："+s.Text());
+            case ExitWait::Timeout:return Fail(L"NormalExitWaitTimedOut："+s.Text());
+            case ExitWait::Clear:
+                if(seenClear){log<<L"后台已连续两次核对无阻塞："<<s.Text()<<L"。开始重新运行原V2完整门禁。\r\n";lastGate.clear();return true;}
+                seenClear=true;break;
+            case ExitWait::Waiting:seenClear=false;break;
+        }
+        if(!lastUi||elapsed-lastUi>=1800){
+            lastUi=elapsed;
+            Status(L"请在北通原软件正常退出（不是叉掉窗口），并关闭其他方向盘程序；正在等待，剩余约"+
+                std::to_wstring(elapsed>=90000?0:(90000-elapsed+999)/1000)+L"秒。\r\n不强制结束，不发送设备指令。");
+        }
+        if(!Pause(350))return Fail(L"NormalExitWaitCancelled");
+    }
+}
+
 static void Run(){
     std::wostringstream log;lastGate.clear();
-    log<<L"KP40 真实六轴 · 独立一次性诊断 mini v2\r\n"
+    log<<L"KP40 真实六轴 · 独立一次性诊断 mini v3\r\n"
        <<L"玩家自述已核对手柄固件1.2.2/接收器1.1.8（USB REV0100 不等于固件版本）。\r\n"
        <<L"只测已启用的原有官方体感映射；经单独确认才允许向唯一接口写入最多3个已核对的读取请求，无工厂/固件/配对/配置/驱动操作，不输出 vJoy。\r\n"
-       <<L"所有数据仅为汇总，不含设备路径/序列号、绝对样本或原始帧。\r\n";
+       <<L"所有数据仅为汇总，不含设备或进程路径、PID、序列号、绝对样本或原始帧。后台帮助仅定位原有官方主窗并等待正常退出，不结束任何进程。\r\n";
     int attempts=0;
     auto done=[&](const wchar_t* reason){log<<reason<<L"\r\n";if(!lastGate.empty())log<<L"门禁详细原因="<<lastGate<<L"\r\n";log<<L"状态查询尝试次数="<<attempts<<L"（最多3；不保证每次写入成功）\r\n";ReportDone(log);};
+    Status(L"正在核对北通后台；尚未读取或查询设备…");
+    if(!PrepareOfficialExit(log)){
+        if(Prefix(lastGate,L"OfficialUpdateOrBootHelper"))done(L"发现固件或更新辅助进程：请等待官方流程正常完成；不要强退、拔接收器或重启。未查询。");
+        else if(Prefix(lastGate,L"Pad2WheelStillRunning"))done(L"请先正常退出 Pad2Wheel 或旧版配套程序；未向设备发送查询。");
+        else done(L"未确认后台已正常退出，没有发送查询。若没有官方退出入口，仅在确认无升级/写入、已保存时正常重启；不确定不要重启，反馈报告。开机后不要打开北通，直接运行本工具。如仍阻塞，无需反复测试。");
+        return;
+    }
     Handle global(CreateMutexW(nullptr,FALSE,L"Global\\OpenBot.G7ProWheelM1.Control"));
     if(!global){done(L"无法确认其他方向盘实例未占用，未查询。");return;}
     auto got=WaitForSingleObject(global.value,0);
     if(got!=WAIT_OBJECT_0&&got!=WAIT_ABANDONED){done(L"另一方向盘程序正在使用设备，未查询。");return;}
     struct Release{HANDLE h;~Release(){ReleaseMutex(h);}} release{global.value};
     Identity id;
-    Status(L"正在核对唯一接收器、XInput槽和关闭的官方软件…");
+    Status(L"正在重新核对唯一接收器、XInput槽和关闭的官方软件…");
     if(!Gate(id)){
-        if(lastGate==L"OfficialSoftwareStillRunning")done(L"官方软件进程仍在运行，即使窗口关闭也不能并行查询。未查询。");
-        else if(lastGate==L"Pad2WheelStillRunning")done(L"Pad2Wheel 或配套体感程序仍在运行，未查询。");
+        if(Prefix(lastGate,L"OfficialSoftwareStillRunning"))done(L"官方软件进程仍在运行，即使窗口关闭也不能并行查询。未查询。");
+        else if(Prefix(lastGate,L"Pad2WheelStillRunning"))done(L"Pad2Wheel 或配套体感程序仍在运行，未查询。");
         else if(lastGate==L"NoXInputSlot")done(L"没有可读 XInput 手柄槽，未查询；不要求切换模式或配置。");
         else if(lastGate==L"MultipleXInputSlots"||lastGate==L"MultipleTargetUsbRoots"||lastGate==L"OtherKnownPhysicalController")done(L"存在多手柄或设备歧义，未查询。");
         else done(L"目标接口未能通过精确安全门禁，未查询。请把详细原因随报告交给开发者，不用改驱动或反复测试。");
@@ -622,13 +778,52 @@ static int SelfTest(){
         !AddTargetPath(LR"(\\?\hid#vid_20bc&pid_5127&mi_01#one#{guid})",selected))return 24;
     if(AddTargetPath(LR"(\\?\HID#VID_20BC&PID_5127&MI_01#TWO#{GUID})",selected)||lastGate!=L"MultipleTargetMI01HidInterfaces")return 25;
     if(AddTargetPath(LR"(\\?\HID#VID_1234&PID_BEAD#VJOY#{GUID})",selected)||lastGate!=L"TargetHidPathShapeMismatch")return 26;
+    BusyInfo bs;bs.Add(Kind(L"BETOPGAME.EXE"),7);bs.Add(Kind(L"AIPAN70.EXE"),8);
+    if(!bs.Official()||bs.Clear()||bs.UnsafeUpdate()||bs.betop.size()!=1||bs.aipan!=1||!Includes(bs.Text(),L"AiPan70=1"))return 27;
+    bs.Add(Kind(L"BETOPFIRMWAREEXT.EXE"),9);if(!bs.UnsafeUpdate()||EvaluateExitWait(bs,50,false)!=ExitWait::Updater)return 28;
+    BusyInfo boot;boot.Add(Kind(L"BOOTCOMMANDER.EXE"),10);boot.Add(Kind(L"BETOPUPDATER.EXE"),11);if(boot.updater!=2||!boot.UnsafeUpdate())return 29;
+    BusyInfo unrelated;unrelated.Add(Kind(L"NOTEPAD.EXE"),12);if(!unrelated.Clear()||EvaluateExitWait(unrelated,0,false)!=ExitWait::Clear||EvaluateExitWait(unrelated,0,true)!=ExitWait::Cancelled||EvaluateExitWait(unrelated,90000,false)!=ExitWait::Timeout)return 30;
+    BusyInfo wait;wait.Add(Kind(L"AIPAN70.EXE"),13);if(EvaluateExitWait(wait,89999,false)!=ExitWait::Waiting||EvaluateExitWait(wait,90000,false)!=ExitWait::Timeout)return 31;
+    wait.Add(Kind(L"G7PRO.MOTION.EXE"),14);if(wait.p2w!=1||wait.Clear())return 32;
+    if(!OfficialPath(LR"(C:\Official\bin\electron1.7.12\betopgame.exe)")||OfficialPath(LR"(C:\Official\betopgame.exe)")||OfficialPath(LR"(C:\Official\bin\electron1.7.12\betopgame.exe.fake)")||OfficialPath(LR"(C:\Official\bin\\electron1.7.12\betopgame.exe)"))return 33;
+    if(!MainTitleClass(L"BetopGameMain",L"Chrome_WidgetWin_1")||MainTitleClass(L"BetopJoystickAssistant",L"Chrome_WidgetWin_1")||MainTitleClass(L"BetopGameMain",L"OtherClass"))return 34;
+    const unsigned char expectedSha[32]={0x42,0xf6,0x9e,0xc4,0x34,0x55,0x74,0x62,0x0e,0x75,0xa2,0xb1,0xc1,0xca,0xc7,0x3b,0x2b,0x55,0x1c,0x50,0x4b,0xa2,0xe7,0x6c,0x24,0x9a,0x9e,0xe3,0x7b,0x81,0x6e,0xdf};
+    if(!std::equal(OfficialMainSha.begin(),OfficialMainSha.end(),expectedSha))return 35;
+    // Actual Windows window ownership / hidden-window recovery. The only
+    // HWNDs created/shown/destroyed here belong to this self-test process.
+    HINSTANCE module=GetModuleHandleW(nullptr);WNDCLASSW wc{};wc.hInstance=module;wc.lpfnWndProc=DefWindowProcW;wc.lpszClassName=L"Chrome_WidgetWin_1";
+    if(!RegisterClassW(&wc))return 36;
+    HWND own=CreateWindowW(wc.lpszClassName,L"BetopGameMain",WS_OVERLAPPEDWINDOW,100,100,180,100,nullptr,nullptr,module,nullptr);
+    HWND otherWindow=CreateWindowW(wc.lpszClassName,L"Own unrelated fixture",WS_OVERLAPPEDWINDOW,100,100,180,100,nullptr,nullptr,module,nullptr);
+    struct DestroyFixtures{HWND a,b;~DestroyFixtures(){if(a)DestroyWindow(a);if(b)DestroyWindow(b);}} cleanup{own,otherWindow};
+    if(!own||!otherWindow||IsWindowVisible(own)||IsWindowVisible(otherWindow))return 37;
+    std::vector<DWORD> selfPids{GetCurrentProcessId()};WindowSearch fixture{&selfPids,{}};
+    if(!EnumWindows(FindMainWindow,(LPARAM)&fixture)||fixture.found.size()!=1||fixture.found[0].first!=own||MainWindowMatches(otherWindow,GetCurrentProcessId())||MainWindowMatches(own,GetCurrentProcessId()+1))return 38;
+    Handle me(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,GetCurrentProcessId()));std::wstring ownPath;FILETIME ownBorn{};
+    if(!ProcessIdentity(me.value,GetCurrentProcessId(),ownPath,ownBorn)||ProcessIdentity(me.value,GetCurrentProcessId()+1,ownPath,ownBorn))return 39;
+    ShowWindowAsync(own,SW_SHOW);auto startTick=GetTickCount64();while(!IsWindowVisible(own)&&GetTickCount64()-startTick<2000){MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}Sleep(20);}
+    if(!IsWindowVisible(own)||IsWindowVisible(otherWindow))return 40;
     lastGate.clear();return 0;
+}
+static int VerifyNativeIdle(){
+    Handle cancel(CreateEventW(nullptr,TRUE,FALSE,nullptr));if(!cancel)return 1;cancelEvent=cancel.value;HidD_GetHidGuid(&hidGuid);
+    BusyInfo b;std::wstring why;if(!ScanBusy(b,why)||!b.Clear())return 2;
+    std::vector<std::wstring> present;if(!PresentNodes(present))return 4;for(const auto& id:present)if(TargetModel(Up(id)))return 5;
+    Identity x;return !Gate(x)&&(lastGate==L"NoXInputSlot"||lastGate==L"TargetNotPresent")?0:3;
+}
+static int VerifyMockBlocker(bool updater){
+    Handle cancel(CreateEventW(nullptr,TRUE,FALSE,nullptr));if(!cancel)return 1;cancelEvent=cancel.value;
+    BusyInfo b;std::wstring why;if(!ScanBusy(b,why))return 2;
+    if(updater)return b.firmware>0&&EvaluateExitWait(b,0,false)==ExitWait::Updater?0:3;
+    if(b.betop.size()!=1||b.UnsafeUpdate()||EvaluateExitWait(b,90000,false)!=ExitWait::Timeout)return 4;
+    ClientWindow c;return !LocateMain(b,c)&&lastGate==L"MainWindowNotFound"?0:5;
 }
 static HFONT font{};
 static HWND Ctrl(const wchar_t* cls,const wchar_t* text,DWORD style,int x,int y,int w,int h,int id=0,DWORD ex=0){
     HWND child=CreateWindowExW(ex,cls,text,WS_CHILD|WS_VISIBLE|style,x,y,w,h,mainWindow,(HMENU)(INT_PTR)id,GetModuleHandleW(nullptr),nullptr);
     if(child)SendMessageW(child,WM_SETFONT,(WPARAM)font,TRUE);return child;
 }
+static void HideHelp(){ShowWindow(helpText,SW_HIDE);ShowWindow(helpCheck,SW_HIDE);ShowWindow(helpWait,SW_HIDE);ShowWindow(dataBox,SW_SHOW);}
 static void SetWorking(bool isWorking){EnableWindow(startButton,!isWorking&&!queryAttempted&&SendMessageW(versionCheck,BM_GETCHECK,0,0)==BST_CHECKED);EnableWindow(versionCheck,!isWorking&&!queryAttempted);EnableWindow(cancelButton,isWorking);EnableWindow(copyButton,!isWorking&&!finalReport.empty());EnableWindow(saveButton,!isWorking&&!finalReport.empty());}
 static void Save(){
     wchar_t name[MAX_PATH]=L"KP40-六轴诊断.txt";OPENFILENAMEW o{};o.lStructSize=sizeof(o);o.hwndOwner=mainWindow;
@@ -655,7 +850,7 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
     case WM_CREATE:{
         mainWindow=hwnd;
         font=CreateFontW(-17,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");
-        intro=Ctrl(L"STATIC",L"只测已开启的原有体感→左摇杆映射。关闭 iControl、游戏和 Pad2Wheel；只留这只 2.4G 接收器。不要改变配对、模式、固件或配置。",0,20,18,650,64);
+        intro=Ctrl(L"STATIC",L"只测原有体感→左摇杆映射。退出 iControl、游戏和 Pad2Wheel；若北通窗口不见，可定位隐藏主窗。只连接这只 2.4G 接收器，不改配置或固件。",0,20,18,650,64);
         versionCheck=Ctrl(L"BUTTON",L"已核对手柄固件1.2.2 / 接收器1.1.8（不确定，请勿开始或升级）",BS_AUTOCHECKBOX,20,79,650,32,5);
         progress=Ctrl(L"STATIC",L"勾选后点击开始。活跃条件通过才会询问是否读取六轴。",0,20,116,650,53);
         dataBox=Ctrl(L"EDIT",L"报告将在本窗口显示。",ES_MULTILINE|ES_READONLY|WS_VSCROLL|ES_AUTOVSCROLL,20,175,650,185,0,WS_EX_CLIENTEDGE);
@@ -663,7 +858,10 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         cancelButton=Ctrl(L"BUTTON",L"取消",BS_PUSHBUTTON,183,378,96,45,2);
         copyButton=Ctrl(L"BUTTON",L"复制报告",BS_PUSHBUTTON,386,378,120,45,3);
         saveButton=Ctrl(L"BUTTON",L"保存报告",BS_PUSHBUTTON,516,378,154,45,4);
-        SetWorking(false);
+        helpText=Ctrl(L"STATIC",L"",0,20,169,650,114);
+        helpCheck=Ctrl(L"BUTTON",L"我知晓：只有确认没有升级/配置写入，且已保存设置后才正常退出。",BS_AUTOCHECKBOX,20,285,650,37,6);
+        helpWait=Ctrl(L"BUTTON",L"显示北通窗口并等待退出",BS_PUSHBUTTON,20,326,300,40,7);
+        HideHelp();SetWorking(false);
         DEV_BROADCAST_DEVICEINTERFACE_W f{};f.dbcc_size=sizeof(f);f.dbcc_devicetype=DBT_DEVTYP_DEVICEINTERFACE;f.dbcc_classguid=hidGuid;
         notification=RegisterDeviceNotificationW(hwnd,&f,DEVICE_NOTIFY_WINDOW_HANDLE);return 0;
     }
@@ -672,7 +870,7 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         if(LOWORD(w)==1&&!active.load()&&!queryAttempted.load()&&SendMessageW(versionCheck,BM_GETCHECK,0,0)==BST_CHECKED){
             if(worker.joinable())worker.join();finalReport.clear();SetWindowTextW(dataBox,L"");
             if(!notification){SetWindowTextW(progress,L"无法订阅设备变更，已拒绝采样。");return 0;}
-            ResetEvent(cancelEvent);ResetEvent(decisionEvent);approved=false;active=true;SetWorking(true);
+            ResetEvent(cancelEvent);ResetEvent(decisionEvent);ResetEvent(helperEvent);helperAction=0;approved=false;resolvingOfficial=false;active=true;SetWorking(true);
             worker=std::thread([](){
                 try{Run();}catch(...){
                     auto t=new std::wstring(L"诊断异常结束。未继续请求；无法确认已经发送的请求次数。");
@@ -680,11 +878,24 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
                 }
             });return 0;
         }
+        if(LOWORD(w)==6&&resolvingOfficial.load()&&active.load()){EnableWindow(helpWait,SendMessageW(helpCheck,BM_GETCHECK,0,0)==BST_CHECKED);return 0;}
+        if(LOWORD(w)==7&&resolvingOfficial.load()&&active.load()&&SendMessageW(helpCheck,BM_GETCHECK,0,0)==BST_CHECKED){
+            EnableWindow(helpWait,FALSE);EnableWindow(helpCheck,FALSE);helperAction=1;SetEvent(helperEvent);return 0;
+        }
         if(LOWORD(w)==2&&active){SetEvent(cancelEvent);SetWindowTextW(progress,L"正在结束，请稍候…");return 0;}
         if(LOWORD(w)==3&&!active)Copy();
         if(LOWORD(w)==4&&!active)Save();
         return 0;
     case MSG_TEXT:{auto text=(std::wstring*)l;if(!Cancelled())SetWindowTextW(progress,text->c_str());delete text;return 0;}
+    case MSG_HELP:{auto p=(HelpOffer*)l;if(!Cancelled()){
+        SetWindowTextW(progress,L"发现北通后台。这里只定位并等待真正退出，不会结束进程。
+若不确定是否在升级，先取消。
+");
+        ShowWindow(dataBox,SW_HIDE);SetWindowTextW(helpText,p->text.c_str());ShowWindow(helpText,SW_SHOW);
+        SendMessageW(helpCheck,BM_SETCHECK,BST_UNCHECKED,0);EnableWindow(helpCheck,TRUE);ShowWindow(helpCheck,SW_SHOW);
+        SetWindowTextW(helpWait,p->canShow?L"显示北通窗口并等待退出":L"等待应用正常退出");EnableWindow(helpWait,FALSE);ShowWindow(helpWait,SW_SHOW);
+    }delete p;return 0;}
+    case MSG_HELP_HIDE:HideHelp();return 0;
     case MSG_APPROVE:
         if(!Cancelled()){
             int answer=MessageBoxW(hwnd,L"已观察到原有左摇杆映射随手柄旋转变化。是否允许一次性向唯一厂商接口发出最多 3 次已核实的 0x35 状态读取？\n不切换模式、不改配置、不进入工厂。若首个响应全零、回显或异常，立即停止。",
@@ -693,12 +904,12 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         }
         if(!approved)SetEvent(cancelEvent);SetEvent(decisionEvent);return 0;
     case MSG_DONE:{
-        auto t=(std::wstring*)l;finalReport=*t;delete t;active=false;
+        auto t=(std::wstring*)l;finalReport=*t;delete t;active=false;resolvingOfficial=false;HideHelp();
         SetWindowTextW(dataBox,finalReport.c_str());SetWindowTextW(progress,L"已结束。请预览并复制或保存报告；不自动发送。");
         SetWorking(false);return 0;
     }
     case WM_DEVICECHANGE:
-        if(active&&(w==DBT_DEVICEARRIVAL||w==DBT_DEVICEREMOVECOMPLETE||w==DBT_DEVNODES_CHANGED))SetEvent(cancelEvent);
+        if(active&&!resolvingOfficial.load()&&(w==DBT_DEVICEARRIVAL||w==DBT_DEVICEREMOVECOMPLETE||w==DBT_DEVNODES_CHANGED))SetEvent(cancelEvent);
         return TRUE;
     case WM_CLOSE:
         if(active){SetEvent(cancelEvent);SetWindowTextW(progress,L"正在结束，完成后再关闭。");return 0;}
@@ -712,10 +923,13 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
 }
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int show){
     if(args&&wcscmp(args,L"--selftest")==0)return SelfTest();
+    if(args&&wcscmp(args,L"--verify-native-idle")==0)return VerifyNativeIdle();
+    if(args&&wcscmp(args,L"--verify-mock-updater")==0)return VerifyMockBlocker(true);
+    if(args&&wcscmp(args,L"--verify-mock-client")==0)return VerifyMockBlocker(false);
     Handle single(CreateMutexW(nullptr,TRUE,L"Local\\KP40.SixAxisDiagnostic.Single"));
     if(!single||GetLastError()==ERROR_ALREADY_EXISTS)return 1;
-    Handle cancel(CreateEventW(nullptr,TRUE,FALSE,nullptr)),decision(CreateEventW(nullptr,TRUE,FALSE,nullptr));
-    if(!cancel||!decision)return 1;cancelEvent=cancel.value;decisionEvent=decision.value;
+    Handle cancel(CreateEventW(nullptr,TRUE,FALSE,nullptr)),decision(CreateEventW(nullptr,TRUE,FALSE,nullptr)),helper(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+    if(!cancel||!decision||!helper)return 1;cancelEvent=cancel.value;decisionEvent=decision.value;helperEvent=helper.value;
     HidD_GetHidGuid(&hidGuid);WNDCLASSW c{};c.hInstance=instance;c.lpfnWndProc=Wnd;c.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);
     c.lpszClassName=L"KP40SixAxisDiagnostic";c.hCursor=LoadCursorW(nullptr,IDC_ARROW);c.hIcon=LoadIconW(nullptr,IDI_APPLICATION);
     if(!RegisterClassW(&c))return 1;
