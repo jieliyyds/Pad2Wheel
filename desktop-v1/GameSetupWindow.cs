@@ -40,15 +40,24 @@ internal sealed partial class MainWindow
         else if(game.Id is "fh5" or "fm2023")
         {
             Add(binding, Text("游戏配置", 22, strong: true), 24, 16, 460);
-            Add(binding, Text("PC 参考 · 尚未实测。只在游戏内绑定，不写入游戏文件。", 13, colors.Muted), 24, 51, 468, 45);
+            Add(binding, Text(game.Id=="fh5"?"PC 参考 · 未实测。可导出既有方向盘转向候选，不自动写入游戏文件。":"PC 参考 · 尚未实测。只在游戏内绑定，不写入游戏文件。", 13, colors.Muted), 24, 51, 468, 45);
             var troubleshoot = Action("方向盘识别与配置排查", () => MessageBox.Show(this,
                 game.Id == "fh5" ?
-                "1. 确认 vJoy 1 已配置 X/Y/Z、至少 14 键；Pad2Wheel 完成启动、回中，打开这款游戏的白名单。\n2. Steam 版先在本游戏属性 → 控制器禁用 Steam 输入；Xbox App 版跳过这项。\n3. 游戏保持前台，用键盘进入设置 → 控制 → 方向盘，建立自定义布局。依次绑定 X 转向、Y 油门、Z 刹车，并补齐游戏提示的每个必填动作。\n4. 若提示无效方向盘配置，先检查必填动作是否遗漏。若轴压根读不到或手柄抢输入，按需检查本页防抢；不要隐藏 vJoy 本身。\n5. 回到 Pad2Wheel 导出诊断；报告会区分白名单匹配与 vJoy API 成功写入。成功写入不代表游戏已接受。不要套用 FH4 配置文件。"
+                "1. 确认 vJoy 1 已配置 X/Y/Z、至少 14 键；Pad2Wheel 完成启动、回中，打开这款游戏的白名单。\n2. Steam 版先在本游戏属性 → 控制器禁用 Steam 输入；Xbox App 版跳过这项。\n3. 游戏保持前台，用键盘进入设置 → 控制 → 方向盘，将焦点移到布局，再用键盘左右方向键切到自定义方向盘布局 1–5。依次绑定 X 转向、Y 油门、Z 刹车，并补齐游戏提示的每个必填动作。\n4. 若提示无效方向盘配置，先检查必填动作是否遗漏。若轴压根读不到或手柄抢输入，按需检查本页防抢；不要隐藏 vJoy 本身。\n5. 回到 Pad2Wheel 导出诊断；报告会区分白名单匹配与 vJoy API 成功写入。成功写入不代表游戏已接受。不要套用 FH4 配置文件。"
                 :
                 "1. 确认 vJoy 1 的 X/Y/Z、至少 14 键，Pad2Wheel 启动并回中；此游戏白名单打开。\n2. Steam 版先在本游戏属性 → 控制器禁用 Steam 输入；不要全局禁用。\n3. 游戏保持前台，在输入设置中创建自定义布局，按提示绑定 DirectInput 虚拟设备的 X 转向、Y 油门、Z 刹车及所需按键。\n4. 如果原手柄抢输入，按需检查本页防抢；不要隐藏 vJoy 本身。\n5. 返回 Pad2Wheel 导出诊断核对白名单与 vJoy 写入。不以界面体感或白名单匹配当作游戏成功，不套用 FH4/FH5 文件。",
                 "游戏输入排查（PC 参考）", MessageBoxButton.OK, MessageBoxImage.Information));
             Identify(troubleshoot,"forza-input-help");
             Add(binding, troubleshoot, 24, 94, 240, 32);
+            if(game.Id=="fh5")
+            {
+                var candidate=Action("转向候选与备份…",()=>OpenFh5SteeringCandidate(game),tip:"只改现有 vJoy 方向盘布局的转向，保留其余绑定。不是 Xbox 原生默认预设。");
+                Identify(candidate,"fh5-steering-candidate");
+                candidate.IsEnabled=game.Platform is GamePlatform.Steam or GamePlatform.Xbox;
+                ToolTipService.SetShowOnDisabled(candidate,true);
+                if(!candidate.IsEnabled)candidate.ToolTip="先选择实际 Steam 或 Xbox App 版本。";
+                Add(binding,candidate,272,94,231,32);
+            }
         }
         else
         {
