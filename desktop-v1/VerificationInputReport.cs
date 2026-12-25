@@ -113,9 +113,9 @@ internal static partial class Verification
             Check(activeCalls==1&&chosen?.Single()=="主动动作检测 fixture only","Active diagnostic: explicit actual start button invokes only one bounded fixture");
             bool? agreed=null;
             var queryDialog=win.VerifyActiveDiagnosticWindow(new(SupportCategory.Motion),x=>chosen=x,(progress,token)=>Task.FromResult(new[]{"fixture"}),x=>agreed=x);
-            var consent=Walk(queryDialog).OfType<CheckBox>().Single(b=>System.Windows.Automation.AutomationProperties.GetAutomationId(b)=="kp40-query-consent");
-            Check(consent.IsChecked!=true&&consent.Visibility==Visibility.Visible,"KP40 Probe3: separate visible consent is unchecked by default");
-            consent.IsChecked=true;
+            var kp40Consent=Walk(queryDialog).OfType<CheckBox>().Single(b=>System.Windows.Automation.AutomationProperties.GetAutomationId(b)=="kp40-query-consent");
+            Check(kp40Consent.IsChecked!=true&&kp40Consent.Visibility==Visibility.Visible,"KP40 Probe3: separate visible consent is unchecked by default");
+            kp40Consent.IsChecked=true;
             Walk(queryDialog).OfType<Button>().Single(b=>System.Windows.Automation.AutomationProperties.GetAutomationId(b)=="active-diagnostic-start").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(agreed==true,"KP40 Probe3: real checkbox explicitly enables only diagnostic query fixture");
             var testActiveReport=win.VerifyInputReportWindow(_=>{},chosen,answer:new(SupportCategory.Controls));
