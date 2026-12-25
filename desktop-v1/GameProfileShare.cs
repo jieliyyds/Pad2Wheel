@@ -161,7 +161,8 @@ internal static class GameProfileShare
         "raceroom" => @"自动检查 文档\My Games\SimBin\RaceRoom Racing Experience\UserData\ControlSet\*.rcs。选择已在游戏中使用的控制方案，仅可私下分享。",
         "rfactor2" => @"自动检查已识别安装目录\UserData\player\Controller.JSON。仅分享当前玩家文件，不读取默认配置目录。",
         "iracing" => "可定位 controls.cfg 和 joyCalib.yaml；两者应配套。格式未验证，暂不支持分享原文件。",
-        "ams2" => "可定位控制器 SAV；格式未验证，暂不支持分享原文件。",
+        "ams2" or "pcars2" => "可定位控制器 SAV；格式未验证，暂不支持分享原文件。",
+        "lmu" => "可定位四种官方确认的玩家控制文件；格式及多个文件关系未验证，暂不支持分享原文件。",
         _ => "该游戏暂未收录自动路径。请在游戏内保存按键配置，再手动选择单独的可读输入配置文件（controls、input、bindings 等）；不接受整目录、存档或未知二进制。"
     };
 
@@ -397,7 +398,7 @@ internal static class GameProfileShare
         bool Is(string n)=>name.Equals(n,StringComparison.OrdinalIgnoreCase);
         bool forza=game.Id=="fh4", truck=game.Id is "ets2" or "ats", ac=game.Id=="ac", evo=game.Id=="acevo", acc=game.Id=="acc", beam=game.Id=="beamng";
         bool rr=game.Id=="raceroom", rf=game.Id=="rfactor2";
-        if(game.Id is "iracing" or "ams2") throw new InvalidOperationException("已定位输入文件，但格式尚未验证；不要分享二进制、存档或单独的校准文件。");
+        if(game.Id is "iracing" or "ams2" or "pcars2" or "lmu") throw new InvalidOperationException("已定位输入文件，但格式尚未验证；不要分享二进制、存档或单独的校准文件。");
         if (rr ? !Path.GetExtension(name).Equals(".rcs",StringComparison.OrdinalIgnoreCase)
             : rf ? !Is("Controller.JSON")
             : forza ? !(Is(ForzaName) || Is("Profiles") && GameConfig.IsStoreProfile(path))

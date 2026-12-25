@@ -11,7 +11,7 @@ internal static class GameConfigLocations
         public string Label => $"{Kind} · {Format} · {Platform}  {Path}";
     }
     private static readonly HashSet<string> Known=new(StringComparer.Ordinal)
-    { "fh4","ac","acc","acevo","ets2","ats","beamng","fh5","fh6","fm2023","iracing","ams2","rfactor2","raceroom","dirt2","dirtrally","dirt4","eawrc" };
+    { "fh4","ac","acc","acevo","ets2","ats","beamng","fh5","fh6","fm2023","iracing","ams2","rfactor2","raceroom","dirt2","dirtrally","dirt4","eawrc","lmu","pcars2" };
     internal static bool Supported(GameProfile game)=>Known.Contains(game.Id);
     internal static string Status(GameProfile game)=>game.Id switch
     {
@@ -21,7 +21,8 @@ internal static class GameConfigLocations
         "rfactor2"=>"游戏保存退出后定位当前 Controller.JSON；可私下分享。预设目录不是玩家配置；原生 Xbox 经典模板未验证。",
         "beamng"=>"设置 → 控制中先保留原手柄键位、尝试单独绑定转向；定位玩家差异文件（非默认映射），只读分享。",
         "iracing"=>"已知控制器输入和校准是两份配套文件；在游戏设置中完成校准。当前仅定位，不解析或写入原文件。",
-        "ams2"=>"游戏保存控制器设置后退出，再定位 SAV；仅定位，不解析或写入原文件。",
+        "ams2" or "pcars2"=>"游戏保存控制器设置后退出，再定位 SAV；仅定位，不解析或写入原文件。",
+        "lmu"=>"官方确认玩家控制文件的位置；游戏保存后重新查找。目前仅定位，不读取多文件中的原始内容。",
         _=>"仅定位文件；原生 Xbox 经典模板未验证，尚无本版本游戏实测。"
     };
     [DllImport("shell32.dll", ExactSpelling=true)]
@@ -68,6 +69,8 @@ internal static class GameConfigLocations
             case "beamng":Hint(Path.Combine(local,"BeamNG","BeamNG.drive.ini"),"启动器 userFolder 设置");Hint(Path.Combine(local,"BeamNG","BeamNG.drive","current","settings","inputmaps"),"*.diff JSON");Hint(Path.Combine(local,"BeamNG.drive"),"旧版目录");break;
             case "iracing":Hint(Path.Combine(doc,"iRacing"),"controls.cfg + joyCalib.yaml");break;
             case "ams2":Hint(Path.Combine(doc,"Automobilista 2","savegame"),"<数字档案>/automobilista 2/profiles/default.controllersettings.v1.03.sav（只读）");break;
+            case "pcars2":Hint(Path.Combine(doc,"Project CARS 2","savegame"),"<数字档案>/project cars 2/profiles/default.controllersettings.v1.03.sav（只读）");break;
+            case "lmu":Hint(Install("UserData/player"),"current controls.json / direct input.json / keyboard.json / gamepad.json（只读定位，非通用模板）");break;
             case "raceroom":Hint(Path.Combine(doc,"My Games","SimBin","RaceRoom Racing Experience","UserData","ControlSet"),"*.rcs");break;
             case "rfactor2":Hint(Install("UserData/player/Controller.JSON"),"玩家 JSON");break;
             case "fh5":case "fh6":
@@ -154,7 +157,7 @@ internal static class GameConfigLocations
         var installs=new List<(string Path,string Label)>();
         if(!string.IsNullOrEmpty(game.Executable)&&Safe(game.Executable)&&GameCatalog.Matches(game,Path.GetFileName(game.Executable)))
             installs.Add((game.Executable,"已选主程序（平台待核对）"));
-        if((game.Id is "fh5" or "fh6" or "fm2023" or "rfactor2" or "dirt2" or "dirtrally" or "dirt4" or "eawrc") &&
+        if((game.Id is "fh5" or "fh6" or "fm2023" or "rfactor2" or "lmu" or "dirt2" or "dirtrally" or "dirt4" or "eawrc") &&
            (game.Platform is GamePlatform.Steam or GamePlatform.Xbox or GamePlatform.Epic))
             installs.AddRange(GameExecutable.DiscoverTargets(game,game.Platform,visiblePrograms:[]).Select(x=>(x.File,x.Origin??"平台待核对")));
         var xboxRoots=new List<string>();
@@ -238,6 +241,9 @@ internal static class GameConfigLocations
             if(game.Id=="ams2")
                 foreach(var profile in Dirs(Path.Combine(d,"Automobilista 2","savegame")).Where(p=>Path.GetFileName(p).All(char.IsAsciiDigit)))
                     Add(Path.Combine(profile,"automobilista 2","profiles","default.controllersettings.v1.03.sav"),"玩家输入配置（禁止写入）","SAV 专有格式","PC 文档");
+            if(game.Id=="pcars2")
+                foreach(var profile in Dirs(Path.Combine(d,"Project CARS 2","savegame")).Where(p=>Path.GetFileName(p).All(char.IsAsciiDigit)))
+                    Add(Path.Combine(profile,"project cars 2","profiles","default.controllersettings.v1.03.sav"),"玩家输入配置（禁止写入）","SAV 专有格式","PC 文档");
             if(game.Id=="raceroom")
                 foreach(var path in Files(Path.Combine(d,"My Games","SimBin","RaceRoom Racing Experience","UserData","ControlSet"),"*.rcs"))
                     Add(path,"玩家输入配置","RCS 未验证格式","PC 文档");
@@ -254,6 +260,9 @@ internal static class GameConfigLocations
             }
             if(game.Id=="fm2023")Add(Path.Combine(root,"media","base","inputmappingprofiles"),"安装原生资源目录（只读）","XML",label,true);
             if(game.Id=="rfactor2")Add(Path.Combine(root,"UserData","player","Controller.JSON"),"玩家输入配置","JSON",label);
+            if(game.Id=="lmu")
+                foreach(string name in new[]{"current controls.json","direct input.json","keyboard.json","gamepad.json"})
+                    Add(Path.Combine(root,"UserData","player",name),"玩家输入配置（仅定位）","控制器 JSON，结构待验证",label);
             if(game.Id is "dirt2" or "dirtrally" or "dirt4")
                 Add(Path.Combine(root,"input","devices","device_defines.xml"),"安装设备定义（只读，非玩家配置）","XML",label);
             if(game.Id=="eawrc")

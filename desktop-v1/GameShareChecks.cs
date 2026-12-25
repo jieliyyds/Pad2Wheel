@@ -194,6 +194,21 @@ internal static class GameShareChecks
             require(locations.Length==1&&locations[0].Path==resource&&File.ReadAllText(resource)=="synthetic",id+" exact relative read-only location");
             require(GameConfigLocations.DiscoverAdditional(game,redirected,root,[(ir1,"wrong exe")],[]).Length==0,id+" wrong executable refused");
         }
+        var pc2=GameCatalog.Find("pcars2").Profile;
+        string pc2File=Put("RedirectedDocuments/Project CARS 2/savegame/123/project cars 2/profiles/default.controllersettings.v1.03.sav","opaque control settings");
+        Put("RedirectedDocuments/Project CARS 2/savegame/123/project cars 2/profiles/default.sav","unrelated save");
+        Put("RedirectedDocuments/Project CARS 2/savegame/abc/project cars 2/profiles/default.controllersettings.v1.03.sav","not numeric");
+        require(GameConfigLocations.DiscoverAdditional(pc2,redirected,root,[],[]).Single().Path==pc2File,"PCARS2 exact controller SAV only, no unrelated saves");
+        Reject(pc2,pc2File,"PCARS2 opaque SAV cannot be exported");
+        var lmu=GameCatalog.Find("lmu").Profile;
+        string lmuExe=Put("Installs/lmu/Bin64/Le Mans Ultimate.exe","fixture");
+        string[] lmuExpected=new[]{"current controls.json","direct input.json","keyboard.json","gamepad.json"}
+            .Select(name=>Put("Installs/lmu/UserData/player/"+name,"{}")).ToArray();
+        Put("Installs/lmu/UserData/player/Settings.JSON","private unrelated");
+        var lmLocations=GameConfigLocations.DiscoverAdditional(lmu,redirected,root,[(lmuExe,"测试")],[]);
+        require(lmLocations.Length==4&&lmLocations.All(x=>x.Player)&&lmLocations.Select(x=>x.Path).ToHashSet().SetEquals(lmuExpected),"LMU four official input files only");
+        require(GameConfigLocations.DiscoverAdditional(lmu,redirected,root,[(ir1,"wrong exe")],[]).Length==0,"LMU wrong executable refused");
+        Reject(lmu,lmuExpected[0],"LMU unvalidated multi-file configuration not blindly shared");
         string fm=Put("XboxGames/Forza Motorsport/Content/media/base/inputmappingprofiles/custom.xml","synthetic");
         string content=Path.Combine(root,"XboxGames","Forza Motorsport","Content");
         var fmGame=GameCatalog.Find("fm2023").Profile with {Platform=GamePlatform.Xbox};
