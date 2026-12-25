@@ -888,9 +888,7 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         return 0;
     case MSG_TEXT:{auto text=(std::wstring*)l;if(!Cancelled())SetWindowTextW(progress,text->c_str());delete text;return 0;}
     case MSG_HELP:{auto p=(HelpOffer*)l;if(!Cancelled()){
-        SetWindowTextW(progress,L"发现北通后台。这里只定位并等待真正退出，不会结束进程。
-若不确定是否在升级，先取消。
-");
+        SetWindowTextW(progress,L"发现北通后台，只定位并等待退出，不结束进程。\r\n如不能确认没有升级，先取消。");
         ShowWindow(dataBox,SW_HIDE);SetWindowTextW(helpText,p->text.c_str());ShowWindow(helpText,SW_SHOW);
         SendMessageW(helpCheck,BM_SETCHECK,BST_UNCHECKED,0);EnableWindow(helpCheck,TRUE);ShowWindow(helpCheck,SW_SHOW);
         SetWindowTextW(helpWait,p->canShow?L"显示北通窗口并等待退出":L"等待应用正常退出");EnableWindow(helpWait,FALSE);ShowWindow(helpWait,SW_SHOW);
