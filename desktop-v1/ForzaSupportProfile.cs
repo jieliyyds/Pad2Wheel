@@ -218,6 +218,6 @@ internal static class ForzaSupportProfile
     }
     private static string[] Summary(Totals t,string format)=> [$"映射结构摘要：{format}；检查文件={t.Files}，解析失败={t.Invalid}，映射结构={t.Profiles}，Context={t.Contexts}，Value={t.Bindings}；"+(t.Limited?"达到限制/跳过项，结果不完整。":"仅检查允许的候选文件。"),
             $"绑定格式：命名键={t.Named}，数字键={t.Numeric}；识别出硬件 VIDPID 种类={t.Devices.Count}（不含实例/序列号）。",
-            $"本软件已知 vJoy VIDPID 305446573：PrimaryDeviceVidPid 匹配={t.VJoyPrimary}，Value 或 InputCmdLow/High VidPid 匹配={t.VJoyBindings}；不是当前游戏实际识别结果。",
+            $"本软件已知 vJoy VIDPID 305446573：PrimaryDeviceVidPid 匹配={t.VJoyPrimary}，Value VidPid 匹配={t.VJoyBindings}（含直属 InputCmdLow/High）；不是当前游戏实际识别结果。",
             "已核对的 vJoy 动作：" +(t.VJoyActions.Count==0?"未在被检查结构中发现":" "+string.Join("；",t.VJoyActions.OrderBy(x=>x,StringComparer.Ordinal)))+"。动作仅为被检查结构里的键，不能证明当前布局有效。"];
 }
