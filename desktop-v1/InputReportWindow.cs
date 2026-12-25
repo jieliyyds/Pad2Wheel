@@ -52,7 +52,8 @@ internal sealed partial class MainWindow
         var feedbackGame=answer?.GameId!=null && answer.Platform!=GamePlatform.Unknown && store.HasSavedGame(answer.GameId)
             ?store.Games.FirstOrDefault(g=>g.Id==answer.GameId && g.Platform==answer.Platform):null;
         var version=System.Threading.Tasks.Task.Run(()=>(Selected:SupportDiagnostics.VersionText(target.Saved?target.Game:null),
-            Feedback:SupportDiagnostics.VersionText(feedbackGame)));
+            Feedback:SupportDiagnostics.VersionText(feedbackGame),
+            Forza:ForzaSupportProfile.Capture(answer,feedbackGame)));
         var scan=activeInputScan;
         var elapsed=Stopwatch.StartNew();
         var timer=new System.Windows.Threading.DispatcherTimer {Interval=TimeSpan.FromMilliseconds(100)};
@@ -68,7 +69,7 @@ internal sealed partial class MainWindow
             if(scan.IsCompletedSuccessfully)evidence=scan.Result;
             else evidence=System.Threading.Volatile.Read(ref latestInputEvidence).Append(
                 "本次实时检测尚未全部结束（超时或读取失败）；上列为已经完成的部分。同一后台扫描仍在进行时不会重复启动。").ToArray();
-            reportText.Text=RenderInputReport(target,version.IsCompletedSuccessfully?version.Result.Selected:null,[..(activeEvidence??[]),..evidence],answer,
+            reportText.Text=RenderInputReport(target,version.IsCompletedSuccessfully?version.Result.Selected:null,[..(activeEvidence??[]),..(version.IsCompletedSuccessfully?version.Result.Forza:answer?.ShareForzaStructure==true?new[]{"Forza 安装资源结构：读取超时或失败；未导出文件。"}:Array.Empty<string>()),..evidence],answer,
                 version.IsCompletedSuccessfully?version.Result.Feedback:null);
             saveButton.IsEnabled=true;
         };

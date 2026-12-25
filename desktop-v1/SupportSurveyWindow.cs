@@ -48,12 +48,24 @@ internal sealed partial class MainWindow
         platform.SelectedIndex=0;
         AutomationProperties.SetAutomationId(platform,"support-feedback-platform");
         Add(gamePanel,platform,364,28,348,42);
+        var structure=new CheckBox{Content="自愿检查 Forza 安装配置结构（不导出文件）",Foreground=colors.Ink,FontSize=13,Visibility=Visibility.Collapsed};
+        AutomationProperties.SetAutomationId(structure,"support-forza-structure");
+        Add(gamePanel,structure,0,71,712,25);
+        void UpdateStructure()
+        {
+            bool available=current!=null&&ForzaSupportProfile.Available(current.Id,game.SelectedValue as string,
+                platform.SelectedValue is GamePlatform p?p:GamePlatform.Unknown);
+            structure.Visibility=available?Visibility.Visible:Visibility.Collapsed;
+            if(!available)structure.IsChecked=false;
+        }
+        game.SelectionChanged+=(_,_)=>{structure.IsChecked=false;UpdateStructure();};
+        platform.SelectionChanged+=(_,_)=>{structure.IsChecked=false;UpdateStructure();};
         var next=Action("生成并预览诊断  ›",()=>{
             if(current==null)return;
             var observation=observations.FirstOrDefault(x=>x.IsChecked==true)?.Tag is SupportObservation o?o:SupportObservation.Unknown;
             receive(SupportSurvey.Normalize(new(current.Id,observation,
                 current.GameContext && game.SelectedItem is SupportGameChoice g?g.Id:null,
-                current.GameContext && platform.SelectedItem is SupportPlatformChoice p?p.Id:GamePlatform.Unknown)));
+                current.GameContext && platform.SelectedItem is SupportPlatformChoice p?p.Id:GamePlatform.Unknown,structure.IsChecked==true)));
             dialog.Close();
         },true);
         AutomationProperties.SetAutomationId(next,"support-feedback-next");
@@ -77,7 +89,7 @@ internal sealed partial class MainWindow
             observations.Last().IsChecked=true;
             game.SelectedIndex=0;platform.SelectedIndex=0;
             gamePanel.Visibility=topic.GameContext?Visibility.Visible:Visibility.Collapsed;
-            next.IsEnabled=true;
+            UpdateStructure();next.IsEnabled=true;
         }
         for(int i=0;i<SupportSurvey.Topics.Count;i++)
         {
@@ -94,6 +106,7 @@ internal sealed partial class MainWindow
             observations.Single(b=>Equals(b.Tag,previous.Observation)).IsChecked=true;
             if(previous.GameId!=null)game.SelectedValue=previous.GameId;
             platform.SelectedValue=previous.Platform;
+            structure.IsChecked=previous.ShareForzaStructure;
         }
         return dialog;
     }

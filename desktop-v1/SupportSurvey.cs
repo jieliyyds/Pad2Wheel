@@ -9,7 +9,7 @@ internal enum SupportObservation
     StartupOrDriver, Configuration, UpdateOrOther
 }
 internal sealed record SupportAnswer(SupportCategory Category, SupportObservation Observation = SupportObservation.Unknown,
-    string GameId = null, GamePlatform Platform = GamePlatform.Unknown);
+    string GameId = null, GamePlatform Platform = GamePlatform.Unknown, bool ShareForzaStructure=false);
 
 // Only fixed, localized phrases and stable codes are included in the automatically generated report.
 // The player's answers are self-reported observations, not conclusions from probes.
@@ -43,7 +43,8 @@ internal static class SupportSurvey
         if(answer==null||Find(answer.Category) is not { } t)return null;
         return new(t.Id,t.Choices.Any(c=>c.Id==answer.Observation)?answer.Observation:SupportObservation.Unknown,
             t.GameContext&&GameCatalog.IsBuiltIn(answer.GameId)?answer.GameId:null,
-            t.GameContext&&Enum.IsDefined(answer.Platform)?answer.Platform:GamePlatform.Unknown);
+            t.GameContext&&Enum.IsDefined(answer.Platform)?answer.Platform:GamePlatform.Unknown,
+            answer.ShareForzaStructure&&ForzaSupportProfile.Available(answer.Category,answer.GameId,answer.Platform));
     }
     internal static string[] Lines(SupportAnswer answer)
     {

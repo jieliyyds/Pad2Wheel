@@ -363,7 +363,7 @@ internal sealed class InputReport(Profiles profiles)
                 lines.Add("预览当时的状态：" + (t.Live ? "正在向 vJoy 写入（游戏读取未确认）" : t.Fresh ? "有输入，当前未输出" : "当前无有效输入或服务已停止"));
         }
         lines.Add("");
-        lines.Add("不含原日志、设备序列号、用户名、目录、网络地址、任意原始设备名称、按键数值或游戏配置。不联网发送。");
+        lines.Add("不含原日志、设备序列号、用户名、目录、网络地址、任意原始设备名称、按键数值或原始游戏配置。仅在自愿检查时附有限匿名结构统计。不联网发送。");
         return string.Join(Environment.NewLine, lines) + Environment.NewLine;
     }
 

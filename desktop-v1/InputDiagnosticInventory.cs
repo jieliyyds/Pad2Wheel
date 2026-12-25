@@ -315,6 +315,9 @@ internal static unsafe class InputDiagnosticInventory
                     result.Add($"vJoy {(char)('X'+axis-0x30)} 轴存在={exists} 范围有效={valid}");
                 }
                 result.Add($"vJoy 按钮数={Get<VStatus>("GetVJDButtonNumber")(1)}");
+                try {int ffb=Get<VStatus>("IsDeviceFfb")(1);result.Add("vJoy FFB 能力："+(ffb==0?"关闭":ffb==1?"开启":"未知")+"（仅设备标识能力，不是物理反馈）");}
+                catch {result.Add("vJoy FFB 能力：未知（SDK 接口不可用）。");}
+                try {result.Add($"vJoy 离散 POV 数={Get<VStatus>("GetVJDDiscPovNumber")(1)}");}catch{result.Add("vJoy 离散 POV 数：未知。");}
             }
         }catch{result.Add("vJoy 设备能力：部分读取失败。");}
         return result.ToArray();

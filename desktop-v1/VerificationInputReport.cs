@@ -109,6 +109,15 @@ internal static partial class Verification
             Check(activeCalls==1&&chosen?.Single()=="主动动作检测 fixture only","Active diagnostic: explicit actual start button invokes only one bounded fixture");
             var testActiveReport=win.VerifyInputReportWindow(_=>{},chosen,answer:new(SupportCategory.Controls));
             Check(Walk(testActiveReport).OfType<TextBox>().Single().Text.Contains(chosen[0]),"Active diagnostic evidence appears in frozen actual report preview");testActiveReport.Close();
+            var forzaFolder=Path.Combine(lab.Root,"forza-fixture");Directory.CreateDirectory(forzaFolder);
+            var fixtureXml=Path.Combine(forzaFolder,"sample.xml");
+            File.WriteAllText(fixtureXml,"<RawGameControllerInputMappingProfile Id='private-profile' PrimaryDeviceVidPid='305446573'><Context Context='0'><Value Key='2' VidPid='305446573' InputType='Axis' Index='0'/><Value Key='private-value'/></Context></RawGameControllerInputMappingProfile>");
+            var dtd=Path.Combine(forzaFolder,"dtd.xml");File.WriteAllText(dtd,"<!DOCTYPE X [<!ENTITY zz SYSTEM 'file:///private'>]><X>&zz;</X>");
+            var forensic=string.Join("\n",ForzaSupportProfile.Inspect(forzaFolder,"fm2023"));
+            Check(forensic.Contains("映射结构=1")&&forensic.Contains("解析失败=1")&&forensic.Contains("PrimaryDeviceVidPid 匹配=1")&&!forensic.Contains("private")&&!forensic.Contains(forzaFolder),"Forza local structure caps, vJoy evidence, invalid XML refusal and private identifiers excluded");
+            Check(!SupportSurvey.Normalize(new(SupportCategory.Device,SupportObservation.Unknown,"fh5",GamePlatform.Xbox,true)).ShareForzaStructure&&
+                SupportSurvey.Normalize(new(SupportCategory.Game,SupportObservation.InvalidConfig,"fh5",GamePlatform.Xbox,true)).ShareForzaStructure,
+                "Forza structure option is scoped to explicitly chosen issue/game/platform");
             var evidence=InputDiagnosticInventory.Capture();
             Check(evidence.Any(x=>x.Contains("本次导出时")) && evidence.Any(x=>x.Contains("XInput 槽位 0")) &&
                 evidence.Any(x=>x.StartsWith("GameInput v3")) && evidence.Any(x=>x.StartsWith("vJoy")) && evidence.Any(x=>x.StartsWith("HidHide")),
