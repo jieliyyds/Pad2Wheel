@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSEdition -ne 'Desktop') { throw 'Expected Windows PowerShell 5.1 Desktop' }
 $scriptPath = Join-Path $PSScriptRoot 'Locate-Betop.ps1'
 $raw = [IO.File]::ReadAllText($scriptPath, [Text.Encoding]::UTF8)
