@@ -28,13 +28,16 @@ extern "C" {
 #include <thread>
 #include <sstream>
 #include <utility>
+#include "preflight.h"
+#include "preflight_selftest.h"
 
 static constexpr const wchar_t *Title=L"北通鲲鹏40 · 六轴一次性验证";
-static constexpr UINT MSG_TEXT=WM_APP+1, MSG_DONE=WM_APP+2, MSG_APPROVE=WM_APP+3, MSG_HELP=WM_APP+4, MSG_HELP_HIDE=WM_APP+5;
+static constexpr UINT MSG_TEXT=WM_APP+1, MSG_DONE=WM_APP+2, MSG_APPROVE=WM_APP+3, MSG_HELP=WM_APP+4, MSG_HELP_HIDE=WM_APP+5, MSG_STAGE_READY=WM_APP+6;
 static HWND mainWindow{},intro{},progress{},dataBox{},versionCheck{},startButton{},cancelButton{},copyButton{},saveButton{},helpText{},helpCheck{},helpWait{};
-static HANDLE cancelEvent{},decisionEvent{},helperEvent{};
+static HANDLE cancelEvent{},decisionEvent{},helperEvent{},stageEvent{};
 static std::atomic<bool> active{false},approved{false},queryAttempted{false},resolvingOfficial{false};
 static std::atomic<int> helperAction{0};
+static std::atomic<unsigned long> stageSerial{0},stagePresented{0};
 static std::thread worker;
 static HDEVNOTIFY notification{};
 static GUID hidGuid{};
@@ -58,6 +61,27 @@ static bool Cancelled(){return WaitForSingleObject(cancelEvent,0)==WAIT_OBJECT_0
 static bool Pause(DWORD ms){return WaitForSingleObject(cancelEvent,ms)==WAIT_TIMEOUT;}
 static void Status(const std::wstring&s){auto p=new std::wstring(s);if(!PostMessageW(mainWindow,MSG_TEXT,0,(LPARAM)p))delete p;}
 
+// UI receives ownership of StageOffer. No stack pointer is posted.
+struct StageOffer{unsigned long serial;std::wstring text;};
+static bool StageVisible(const std::wstring& text,DWORD timeout=3000){
+    if(Cancelled()||!stageEvent)return false;
+    ResetEvent(stageEvent);
+    const auto serial=++stageSerial;
+    auto p=new StageOffer{serial,text};
+    if(!PostMessageW(mainWindow,MSG_STAGE_READY,0,(LPARAM)p)){delete p;return false;}
+    HANDLE waits[]={cancelEvent,stageEvent};
+    const auto start=GetTickCount64();
+    while(GetTickCount64()-start<timeout){
+        const auto elapsed=GetTickCount64()-start;
+        if(elapsed>=timeout)break;
+        DWORD wait=WaitForMultipleObjects(2,waits,FALSE,(DWORD)(timeout-elapsed));
+        if(wait!=WAIT_OBJECT_0+1||Cancelled())return false;
+        if(stagePresented.load()==serial)return true;
+        ResetEvent(stageEvent);
+        if(stagePresented.load()==serial)return !Cancelled();
+    }
+    return false;
+}
 static constexpr std::array<unsigned char,16> nib={0,10,6,15,1,12,2,9,14,3,7,13,4,11,5,8};
 static unsigned char Enc(unsigned char v){return (unsigned char)((nib[v>>4]<<4)|((v&15)^8));}
 static unsigned char Dec(unsigned char v){auto hi=std::find(nib.begin(),nib.end(),v>>4)-nib.begin();return (unsigned char)((hi<<4)|((v&15)^8));}
@@ -429,34 +453,88 @@ static bool Recheck(const Identity& exact,HANDLE h=INVALID_HANDLE_VALUE){
     Identity next;if(!Gate(next,h))return false;
     return Same(exact,next)||Fail(L"TargetPathRootOrSlotChanged");
 }
-struct AxisStats{
-    int n{};std::array<int,6> lo{},hi{};std::array<long long,6> sum{};
-    void Add(const std::array<int,6>& p){
-        for(size_t i=0;i<p.size();++i){lo[i]=n?std::min(lo[i],p[i]):p[i];hi[i]=n?std::max(hi[i],p[i]):p[i];sum[i]+=p[i];}++n;
-    }
-    int Span(size_t i)const{return n?hi[i]-lo[i]:0;}
-    int Mean(size_t i)const{return n?(int)(sum[i]/n):0;}
-};
-static bool Observe(const Identity& id,DWORD duration,AxisStats& s){
+using kp40_preflight::AxisStats;
+static bool Observe(const Identity& id,DWORD duration,AxisStats& s,kp40_preflight::SamplingTiming* timing=nullptr,const wchar_t* cue=nullptr){
     if(!Recheck(id))return false;
+    if(cue&&!StageVisible(cue))return Fail(L"StagePromptNotPresentedOrCancelled");
     ULONGLONG begin=GetTickCount64();
+    if(timing)timing->begin=begin;
     while(GetTickCount64()-begin<duration){
         DWORD slot{};XINPUT_GAMEPAD p{};
         if(Cancelled())return Fail(L"CancelledOrPnpChanged");
         if(!SingleSlot(slot,&p,&lastGate))return false;
         if(slot!=id.slot)return Fail(L"TargetSlotChanged");
         s.Add({p.bLeftTrigger,p.bRightTrigger,p.sThumbLX,p.sThumbLY,p.sThumbRX,p.sThumbRY});
+        if(timing)timing->Add(GetTickCount64());
         if(!Pause(45))return Fail(L"CancelledOrPnpChanged");
     }
-    if(s.n<4)return Fail(L"XInputSamplesInsufficient");
+    if(timing)timing->end=GetTickCount64();
+    // The preflight classifier handles short/tardy windows as a bounded read-only recovery.
+    // Other uses retain the original failure behavior.
+    if(!timing&&s.n<4)return Fail(L"XInputSamplesInsufficient");
     return Recheck(id);
 }
 static bool ActiveMapping(const AxisStats& base,const AxisStats& right,const AxisStats& left){
-    if(base.n<4||right.n<4||left.n<4||base.Span(2)>5000||std::abs(base.Mean(2))>7000)return false;
-    for(auto p:{&base,&right,&left})
-        if(p->hi[0]>3||p->hi[1]>3||p->Span(4)>3000||p->Span(5)>3000)return false;
-    int r=right.Mean(2)-base.Mean(2),l=left.Mean(2)-base.Mean(2);
-    return std::abs(r)>=5000&&std::abs(l)>=5000&&((r>0&&l<0)||(r<0&&l>0));
+    return kp40_preflight::EvaluateMapping(base,right,left).Pass();
+}
+// Preparation never touches a device setting and never grants write permission.
+static bool PrepareReadOnly(const Identity& id,const wchar_t* action,HANDLE h=INVALID_HANDLE_VALUE){
+    if(!Recheck(id,h))return false;
+    for(int seconds=2;seconds>=1;--seconds){
+        if(!StageVisible(std::wstring(action)+L" 准备 "+std::to_wstring(seconds)+L" 秒…"))return Fail(L"StagePromptNotPresentedOrCancelled");
+        if(!Pause(1000))return Fail(L"CancelledOrPnpChanged");
+    }
+    return Recheck(id,h);
+}
+enum class PreflightResult{Verified,NotVerified,Interrupted};
+static PreflightResult ReadOnlyPreflight(const Identity& id,std::wostringstream& log){
+    using namespace kp40_preflight;
+    for(int cycle=1;cycle<=PreflightCycleMax;++cycle){
+        log<<L"只读预检轮次="<<cycle<<L"（最多"<<PreflightCycleMax<<L"轮）\r\n";
+        if(!PrepareReadOnly(id,L"把手柄放平，松开摇杆、扳机和按键，保持不动。"))return PreflightResult::Interrupted;
+        StabilityTracker stability;SamplingTiming previousTiming{};
+        for(int i=1;i<=StableWindowMax;++i){
+            Status(L"静止检查：保持手柄不动（等待连续稳定） "+std::to_wstring(i)+L"/"+std::to_wstring(StableWindowMax));
+            AxisStats window{};SamplingTiming timing{};
+            if(!Observe(id,StableWindowMs,window,&timing,i==1?L"静止检查：保持手柄不动，等待连续稳定。":nullptr))return PreflightResult::Interrupted;
+            const bool hadPrevious=stability.hasPrevious;
+            const auto joint=hadPrevious?Merge(stability.previous,window):AxisStats{};
+            const bool adjacent=!hadPrevious||Adjacent(previousTiming,timing);
+            auto step=stability.Push(window,timing.Pass(StableWindowMs),adjacent);
+            log<<L"静止窗口"<<i<<L" "<<Aggregate(window,step.currentIssues)<<L" 窗内最大采样间隔ms="<<timing.maxGap<<L"\r\n";
+            if(hadPrevious&&previousTiming.sampled&&timing.sampled&&timing.first>=previousTiming.last)
+                log<<L"连续窗间实际采样间隔ms="<<timing.first-previousTiming.last<<L"\r\n";
+            previousTiming=timing;
+            if(step.jointChecked)log<<L"连续两窗联合 "<<Aggregate(joint,step.jointIssues)<<L"\r\n";
+            if(step.accepted)break;
+        }
+        if(!stability.accepted){
+            log<<L"本轮未取得两段连续且联合达标的静止样本；未查询。\r\n";
+            if(cycle<PreflightCycleMax)continue;
+            Fail(L"StableLXWindowNotVerified");return PreflightResult::NotVerified;
+        }
+        AxisStats right{},left{};SamplingTiming rightTiming{},leftTiming{};
+        if(!PrepareReadOnly(id,L"下一步向右转。现在保持静止，到提示时再转。"))return PreflightResult::Interrupted;
+        if(!Observe(id,DirectionRightMs,right,&rightTiming,L"现在向右转手柄并保持，不要摸摇杆（2.5秒）"))return PreflightResult::Interrupted;
+        if(!PrepareReadOnly(id,L"下一步向左转。先回正，到提示时再转。"))return PreflightResult::Interrupted;
+        if(!Observe(id,DirectionLeftMs,left,&leftTiming,L"现在向左转手柄并保持，不要摸摇杆（3秒）"))return PreflightResult::Interrupted;
+        auto check=EvaluateMapping(stability.baseline,right,left);
+        if(!rightTiming.Pass(DirectionRightMs))check.rightIssues|=SampleGap;
+        if(!leftTiming.Pass(DirectionLeftMs))check.leftIssues|=SampleGap;
+        log<<L"最终静止样本 "<<Aggregate(stability.baseline,check.baseIssues)<<L"\r\n"
+           <<L"右转样本 "<<Aggregate(right,check.rightIssues)<<L" 窗内最大采样间隔ms="<<rightTiming.maxGap<<L"\r\n"
+           <<L"左转样本 "<<Aggregate(left,check.leftIssues)<<L" 窗内最大采样间隔ms="<<leftTiming.maxGap<<L"\r\n"
+           <<L"右/左相对静止均值差="<<check.rightDelta<<L"/"<<check.leftDelta
+           <<L" 方向判定="<<IssueNames(check.directionIssues)<<L"；不代表六轴或角度。\r\n";
+        if(check.Pass())return PreflightResult::Verified;
+        if(cycle==PreflightCycleMax){
+            Fail(L"OriginalMotionMappingNotVerified: "+IssueNames(check.baseIssues|check.rightIssues|check.leftIssues|check.directionIssues));
+            return PreflightResult::NotVerified;
+        }
+        log<<L"动作观察没有完整满足原有阈值；将在同一次运行中重新引导一次。未查询。\r\n";
+    }
+    Fail(L"OriginalMotionMappingNotVerified");
+    return PreflightResult::NotVerified;
 }
 enum class Io{Complete,Timeout,Interrupted,Error};
 static Io Transfer(HANDLE h,Report& bytes,bool write,DWORD timeout,DWORD& n){
@@ -485,20 +563,20 @@ static Io Transfer(HANDLE h,Report& bytes,bool write,DWORD timeout,DWORD& n){
 }
 enum class QueryResult{Valid,Guard,EchoOrZero,Timeout,ReadFault,WriteFault,PriorResponse,BadStatus};
 static bool PriorAcceptable(Reply reply){return reply==Reply::Other;}
-static QueryResult DrainPrior(const Identity& id,HANDLE h,const wchar_t* action,bool moving){
+static QueryResult DrainPrior(const Identity& id,HANDLE h,const wchar_t* action,bool moving,std::wostringstream& log){
     // Two independent bounded response windows, before EVERY send. A 0x35
     // packet here is unsolicited/stale/periodic and invalidates correlation.
     for(int window=0;window<2;++window){
         if(!Recheck(id,h))return QueryResult::Guard;
-        if(window==1)Status(action); // motion starts DURING the final drain; no unobserved delay before the write.
+        if(window==1&&!StageVisible(action)){Fail(L"StagePromptNotPresentedOrCancelled");return QueryResult::Guard;} // Acknowledged UI cue before final drain; no delay after the final drain.
         ULONGLONG begin=GetTickCount64(),budget=window==0?900:1500;
-        unsigned frames=0;AxisStats movement{};
+        unsigned frames=0;AxisStats movement{};kp40_preflight::SamplingTiming movementTiming{};movementTiming.begin=begin;
         while(GetTickCount64()-begin<budget){
             DWORD slot{};XINPUT_GAMEPAD pad{};
             if(Cancelled()){Fail(L"CancelledOrPnpChanged");return QueryResult::Guard;}
             if(!SingleSlot(slot,&pad,&lastGate))return QueryResult::Guard;
             if(slot!=id.slot){Fail(L"TargetSlotChanged");return QueryResult::Guard;}
-            if(window==1)movement.Add({pad.bLeftTrigger,pad.bRightTrigger,pad.sThumbLX,pad.sThumbLY,pad.sThumbRX,pad.sThumbRY});
+            if(window==1){movement.Add({pad.bLeftTrigger,pad.bRightTrigger,pad.sThumbLX,pad.sThumbLY,pad.sThumbRX,pad.sThumbRY});movementTiming.Add(GetTickCount64());}
             DWORD n{};Report p{};Six sample{};
             auto elapsed=GetTickCount64()-begin;
             auto io=Transfer(h,p,false,(DWORD)(elapsed<budget?std::min<ULONGLONG>(100,budget-elapsed):0),n);
@@ -508,8 +586,13 @@ static QueryResult DrainPrior(const Identity& id,HANDLE h,const wchar_t* action,
             if(type==Reply::EchoOrZero||type==Reply::Sensor||type==Reply::BadStatus)return QueryResult::PriorResponse;
             if(!PriorAcceptable(type))return QueryResult::ReadFault;
         }
-        if(window==1&&moving&&(movement.n<3||movement.Span(2)<2000||movement.hi[0]>3||
-            movement.hi[1]>3||movement.Span(4)>3000||movement.Span(5)>3000))return QueryResult::Guard;
+        if(window==1&&moving){
+            movementTiming.end=GetTickCount64();
+            unsigned issues=kp40_preflight::DrainIssues(movement);
+            if(!movementTiming.Pass(budget))issues|=kp40_preflight::SampleGap;
+            log<<L"查询前只读动作窗口 "<<kp40_preflight::Aggregate(movement,issues)<<L" 窗内最大采样间隔ms="<<movementTiming.maxGap<<L"\r\n";
+            if(issues){Fail(L"QueryMotionGuard: "+kp40_preflight::IssueNames(issues));return QueryResult::Guard;}
+        }
     }
     return QueryResult::Valid;
 }
@@ -626,10 +709,10 @@ static bool PrepareOfficialExit(std::wostringstream& log){
 
 static void Run(){
     std::wostringstream log;lastGate.clear();
-    log<<L"KP40 真实六轴 · 独立一次性诊断 mini v3\r\n"
+    log<<L"KP40 真实六轴 · 独立一次性诊断 · v3 后离线预检研究候选（未发布）\r\n"
        <<L"玩家自述已核对手柄固件1.2.2/接收器1.1.8（USB REV0100 不等于固件版本）。\r\n"
        <<L"只测已启用的原有官方体感映射；经单独确认才允许向唯一接口写入最多3个已核对的读取请求，无工厂/固件/配对/配置/驱动操作，不输出 vJoy。\r\n"
-       <<L"所有数据仅为汇总，不含设备或进程路径、PID、序列号、绝对样本或原始帧。后台帮助仅定位原有官方主窗并等待正常退出，不结束任何进程。\r\n";
+       <<L"所有数据仅为汇总（含窗口均值/峰值/跨度及明确失败原因），不含设备或进程路径、PID、序列号、逐帧样本或原始帧。后台帮助仅定位原有官方主窗并等待正常退出，不结束任何进程。\r\n";
     int attempts=0;
     auto done=[&](const wchar_t* reason){log<<reason<<L"\r\n";if(!lastGate.empty())log<<L"门禁详细原因="<<lastGate<<L"\r\n";log<<L"状态查询尝试次数="<<attempts<<L"（最多3；不保证每次写入成功）\r\n";ReportDone(log);};
     Status(L"正在核对北通后台；尚未读取或查询设备…");
@@ -655,16 +738,9 @@ static void Run(){
         return;
     }
     log<<L"门禁：唯一可确认 USB 根 / MI_01 00FF:0003 / 64:64:0 / ID02 / 单一 XInput 槽。\r\n";
-    AxisStats baseline,right,left;
-    Status(L"1/3 只读预检：摆正静止，松开摇杆、扳机和按键（1.3秒）");
-    if(!Observe(id,1300,baseline)){done(L"静止观察失败或取消，未查询。");return;}
-    Status(L"2/3 只读预检：不要摸摇杆，向右转手柄并保持（2.5秒）");
-    if(!Observe(id,2500,right)){done(L"右转观察失败或取消，未查询。");return;}
-    Status(L"3/3 只读预检：不要摸摇杆，向左转手柄并保持（3秒）");
-    if(!Observe(id,3000,left)){done(L"左转观察失败或取消，未查询。");return;}
-    log<<L"只读预检 LX：静止跨度="<<baseline.Span(2)<<L" 右/左相对静止均值差="<<right.Mean(2)-baseline.Mean(2)
-       <<L"/"<<left.Mean(2)-baseline.Mean(2)<<L"；只证明映射可能仍活跃，不是六轴或角度。\r\n";
-    if(!ActiveMapping(baseline,right,left)){Fail(L"OriginalMotionMappingNotVerified");done(L"关闭官方程序后原有映射未能确认仍活跃；为安全不查询、不要求改变配置。");return;}
+    auto preflight=ReadOnlyPreflight(id,log);
+    if(preflight==PreflightResult::Interrupted){done(L"设备状态改变、读取失败、提示未确认显示或取消，未查询。");return;}
+    if(preflight!=PreflightResult::Verified){done(L"关闭官方程序后原有映射未能确认仍活跃；为安全不查询、不要求改变配置。无需再次运行，反馈本报告。");return;}
     if(!Recheck(id)){done(L"设备状态变更，未查询。");return;}
     log<<L"活跃条件通过：无需修改设备或配置。\r\n";
     PostMessageW(mainWindow,MSG_APPROVE,0,0);
@@ -683,8 +759,10 @@ static void Run(){
         L"六轴 3/3：改变手柄倾斜方向并保持姿态，勿碰摇杆"};
     QueryResult failure=QueryResult::Valid;
     for(size_t i=0;i<hints.size();++i){
+        const wchar_t* prep=i==0?L"准备右转，等到继续旋转提示再动。":i==1?L"准备左转，等到继续旋转提示再动。":L"准备改变倾斜姿态，等到提示再动。";
+        if(!PrepareReadOnly(id,prep,h.value)){failure=QueryResult::Guard;break;}
         Status(L"正在排除旧35、自发响应（两个有界窗口约2.4秒），暂时不动作…");
-        auto prior=DrainPrior(id,h.value,hints[i],i<2);
+        auto prior=DrainPrior(id,h.value,hints[i],i<2,log);
         if(prior!=QueryResult::Valid){failure=prior;break;}
         DWORD responseMs{};
         auto r=OneQuery(id,h.value,values[i],attempts,responseMs);
@@ -716,6 +794,7 @@ static void Run(){
     done(changed?L"候选六轴出现变化，需开发者进一步核对。":L"候选数据未见动作变化，不能宣布已支持。");
 }
 static int SelfTest(){
+    if(auto failure=kp40_preflight::RunPreflightSelftest())return 100+(int)failure;
     for(unsigned i=0;i<256;++i)if(Dec(Enc((unsigned char)i))!=i)return 1;
     auto p=Request();if(p[0]!=2||p[1]!=0xfd||p[2]!=0x08||Enc(0x45)!=0x1d)return 2;
     Six axes{};if(Decode(p,64,axes)!=Reply::EchoOrZero||Decode(p,63,axes)!=Reply::Malformed)return 3;
@@ -859,7 +938,7 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         font=CreateFontW(-17,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");
         intro=Ctrl(L"STATIC",L"只测原有体感→左摇杆映射。退出 iControl、游戏和 Pad2Wheel；若北通窗口不见，可定位隐藏主窗。只连接这只 2.4G 接收器，不改配置或固件。",0,20,18,650,64);
         versionCheck=Ctrl(L"BUTTON",L"已核对手柄固件1.2.2 / 接收器1.1.8（不确定，请勿开始或升级）",BS_AUTOCHECKBOX,20,79,650,32,5);
-        progress=Ctrl(L"STATIC",L"勾选后点击开始。活跃条件通过才会询问是否读取六轴。",0,20,116,650,53);
+        progress=Ctrl(L"STATIC",L"勾选后点击开始；内置自动准备和有限重试。活跃条件通过才询问读取六轴。",0,20,116,650,53);
         dataBox=Ctrl(L"EDIT",L"报告将在本窗口显示。",ES_MULTILINE|ES_READONLY|WS_VSCROLL|ES_AUTOVSCROLL,20,175,650,185,0,WS_EX_CLIENTEDGE);
         startButton=Ctrl(L"BUTTON",L"开始只读预检",BS_DEFPUSHBUTTON,20,378,156,45,1);
         cancelButton=Ctrl(L"BUTTON",L"取消",BS_PUSHBUTTON,183,378,96,45,2);
@@ -893,6 +972,18 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         if(LOWORD(w)==3&&!active)Copy();
         if(LOWORD(w)==4&&!active)Save();
         return 0;
+    case MSG_STAGE_READY:{
+        auto p=(StageOffer*)l;
+        if(!Cancelled()&&active.load()&&p->serial==stageSerial.load()&&IsWindowVisible(hwnd)&&!IsIconic(hwnd)&&
+           IsWindowVisible(progress)&&SetWindowTextW(progress,p->text.c_str())){
+            // Force the target control to paint before acknowledging the cue. This proves UI dispatch,
+            // not human perception; the visible countdown still allows the user to prepare.
+            if(RedrawWindow(progress,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_UPDATENOW)){
+                stagePresented=p->serial;SetEvent(stageEvent);
+            }
+        }
+        delete p;return 0;
+    }
     case MSG_TEXT:{auto text=(std::wstring*)l;if(!Cancelled())SetWindowTextW(progress,text->c_str());delete text;return 0;}
     case MSG_HELP:{auto p=(HelpOffer*)l;if(!Cancelled()){
         SetWindowTextW(progress,L"发现北通后台，只定位并等待退出，不结束进程。\r\n如不能确认没有升级，先取消。");
@@ -926,16 +1017,50 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
     }
     return DefWindowProcW(hwnd,msg,w,l);
 }
+static int VerifyStagePrompts(){
+    // A real self-owned window runs the exact normal Wnd/StageVisible code.
+    // No device reads, writes, queries, or third-party windows are used.
+    Handle cancel(CreateEventW(nullptr,TRUE,FALSE,nullptr)),stage(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+    if(!cancel||!stage)return 41;
+    cancelEvent=cancel.value;stageEvent=stage.value;HidD_GetHidGuid(&hidGuid);
+    HINSTANCE module=GetModuleHandleW(nullptr);WNDCLASSW wc{};
+    wc.hInstance=module;wc.lpfnWndProc=Wnd;wc.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);wc.lpszClassName=L"KP40StageFixture";
+    if(!RegisterClassW(&wc))return 42;
+    HWND own=CreateWindowW(wc.lpszClassName,L"Self-owned stage test",WS_OVERLAPPEDWINDOW,100,100,712,486,nullptr,nullptr,module,nullptr);
+    if(!own)return 43;
+    struct FixtureCleanup {HWND hwnd;~FixtureCleanup(){active=false;DestroyWindow(hwnd);}} cleanup{own};
+    auto pump=[](){MSG m{};for(int i=0;i<64&&PeekMessageW(&m,nullptr,0,0,PM_REMOVE);++i){TranslateMessage(&m);DispatchMessageW(&m);}};
+    auto run=[&](const wchar_t* cue,DWORD timeout,bool dispatch){
+        std::atomic<bool> finished{false};bool ok=false;
+        std::thread t([&]{ok=StageVisible(cue,timeout);finished=true;});
+        while(!finished.load()){if(dispatch)pump();Sleep(5);}
+        t.join();return ok;
+    };
+    active=true;ShowWindow(own,SW_SHOWNOACTIVATE);UpdateWindow(own);
+    if(!run(L"self-test displayed cue",2000,true))return 44;
+    wchar_t text[128]{};GetWindowTextW(progress,text,128);
+    if(wcscmp(text,L"self-test displayed cue")||stagePresented.load()!=stageSerial.load())return 45;
+    ShowWindow(own,SW_HIDE);
+    if(run(L"hidden cue must not acknowledge",250,true))return 46;
+    ShowWindow(own,SW_SHOWNOACTIVATE);UpdateWindow(own);
+    if(run(L"undispatched cue",250,false))return 47;
+    if(!run(L"fresh cue after timeout",2000,true))return 48;
+    GetWindowTextW(progress,text,128);if(wcscmp(text,L"fresh cue after timeout"))return 49;
+    SetEvent(cancelEvent);if(run(L"cancelled cue",250,true))return 50;
+    ResetEvent(cancelEvent);pump();
+    return 0;
+}
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int show){
     if(args&&wcscmp(args,L"--selftest")==0)return SelfTest();
     if(args&&wcscmp(args,L"--verify-owned-window")==0)return VerifyOwnedWindow();
+    if(args&&wcscmp(args,L"--verify-stage-prompts")==0)return VerifyStagePrompts();
     if(args&&wcscmp(args,L"--verify-native-idle")==0)return VerifyNativeIdle();
     if(args&&wcscmp(args,L"--verify-mock-updater")==0)return VerifyMockBlocker(true);
     if(args&&wcscmp(args,L"--verify-mock-client")==0)return VerifyMockBlocker(false);
     Handle single(CreateMutexW(nullptr,TRUE,L"Local\\KP40.SixAxisDiagnostic.Single"));
     if(!single||GetLastError()==ERROR_ALREADY_EXISTS)return 1;
-    Handle cancel(CreateEventW(nullptr,TRUE,FALSE,nullptr)),decision(CreateEventW(nullptr,TRUE,FALSE,nullptr)),helper(CreateEventW(nullptr,TRUE,FALSE,nullptr));
-    if(!cancel||!decision||!helper)return 1;cancelEvent=cancel.value;decisionEvent=decision.value;helperEvent=helper.value;
+    Handle cancel(CreateEventW(nullptr,TRUE,FALSE,nullptr)),decision(CreateEventW(nullptr,TRUE,FALSE,nullptr)),helper(CreateEventW(nullptr,TRUE,FALSE,nullptr)),stage(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+    if(!cancel||!decision||!helper||!stage)return 1;cancelEvent=cancel.value;decisionEvent=decision.value;helperEvent=helper.value;stageEvent=stage.value;
     HidD_GetHidGuid(&hidGuid);WNDCLASSW c{};c.hInstance=instance;c.lpfnWndProc=Wnd;c.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);
     c.lpszClassName=L"KP40SixAxisDiagnostic";c.hCursor=LoadCursorW(nullptr,IDC_ARROW);c.hIcon=LoadIconW(nullptr,IDI_APPLICATION);
     if(!RegisterClassW(&c))return 1;

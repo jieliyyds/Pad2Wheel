@@ -1,7 +1,7 @@
 name: Build isolated KP40 raw-session mini diagnostic
 on:
   push:
-    branches: ['lab/kp40-raw-session-mini-v3-candidate']
+    branches: ['lab/kp40-raw-session-mini-v4-offline-candidate']
 permissions:
   contents: read
 jobs:
@@ -44,6 +44,7 @@ jobs:
           }
           Run-Guard '--selftest'
           Run-Guard '--verify-owned-window'
+          Run-Guard '--verify-stage-prompts'
           Run-Guard '--verify-native-idle'
           $fw=Join-Path $env:P2W_MOCK_DIR 'betopfirmwareext.exe'
           $mock=Join-Path $env:P2W_MOCK_DIR 'betopgame.exe'
@@ -60,12 +61,12 @@ jobs:
           @{
             source_commit=(git rev-parse HEAD).Trim(); tree=(git rev-parse 'HEAD^{tree}').Trim(); file=$file.Name
             bytes=$file.Length; sha256=$hash; hardware_verified=$false; publication=$false
-            selftest='PASS original V2 query/response, stale rejection, mapped-stick activity, identity, consent/attempt gate and exact topology; process categories, SHA/path/title guards, actual owned hidden-window recovery, native no-device, mock updater refusal, unverified client/no-window refusal, timeout/cancel/clear policy; no real hardware or vendor process exercised'
+            selftest='PASS 36 preflight regression cases, acknowledged real GUI cue/hidden timeout/stale/cancel; original V2 query/response, stale rejection, mapped-stick activity, identity, consent/attempt gate and exact topology; process categories, SHA/path/title guards, actual owned hidden-window recovery, native no-device, mock updater refusal, unverified client/no-window refusal, timeout/cancel/clear policy; no real hardware or vendor process exercised'
           } | ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath artifacts/source-identity.json
       - name: Upload standalone diagnostic
         uses: actions/upload-artifact@v4
         with:
-          name: KP40-SixAxis-Diagnostic-mini-v3-candidate
+          name: KP40-SixAxis-Diagnostic-mini-v4-offline-candidate
           path: artifacts/*
-          retention-days: 7
+          retention-days: 3
           if-no-files-found: error
