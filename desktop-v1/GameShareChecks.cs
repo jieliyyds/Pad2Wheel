@@ -157,8 +157,27 @@ internal static class GameShareChecks
         string am=Put("RedirectedDocuments/Automobilista 2/savegame/123/automobilista 2/profiles/default.controllersettings.v1.03.sav","opaque");
         Put("RedirectedDocuments/Automobilista 2/savegame/abc/automobilista 2/profiles/default.controllersettings.v1.03.sav","not numeric");
         require(GameConfigLocations.DiscoverAdditional(GameCatalog.Find("ams2").Profile,redirected,root,[],[]).Single().Path==am,"AMS2 exact numeric profile");
-        string rr=Put("RedirectedDocuments/My Games/SimBin/RaceRoom Racing Experience/UserData/ControlSet/Test.rcs","wheel");
+        const string rrFixture="Control - Steer Left=\"(1, 2, 7, 0)\"\nControl - Steer Right=\"(1, 1, 7, 0)\"\nControl - Accelerate=\"(1, 4, 8, 1)\"\nControl - Brake=\"(1, 12, 8, 5)\"";
+        string rr=Put("RedirectedDocuments/My Games/SimBin/RaceRoom Racing Experience/UserData/ControlSet/Test.rcs",rrFixture);
         require(GameConfigLocations.DiscoverAdditional(GameCatalog.Find("raceroom").Profile,redirected,root,[],[]).Single().Path==rr,"RaceRoom control set");
+        var rrGame=GameCatalog.Find("raceroom").Profile;
+        require(GameProfileShare.DiscoverUserFiles(rrGame,root,redirected).Single().Path==rr,"RaceRoom private share finds exact player ControlSet");
+        var rrSnap=GameProfileShare.Read(rrGame,GameProfileShare.Manual(rrGame,rr));
+        require(rrSnap.CommunityBlock!=null&&rrSnap.Name=="controller.rcs"&&rrSnap.Preview==rrFixture,"RaceRoom validated RCS private only and user filename omitted");
+        Reject(rrGame,Put("manual/bad.rcs","Control - Steer Left=(1,2,3,4)"),"RaceRoom incomplete invalid RCS refused");
+        Reject(rrGame,Put("manual/controls.json",rrFixture),"RaceRoom wrong extension refused");
+        Reject(GameCatalog.Find("iracing").Profile,ir1,"iRacing opaque pair cannot be shared as a single file");
+        Reject(GameCatalog.Find("ams2").Profile,am,"AMS2 opaque saved profile not exported");
+        var rfGame=GameCatalog.Find("rfactor2").Profile;
+        var rf=Put("rf2/private/Controller.JSON","{\"General Controls\":{\"Steering Sensitivity\":1,\"Brake Sensitivity\":1,\"Throttle Sensitivity\":1}}");
+        require(GameProfileShare.Read(rfGame,GameProfileShare.Manual(rfGame,rf)).CommunityBlock!=null,"rFactor2 known controller JSON private share only");
+        string rfExe=Put("rf2/game/Bin64/rFactor2.exe","fixture");
+        string rfCurrent=Put("rf2/game/UserData/player/Controller.JSON",File.ReadAllText(rf));
+        Put("rf2/game/UserData/Controller/Other.JSON",File.ReadAllText(rf));
+        require(GameProfileShare.Discover(rfGame with {Executable=rfExe,Platform=GamePlatform.Unknown}).Single().Path==rfCurrent,
+            "rFactor2 sharing discovers matched install active player file only");
+        Reject(rfGame,Put("rf2/private/player.JSON",File.ReadAllText(rf)),"rFactor2 player metadata not exported");
+        Reject(rfGame,Put("rf2/private/Controller.JSON","{\"steering\":0}"),"rFactor2 unrelated valid JSON refused");
         foreach(var (id,exe,relative) in new[]{
           ("fh5","ForzaHorizon5.exe","media/inputmappingprofiles.zip"),
           ("fh6","ForzaHorizon6.exe","media/inputmappingprofiles.zip"),

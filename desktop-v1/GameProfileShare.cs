@@ -44,7 +44,8 @@ internal static class GameProfileShare
         {
             Game = GameCatalog.Find(game.Id)?.Profile.Name ?? (game.Id == "fh4" ? "Forza Horizon 4" : game.Id == "ets2" ? "Euro Truck Simulator 2" : game.Name.ReplaceLineEndings(" "));
             GameId = GameCatalog.IsBuiltIn(game.Id) ? game.Id : "custom";
-            Name = Path.GetFileName(file.Path);
+            // RaceRoom supports arbitrary user-entered profile filenames; omit the original name in private ZIP metadata.
+            Name = game.Id == "raceroom" ? "controller.rcs" : Path.GetFileName(file.Path);
             Platform = file.Platform;
             bytes = data;
             Digest = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
@@ -157,6 +158,10 @@ internal static class GameProfileShare
         "acc" => @"自动检查 文档\Assetto Corsa Competizione\Config\controls.json；只读分享，不覆盖。",
         "beamng" => @"按本机 BeamNG.drive.ini 查找 User Folder 的 settings\inputmaps\*.diff；旧版目录也可查找。只读分享。",
         "acevo" => @"自动检查 Saved Games\ACE 与旧版 文档\ACE，仅接受 input_devices.inputdeviceconfiguration（二进制输入配置）。",
+        "raceroom" => @"自动检查 文档\My Games\SimBin\RaceRoom Racing Experience\UserData\ControlSet\*.rcs。选择已在游戏中使用的控制方案，仅可私下分享。",
+        "rfactor2" => @"自动检查已识别安装目录\UserData\player\Controller.JSON。仅分享当前玩家文件，不读取默认配置目录。",
+        "iracing" => "可定位 controls.cfg 和 joyCalib.yaml；两者应配套。格式未验证，暂不支持分享原文件。",
+        "ams2" => "可定位控制器 SAV；格式未验证，暂不支持分享原文件。",
         _ => "该游戏暂未收录自动路径。请在游戏内保存按键配置，再手动选择单独的可读输入配置文件（controls、input、bindings 等）；不接受整目录、存档或未知二进制。"
     };
 
@@ -170,6 +175,8 @@ internal static class GameProfileShare
                 ? GameConfig.IsStoreProfile(p) ? "Xbox 商店版（已知配置目录）" : "Steam"
                 : "ETS2 本地配置")));
         found.AddRange(DiscoverUserFiles(game,home,docs,Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),GameConfigLocations.SavedGamesPath()));
+        // rFactor2 uses only the exact active player file from a matched executable, not bundled presets.
+        if(game.Id=="rfactor2") found.AddRange(GameConfigLocations.Discover(game).Where(x=>x.Player&&!x.Hint).Select(x=>new Candidate(x.Path,x.Platform)));
         return found.Where(c => Available(c.Path)).DistinctBy(c=>c.Path,StringComparer.OrdinalIgnoreCase)
             .OrderByDescending(c=>File.GetLastWriteTime(c.Path)).Take(50).ToArray();
     }
@@ -184,6 +191,16 @@ internal static class GameProfileShare
         if (game.Id == "acc")
             foreach (string doc in documents) candidates.Add(new(Path.Combine(doc,"Assetto Corsa Competizione","Config","controls.json"),"PC 文档目录"));
         if (game.Id == "beamng") candidates.AddRange(DiscoverBeamMaps(localData));
+        if (game.Id == "raceroom")
+            foreach (string doc in documents)
+                try
+                {
+                    var folder=LocalPath(Path.Combine(doc,"My Games","SimBin","RaceRoom Racing Experience","UserData","ControlSet"));
+                    if(Directory.Exists(folder))
+                        foreach(string profile in Directory.EnumerateFiles(folder,"*.rcs",SearchOption.TopDirectoryOnly).Take(100))
+                            candidates.Add(new(profile,"PC 文档目录"));
+                }
+                catch(Exception e) when(e is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException) { }
         if (game.Id == "acevo")
         {
             if (Path.IsPathFullyQualified(home))
@@ -292,6 +309,31 @@ internal static class GameProfileShare
         }
         catch(JsonException) { throw new InvalidOperationException("不是 BeamNG 输入映射 JSON。"); }
     }
+    // Verified from RaceRoom player configuration examples. Do not interpret device
+    // indices or copy any sample values; collect only a user's selected profile privately.
+    private static void CheckRaceRoom(string content)
+    {
+        foreach(string key in new[]{"Steer Left","Steer Right","Accelerate","Brake"})
+        {
+            string pattern=@"(?im)^[ \t]*Control - "+Regex.Escape(key)+@"[ \t]*=[ \t]*""\([ \t]*-?\d{1,10}[ \t]*,[ \t]*-?\d{1,10}[ \t]*,[ \t]*-?\d{1,10}[ \t]*,[ \t]*-?\d{1,10}[ \t]*\)""[ \t]*(?://[^\r\n]*)?\r?$";
+            if(Regex.Matches(content,pattern).Count!=1)
+                throw new InvalidOperationException("未找到 RaceRoom 控制方案的四项已知输入绑定（左右转向、油门、刹车）。");
+        }
+    }
+    private static void CheckRfactor(string content)
+    {
+        try
+        {
+            using var doc=JsonDocument.Parse(content,new JsonDocumentOptions { MaxDepth=32 });
+            if(doc.RootElement.ValueKind!=JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("General Controls",out var controls) || controls.ValueKind!=JsonValueKind.Object)
+                throw new InvalidOperationException("不是 rFactor 2 玩家控制器 JSON。");
+            foreach(string key in new[]{"Steering Sensitivity","Brake Sensitivity","Throttle Sensitivity"})
+                if(!controls.TryGetProperty(key,out var value)||value.ValueKind!=JsonValueKind.Number)
+                    throw new InvalidOperationException("没有 rFactor 2 已知控制器设置字段。");
+        }
+        catch(JsonException) { throw new InvalidOperationException("不是 rFactor 2 玩家控制器 JSON。"); }
+    }
     private static void CheckAcc(string content)
     {
         try
@@ -354,7 +396,11 @@ internal static class GameProfileShare
         string path=LocalPath(candidate.Path), name=Path.GetFileName(path);
         bool Is(string n)=>name.Equals(n,StringComparison.OrdinalIgnoreCase);
         bool forza=game.Id=="fh4", truck=game.Id is "ets2" or "ats", ac=game.Id=="ac", evo=game.Id=="acevo", acc=game.Id=="acc", beam=game.Id=="beamng";
-        if (forza ? !(Is(ForzaName) || Is("Profiles") && GameConfig.IsStoreProfile(path))
+        bool rr=game.Id=="raceroom", rf=game.Id=="rfactor2";
+        if(game.Id is "iracing" or "ams2") throw new InvalidOperationException("已定位输入文件，但格式尚未验证；不要分享二进制、存档或单独的校准文件。");
+        if (rr ? !Path.GetExtension(name).Equals(".rcs",StringComparison.OrdinalIgnoreCase)
+            : rf ? !Is("Controller.JSON")
+            : forza ? !(Is(ForzaName) || Is("Profiles") && GameConfig.IsStoreProfile(path))
             : truck ? !Is("controls.sii") : ac ? !Is("controls.ini") : evo ? !Is(EvoName) : acc ? !Is("controls.json") : beam ? !BeamMapName.IsMatch(name) : !InputName.IsMatch(name))
             throw new InvalidOperationException("不是该游戏已知的输入配置文件名，不导出存档或其他数据。");
         using var stream = new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
@@ -381,6 +427,8 @@ internal static class GameProfileShare
         else if (ac && !Regex.IsMatch(content,@"(?im)^\s*\[(?:STEER|THROTTLE|BRAKES?|JOY|X360)\]"))
             throw new InvalidOperationException("未找到神力科莎控制配置的已知段。");
         else if (acc) CheckAcc(content);
+        else if (rr) CheckRaceRoom(content);
+        else if (rf) CheckRfactor(content);
         else if (beam) CheckBeamMap(content);
         else if (!forza && !truck && !ac && !InputTerms.IsMatch(content))
             throw new InvalidOperationException("没找到可识别的输入映射内容。");
