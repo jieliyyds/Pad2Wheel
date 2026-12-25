@@ -30,24 +30,29 @@ internal sealed partial class MainWindow
 {
     private static bool OffersActiveDiagnostic(SupportAnswer answer)=>answer?.Category is SupportCategory.Device or SupportCategory.Motion or SupportCategory.Controls or SupportCategory.Other;
     private Window ActiveDiagnosticDialog(SupportAnswer answer,Action<string[]> accepted,
-        Func<IProgress<string>,CancellationToken,Task<string[]>> fixture=null)
+        Func<IProgress<string>,CancellationToken,Task<string[]>> fixture=null,Action<bool> consentFixture=null)
     {
-        var dialog=Dialog("可选 · 输入动作检测",660,370);
+        var dialog=Dialog("可选 · 输入动作检测",660,438);
         var body=(Canvas)dialog.Content;
         Add(body,Text("一次检测，按屏幕提示转动手柄、按扳机和按键。",19,strong:true),24,69,610,36);
-        Add(body,Text("先退出游戏；只保留本次要测的手柄。检测不会启动方向盘输出，也不会保存按键映射。仅保存变化摘要。北通鲲鹏40候选只读采样，不向设备发送命令；唯一 8K 接收器仍使用原有临时心跳探测。",14,colors.Muted),24,112,610,65);
+        Add(body,Text("先退出游戏；只保留本次要测的手柄。检测不会启动方向盘输出，也不会保存按键映射。仅保存变化摘要。北通候选默认仅被动采样；唯一 8K 接收器仍使用原有临时心跳探测。",14,colors.Muted),24,112,610,65);
         var status=Text("约 15–35 秒。北通鲲鹏40用户请先停止方向盘输出，并关闭手机转向以免混淆。其他手柄若尚未开启体感，只测可读按键；可跳过。",15);
         Add(body,status,24,192,610,83);
+        var queryConsent=new CheckBox{Content="我同意向鲲鹏40发送有限次数的已知传感器查询（不改设置、配对或固件）",Foreground=colors.Ink,FontSize=14,Visibility=answer.Category==SupportCategory.Motion?Visibility.Visible:Visibility.Collapsed};
+        AutomationProperties.SetAutomationId(queryConsent,"kp40-query-consent");
+        Add(body,queryConsent,24,278,610,44);
         var cancel=new CancellationTokenSource();bool running=false,closePending=false;
         Button startButton=null,skipButton=null;
         startButton=Action("开始动作检测",async()=>{
-            running=true;startButton.IsEnabled=false;skipButton.IsEnabled=false;
+            running=true;startButton.IsEnabled=false;skipButton.IsEnabled=false;queryConsent.IsEnabled=false;
+            bool kp40Query=queryConsent.IsChecked==true && answer.Category==SupportCategory.Motion;
+            consentFixture?.Invoke(kp40Query);
             var progress=new Progress<string>(s=>{if(running&&!closePending)status.Text=s;});
             string[] evidence;
             try {
                 // A connected phone is only observed through its existing immutable snapshot.
                 var phone=phoneHost?.Steering==true&&phoneHost.Connected?phoneHost.Input:null;
-                evidence=fixture!=null?await fixture(progress,cancel.Token):await Task.Run(()=>CollectActiveDiagnostic(answer,phone,progress,cancel.Token));
+                evidence=fixture!=null?await fixture(progress,cancel.Token):await Task.Run(()=>CollectActiveDiagnostic(answer,phone,progress,cancel.Token,kp40Query));
             } catch(OperationCanceledException){evidence=["主动动作检测：玩家取消；没有完成。"];}
             catch(Exception e){evidence=["主动动作检测：读取未完成（"+e.GetType().Name+"）；未启动游戏输出。"];}
             finally{running=false;}
@@ -57,7 +62,7 @@ internal sealed partial class MainWindow
         skipButton=Action("跳过，继续生成报告",()=>{accepted(["主动动作检测：未执行（玩家选择跳过）。"]);dialog.Close();});
         AutomationProperties.SetAutomationId(startButton,"active-diagnostic-start");
         AutomationProperties.SetAutomationId(skipButton,"active-diagnostic-skip");
-        Add(body,skipButton,24,304,250,40);Add(body,startButton,408,304,225,40);
+        Add(body,skipButton,24,365,250,40);Add(body,startButton,408,365,225,40);
         dialog.Closing+=(_,e)=>{if(running){e.Cancel=true;closePending=true;cancel.Cancel();status.Text="正在结束检测，请稍候…";}};
         dialog.Closed+=(_,_)=>cancel.Dispose();
         return dialog;
@@ -68,10 +73,10 @@ internal sealed partial class MainWindow
         string[] result=["主动动作检测：未执行（关闭）。"];
         ActiveDiagnosticDialog(answer,items=>result=items).ShowDialog();return result;
     }
-    internal Window VerifyActiveDiagnosticWindow(SupportAnswer answer,Action<string[]> result,Func<IProgress<string>,CancellationToken,Task<string[]>> fixture)
-        =>ActiveDiagnosticDialog(answer,result,fixture);
+    internal Window VerifyActiveDiagnosticWindow(SupportAnswer answer,Action<string[]> result,Func<IProgress<string>,CancellationToken,Task<string[]>> fixture,Action<bool> consentFixture=null)
+        =>ActiveDiagnosticDialog(answer,result,fixture,consentFixture);
 
-    private string[] CollectActiveDiagnostic(SupportAnswer answer,PhoneInput phone,IProgress<string> prompt,CancellationToken token)
+    private string[] CollectActiveDiagnostic(SupportAnswer answer,PhoneInput phone,IProgress<string> prompt,CancellationToken token,bool kp40Query)
     {
         if(engine.Busy)
         {
@@ -95,8 +100,9 @@ internal sealed partial class MainWindow
             {
                 // Separate opt-in experiment; the route is read-only and never selects a
                 // steering or pedal provider. A matched candidate returns only evidence.
-                var betop=BetopMotionDiagnostic.TryRun(scan,phone!=null,prompt,token,()=>engine.Busy);
+                var betop=BetopMotionDiagnostic.TryRun(scan,phone!=null,prompt,token,()=>engine.Busy,kp40Query);
                 if(betop!=null)return betop;
+                if(kp40Query)return ["北通定向查询：找不到目标，未发送查询。"];
             }
             var selected=scan.G7();
             string[] motionEvidence=[];

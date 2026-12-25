@@ -24,6 +24,7 @@ internal static partial class Verification
             var lab = new Profiles(Path.Combine(folder, "diag-"+Guid.NewGuid().ToString("N")));
             var recorder = new InputReport(lab);
             Check(BetopMotionDiagnostic.VerifyTopologyFixture(), "KP40 Probe2: actual anonymized 20BC:5127 XUSB no-MI alias and vendor MI_01 converge to one physical USB ancestor; separate roots, incomplete/Bluetooth/conflicting ancestry and explicit gate reasons fail closed");
+            Check(BetopMotionDiagnostic.VerifyKnownQueryFixture(), "KP40 Probe3: official exact encrypted 64-byte query, signed six-axis decoding and reject plain/wrong frame");
             Check(BetopMotionDiagnostic.VerifyConcurrentReaders(), "KP40 Probe2: real phase worker scheduling progresses two synchronous HID readers and a control comparator concurrently");
             Check(BetopMotionDiagnostic.VerifyFixtures(), "KP40: exact candidate IDs, descriptor policy and privacy-preserving differential aggregate fixtures");
             Check(InputDiagnosticInventory.VerifyFixtures(), "All relevant USB/HID IDs, unknown model, multi-controller, no device, privacy and anonymous topology fixtures pass");
@@ -110,6 +111,13 @@ internal static partial class Verification
             var runActive=win.VerifyActiveDiagnosticWindow(new(SupportCategory.Controls),x=>chosen=x,(progress,token)=>{activeCalls++;return Task.FromResult(new[]{"主动动作检测 fixture only"});});
             Walk(runActive).OfType<Button>().Single(b=>System.Windows.Automation.AutomationProperties.GetAutomationId(b)=="active-diagnostic-start").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(activeCalls==1&&chosen?.Single()=="主动动作检测 fixture only","Active diagnostic: explicit actual start button invokes only one bounded fixture");
+            bool? agreed=null;
+            var queryDialog=win.VerifyActiveDiagnosticWindow(new(SupportCategory.Motion),x=>chosen=x,(progress,token)=>Task.FromResult(new[]{"fixture"}),x=>agreed=x);
+            var consent=Walk(queryDialog).OfType<CheckBox>().Single(b=>System.Windows.Automation.AutomationProperties.GetAutomationId(b)=="kp40-query-consent");
+            Check(consent.IsChecked!=true&&consent.Visibility==Visibility.Visible,"KP40 Probe3: separate visible consent is unchecked by default");
+            consent.IsChecked=true;
+            Walk(queryDialog).OfType<Button>().Single(b=>System.Windows.Automation.AutomationProperties.GetAutomationId(b)=="active-diagnostic-start").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(agreed==true,"KP40 Probe3: real checkbox explicitly enables only diagnostic query fixture");
             var testActiveReport=win.VerifyInputReportWindow(_=>{},chosen,answer:new(SupportCategory.Controls));
             Check(Walk(testActiveReport).OfType<TextBox>().Single().Text.Contains(chosen[0]),"Active diagnostic evidence appears in frozen actual report preview");testActiveReport.Close();
             var evidence=InputDiagnosticInventory.Capture();

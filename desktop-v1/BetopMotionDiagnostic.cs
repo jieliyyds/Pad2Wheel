@@ -308,7 +308,7 @@ internal static class BetopMotionDiagnostic
         return Task.WhenAll(tasks);
     }
 
-    internal static string[] TryRun(HomeInputScan scan,bool phone,IProgress<string> prompt,CancellationToken token,Func<bool> busy)
+    internal static string[] TryRun(HomeInputScan scan,bool phone,IProgress<string> prompt,CancellationToken token,Func<bool> busy,bool query=false)
     {
         var paths=WindowsPorts.Hid().Select(x=>x.Path).Where(CandidatePath).Distinct(StringComparer.OrdinalIgnoreCase).Take(33).ToArray();
         InputDiagnosticInventory.Node[] nodes;
@@ -316,8 +316,8 @@ internal static class BetopMotionDiagnostic
         catch{return paths.Length==0?null:["北通鲲鹏40实验采样：无法验证设备拓扑；未读取报告。"];}
         var relevant=nodes.Where(n=>IsCandidate(InputDiagnosticInventory.ParseId(n.Id))).ToArray();
         if(paths.Length==0&&relevant.Length==0)return null;
-        var lines=new List<string>{"北通鲲鹏40 2.4G 实验性只读诊断（包括共享 KP20A ID，仅候选，不宣称型号确认）",
-            "没有发送控制命令/写特性报告/改固件/更改驱动/输出 vJoy；没有保存逐帧、设备路径或序列号。",
+        var lines=new List<string>{query?"北通鲲鹏40 2.4G 实验性定向传感器查询（仅 20BC:5127）":"北通鲲鹏40 2.4G 实验性只读诊断（包括共享 KP20A ID，仅候选，不宣称型号确认）",
+            query?"明确选择了传感器查询；不会更改模式、配对、固件、驱动或 vJoy；不会保存逐帧/路径/序列号。":"没有发送控制命令/写特性报告/改固件/更改驱动/输出 vJoy；没有保存逐帧、设备路径或序列号。",
             "没有假定传感器偏移、字节序、比例或 XInput 属于指定物理手柄。"};
         if(paths.Length>32){lines.Add("候选接口过多，未打开；请断开其他手柄。");return [..lines];}
         var map=nodes.DistinctBy(x=>x.Id,StringComparer.OrdinalIgnoreCase).ToDictionary(x=>x.Id,StringComparer.OrdinalIgnoreCase);
@@ -351,6 +351,7 @@ internal static class BetopMotionDiagnostic
                 "合格接口数量过多；未读取报告。");
             return [..lines];
         }
+        if(query)return RunKnownQuery(scan,endpoints.ToArray(),roots,lines,prompt,token,busy);
         var channels=new List<Channel>();
         try
         {
@@ -427,6 +428,105 @@ internal static class BetopMotionDiagnostic
         finally{foreach(var c in channels)try{c.Dispose();}catch{}}
     }
 
+    // Probe3: exact, opt-in status query only. No factory init or mode switch.
+    private static bool ExactQueryTarget(Endpoint e)=>e.Id.Bus=="HID"&&e.Id.Mi=="01"&&e.Id.Vid=="20BC"&&e.Id.Pid=="5127"&&
+        e.Topology.Root!=null&&e.Descriptor is {SampleEligible:true} d&&d.Id.Vendor==0x20BC&&d.Id.Product==0x5127&&d.Id.Version==0x0100&&
+        d.Caps.Page==0x00ff&&d.Caps.Usage==3&&d.Caps.Input==64&&d.Caps.Output==64&&d.Caps.Feature==0&&d.ReportIds.SequenceEqual(new byte[]{2});
+    private static readonly byte[] NibbleCipher=[0,10,6,15,1,12,2,9,14,3,7,13,4,11,5,8];
+    private static byte Decode(byte b)=>(byte)((Array.IndexOf(NibbleCipher,(byte)(b>>4))<<4)|((b&15)^8));
+    private static byte Encode(byte b)=>(byte)((NibbleCipher[b>>4]<<4)|((b&15)^8));
+    private static byte[] SensorRequest()
+    {
+        // Official kp40.js getTestData -> raw [02,35]. Native encryption
+        // applies AFTER padding to registered size. Report ID is unchanged.
+        var report=Enumerable.Repeat(Encode(0),64).ToArray();report[0]=2;report[1]=Encode(0x35);return report;
+    }
+    private static short[] DecodeSensor(ReadOnlySpan<byte> report)
+    {
+        if(report.Length!=64||report[0]!=2||report[1]!=Encode(0x35))return null;
+        var axes=new short[6];
+        for(int i=0;i<6;i++)axes[i]=unchecked((short)(Decode(report[2+2*i])|(Decode(report[3+2*i])<<8)));
+        return axes;
+    }
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    private static extern SafeFileHandle CreateFile(string path,uint access,uint sharing,nint security,uint creation,uint flags,nint template);
+    private sealed class SensorStats
+    {
+        internal int Count;
+        private readonly int[] lo=Enumerable.Repeat(int.MaxValue,6).ToArray(),hi=Enumerable.Repeat(int.MinValue,6).ToArray();
+        private readonly long[] sum=new long[6];
+        internal void Add(short[] v){for(int i=0;i<6;i++){lo[i]=Math.Min(lo[i],v[i]);hi[i]=Math.Max(hi[i],v[i]);sum[i]+=v[i];}Count++;}
+        internal string Describe(SensorStats baseline)=>Count<2?"统计不足":string.Join(",",Enumerable.Range(0,6).Select(i=>
+            (i<3?"GYR":"ACC")+(i%3+1)+"跨度="+(hi[i]-lo[i])+"/静止均值差="+(baseline?.Count>=2?Math.Round((double)sum[i]/Count-(double)baseline.sum[i]/baseline.Count).ToString(CultureInfo.InvariantCulture):"未知")));
+    }
+    private static string[] RunKnownQuery(HomeInputScan scan,Endpoint[] endpoints,InputDiagnosticInventory.Node[] roots,List<string> lines,IProgress<string> prompt,CancellationToken token,Func<bool> busy)
+    {
+        // No broad hardware write path: one exact interface, one physical
+        // root, one XInput slot. Exclusive read/write handle fails if another
+        // application holds this vendor endpoint. Existing gameplay untouched.
+        if(endpoints.Length!=1||roots.Length!=1||scan.Slots.Length!=1||!ExactQueryTarget(endpoints[0]))
+        {lines.Add("定向查询拒绝：目标描述符/接口数量/XInput 条件不是已验证的唯一 20BC:5127；未发送。");return [..lines];}
+        var e=endpoints[0];int requests=0,accepted=0;
+        try
+        {
+            token.ThrowIfCancellationRequested();if(busy())throw new InvalidOperationException();
+            using var h=CreateFile(e.Path,0xc0000000,0,0,3,0x40000000,0);
+            if(h.IsInvalid||!ExactQueryTarget(e with {Descriptor=Describe(h,e.Id)}))
+            {lines.Add("定向查询拒绝：独占句柄或重新验证失败；请退出其他手柄管理软件。未发送。");return [..lines];}
+            using var stream=new FileStream(h,FileAccess.ReadWrite,1,true);
+            short[] SampleOne()
+            {
+                token.ThrowIfCancellationRequested();if(busy()||Pad.Single(Pad.ReadSlot,out _)!=scan.Slots[0])throw new InvalidOperationException();
+                using var limit=CancellationTokenSource.CreateLinkedTokenSource(token);limit.CancelAfter(450);
+                // Windows queues HID input reports; do one synchronous logical
+                // request/reply at a time, without concurrent FileStream use.
+                byte[] reply=new byte[64];
+                try
+                {
+                    requests++;stream.WriteAsync(SensorRequest().AsMemory(),limit.Token).AsTask().WaitAsync(TimeSpan.FromMilliseconds(850),token).GetAwaiter().GetResult();
+                    int n=stream.ReadAsync(reply.AsMemory(),limit.Token).AsTask().WaitAsync(TimeSpan.FromMilliseconds(850),token).GetAwaiter().GetResult();
+                    // Any unknown report stops, no fallback command or retry.
+                    var a=DecodeSensor(reply.AsSpan(0,n));if(a==null)throw new InvalidDataException();accepted++;return a;
+                }
+                finally{limit.Cancel();}
+            }
+            prompt.Report("北通定向读取验证：保持手柄静止，等待首个 0x35 响应。");
+            _=SampleOne();
+            string[] actions=["摆正静止","持续缓慢向右转动再回正","持续缓慢向左转动再回正","回到中心保持静止"];
+            SensorStats baseline=null;
+            for(int phase=0;phase<actions.Length;phase++)
+            {
+                prompt.Report($"北通传感器查询 {phase+1}/{actions.Length}：{actions[phase]}（约 4 秒）");
+                var stats=new SensorStats();
+                for(int i=0;i<12;i++)
+                {
+                    if(token.WaitHandle.WaitOne(270))token.ThrowIfCancellationRequested();
+                    stats.Add(SampleOne());
+                }
+                baseline??=stats;
+                lines.Add($"阶段 {phase+1}（{actions[phase]}）：已解码六轴响应={stats.Count}，原始计数单位，{stats.Describe(baseline)}");
+            }
+            lines.Add("收到匹配传感器回复头并按官方布局解码；恒定/全零数据不能证明体感成功；仍需动作变化确认轴向、比例、时序和游戏联动，尚未接入方向盘。");
+        }
+        catch(OperationCanceledException) when(!token.IsCancellationRequested){lines.Add("定向查询超时，已停止，不重试。常规模式是否支持查询仍未知。");}
+        catch(TimeoutException){lines.Add("定向读取未及时结束，已停止，不重试。常规模式是否支持查询仍未知。");}
+        catch(InvalidDataException){lines.Add("收到非预期长度或子类型，已停止，不记录原始报文，不重试。");}
+        catch(OperationCanceledException){lines.Add("玩家取消，已停止查询。");}
+        catch(Exception ex){lines.Add("定向查询结束："+ex.GetType().Name+"；不重试。");}
+        finally{lines.Add($"已发送传感器查询尝试={requests}，精确响应={accepted}；仅 0x35，未发送模式/配对/固件/配置指令。");}
+        return [..lines];
+    }
+    internal static bool VerifyKnownQueryFixture()
+    {
+        var frame=SensorRequest();if(frame.Length!=64||frame[0]!=2||frame[1]!=0xfd||frame.Skip(2).Any(b=>b!=8))return false;
+        for(int i=0;i<256;i++)if(Decode(Encode((byte)i))!=i)return false;
+        short[] expected=[-300,1200,-32768,32767,0,-1];
+        for(int i=0;i<expected.Length;i++){frame[2+i*2]=Encode(unchecked((byte)expected[i]));frame[3+i*2]=Encode(unchecked((byte)(expected[i]>>8)));}
+        if(!DecodeSensor(frame).SequenceEqual(expected)||DecodeSensor(frame.AsSpan(0,63))!=null)return false;
+        frame[1]=0x35;return DecodeSensor(frame)==null;
+    }
+
     // Recreates (anonymized) the player's 20BC:5127 topology in report 2:
     // HID gamepad -> USB hidusb no-MI alias -> USB MI_00 xusb22 ->
     // USB physical composite root -> non-BETOP USB hub;
@@ -449,7 +549,9 @@ internal static class BetopMotionDiagnostic
         var desc=new Descriptor(new(){Vendor=0x20BC,Product=0x5127,Version=0x0100},
             new(){Page=0x00FF,Usage=3,Input=64,Output=64},[2],true,true);
         var e=new Endpoint(1,"fixture-private-path",InputDiagnosticInventory.ParseId(vendor.Id),desc,Root(vendor,map));
-        if(GateReasons(scan,false,valid,[e]).Length!=0)return false;
+        if(GateReasons(scan,false,valid,[e]).Length!=0||!ExactQueryTarget(e)||ExactQueryTarget(e with {Id=InputDiagnosticInventory.ParseId(gamepad.Id)})||
+            ExactQueryTarget(e with {Descriptor=desc with {Id=new(){Vendor=0x20BC,Product=0x5127,Version=0x0101}}})||
+            ExactQueryTarget(e with {Descriptor=desc with {Caps=new(){Page=0x00FF,Usage=3,Input=64,Output=63}}}))return false;
         // Real independent second root of same model and same Container ID still blocked.
         var second=root with {Id=@"USB\VID_20BC&PID_5127\fixture-other"};
         var another=root with {Id=@"USB\VID_20DD&PID_5127\fixture-complement"};
