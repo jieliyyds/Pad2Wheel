@@ -460,6 +460,8 @@ internal static class BetopMotionDiagnostic
         internal string Describe(SensorStats baseline)=>Count<2?"统计不足":string.Join(",",Enumerable.Range(0,6).Select(i=>
             (i<3?"GYR":"ACC")+(i%3+1)+"跨度="+(hi[i]-lo[i])+"/静止均值差="+(baseline?.Count>=2?Math.Round((double)sum[i]/Count-(double)baseline.sum[i]/baseline.Count).ToString(CultureInfo.InvariantCulture):"未知")));
     }
+    private static bool InitialSensorEvidence(ReadOnlySpan<byte> reply,short[] axes)=>axes!=null&&!reply.SequenceEqual(SensorRequest())&&axes.Any(v=>v!=0);
+    private sealed class SensorEchoException:Exception {}
     private static string[] RunKnownQuery(HomeInputScan scan,Endpoint[] endpoints,InputDiagnosticInventory.Node[] roots,List<string> lines,IProgress<string> prompt,CancellationToken token,Func<bool> busy)
     {
         // No broad hardware write path: one exact interface, one physical
@@ -487,7 +489,9 @@ internal static class BetopMotionDiagnostic
                     requests++;stream.WriteAsync(SensorRequest().AsMemory(),limit.Token).AsTask().WaitAsync(TimeSpan.FromMilliseconds(850),token).GetAwaiter().GetResult();
                     int n=stream.ReadAsync(reply.AsMemory(),limit.Token).AsTask().WaitAsync(TimeSpan.FromMilliseconds(850),token).GetAwaiter().GetResult();
                     // Any unknown report stops, no fallback command or retry.
-                    var a=DecodeSensor(reply.AsSpan(0,n));if(a==null)throw new InvalidDataException();accepted++;return a;
+                    var a=DecodeSensor(reply.AsSpan(0,n));if(a==null)throw new InvalidDataException();
+                    if(accepted==0&&!InitialSensorEvidence(reply,a))throw new SensorEchoException();
+                    accepted++;return a;
                 }
                 finally{limit.Cancel();}
             }
@@ -511,6 +515,7 @@ internal static class BetopMotionDiagnostic
         }
         catch(OperationCanceledException) when(!token.IsCancellationRequested){lines.Add("定向查询超时，已停止，不重试。常规模式是否支持查询仍未知。");}
         catch(TimeoutException){lines.Add("定向读取未及时结束，已停止，不重试。常规模式是否支持查询仍未知。");}
+        catch(SensorEchoException){lines.Add("首个响应是回显或六轴全零；不能证明传感器数据。已停止，不重复查询。");}
         catch(InvalidDataException){lines.Add("收到非预期长度或子类型，已停止，不记录原始报文，不重试。");}
         catch(OperationCanceledException){lines.Add("玩家取消，已停止查询。");}
         catch(Exception ex){lines.Add("定向查询结束："+ex.GetType().Name+"；不重试。");}
@@ -521,9 +526,10 @@ internal static class BetopMotionDiagnostic
     {
         var frame=SensorRequest();if(frame.Length!=64||frame[0]!=2||frame[1]!=0xfd||frame.Skip(2).Any(b=>b!=8))return false;
         for(int i=0;i<256;i++)if(Decode(Encode((byte)i))!=i)return false;
+        if(InitialSensorEvidence(frame,DecodeSensor(frame)))return false;
         short[] expected=[-300,1200,-32768,32767,0,-1];
         for(int i=0;i<expected.Length;i++){frame[2+i*2]=Encode(unchecked((byte)expected[i]));frame[3+i*2]=Encode(unchecked((byte)(expected[i]>>8)));}
-        if(!DecodeSensor(frame).SequenceEqual(expected)||DecodeSensor(frame.AsSpan(0,63))!=null)return false;
+        if(!InitialSensorEvidence(frame,DecodeSensor(frame))||!DecodeSensor(frame).SequenceEqual(expected)||DecodeSensor(frame.AsSpan(0,63))!=null)return false;
         frame[1]=0x35;return DecodeSensor(frame)==null;
     }
 
