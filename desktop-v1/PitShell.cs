@@ -93,6 +93,7 @@ internal sealed partial class MainWindow
         });
         node.Resources[typeof(ScrollBar)] = scroll;
         node.Resources["PitAccent"] = palette.Accent;
+        node.Resources["PitSurface"] = palette.Panel;
         var check = new Style(typeof(CheckBox));
         check.Setters.Add(new Setter(Control.TemplateProperty, ChecklistFrame));
         check.Setters.Add(new Setter(BackgroundProperty, palette.Recess));
@@ -122,19 +123,49 @@ internal sealed partial class MainWindow
         _ = DwmSetWindowAttribute(hwnd, 20, ref dark, sizeof(int));
     }
 
+    private static readonly string[] tabKeys = ["home","devices","games","settings"];
     private readonly Dictionary<string, (Button tab, Border line)> navItems = [];
     private Button maximize;
     private TextBlock brand;
+    private Border headerStatusPlate,headerStatusGlow;
+    private string lastHeaderVisualState,selectedTab;
+    private bool CanAnimateCockpit()=>CockpitPolish.MotionAllowed(IsVisible&&IsActive&&WindowState!=WindowState.Minimized,verifying);
+    private void ClearCockpitPulses()
+    {
+        CockpitPolish.Pulse(headerStatusGlow,false);
+        CockpitPolish.Pulse(homeStatusGlow,false);
+        foreach(var visual in pitRoleVisuals.Values)CockpitPolish.Pulse(visual.glow,false);
+        foreach(var item in navItems.Values)CockpitPolish.SelectMark(item.line,false,false,false);
+        CockpitPolish.Pulse(draftReceiptGlow,false);
+    }
+    private void RefreshCockpitHeader(string state,Brush color,bool freshSignal)
+    {
+        if(headerStatusPlate is null||state==lastHeaderVisualState)return;
+        bool changed=lastHeaderVisualState!=null;
+        lastHeaderVisualState=state;
+        headerStatusPlate.Background=SystemParameters.HighContrast ? colors.Recess : CockpitPolish.Tint(color,15);
+        headerStatusPlate.BorderBrush=SystemParameters.HighContrast ? color : CockpitPolish.Tint(color,49);
+        headerStatusGlow.Background=CockpitPolish.Tint(color,35);
+        headerStatusGlow.BorderBrush=CockpitPolish.Tint(color,135);
+        CockpitPolish.Pulse(headerStatusGlow,changed && freshSignal && CanAnimateCockpit(),440,.6);
+    }
     private StackPanel identity;
     private void SyncChrome()
     {
+        var next=page is "game-setup" || store.Games.Any(g=>g.Id==page) ? "games" : page;
+        // A static initial selection; only a navigation the user can see earns a short sweep.
+        bool switching=selectedTab!=null && selectedTab!=next;
+        bool fromRight=Array.IndexOf(tabKeys,next) < Array.IndexOf(tabKeys,selectedTab);
         foreach (var (key, value) in navItems)
         {
-            bool active = key == "games" ? page is "games" or "game-setup" || store.Games.Any(g => g.Id == page) : key == page;
-            value.tab.Foreground = active ? colors.Ink : colors.Muted;
-            value.line.BorderBrush = active ? colors.Accent : Brushes.Transparent;
+            bool active=key==next;
+            value.tab.Foreground=active ? colors.Ink : colors.Muted;
+            value.line.Background=active ? colors.Accent : Brushes.Transparent;
+            if (selectedTab!=next)
+                CockpitPolish.SelectMark(value.line,active,switching && CanAnimateCockpit(),fromRight);
             if (key == "devices") value.tab.Content = draft?.Dirty == true ? "设备与通道 ·" : "设备与通道";
         }
+        selectedTab=next;
         if (maximize == null) return;
         bool restore = WindowState == WindowState.Maximized;
         maximize.Content = CaptionIcon(restore ? "M3 6H13V16H3Z M6 4V2H17V13H15" : "M2 2H16V16H2Z", 14);
@@ -171,7 +202,8 @@ internal sealed partial class MainWindow
     private Border Header()
     {
         navItems.Clear();
-        var header = new DockPanel { Background = colors.Panel };
+        selectedTab=null;
+        var header = new DockPanel { Background = CockpitPolish.Finish(colors.Panel) };
         var controls = new StackPanel { Orientation = Orientation.Horizontal };
         DockPanel.SetDock(controls, Dock.Right);
         header.Children.Add(controls);
@@ -179,7 +211,13 @@ internal sealed partial class MainWindow
         outputState.VerticalAlignment = VerticalAlignment.Center;
         outputState.TextWrapping = TextWrapping.NoWrap;
         outputState.Width = 160;
-        controls.Children.Add(outputState);
+        var statusHost=new Grid{Width=160,Height=36,VerticalAlignment=VerticalAlignment.Center};
+        headerStatusPlate=new Border{CornerRadius=new CornerRadius(6),BorderThickness=new Thickness(1),Background=colors.Recess,BorderBrush=colors.Edge,Margin=new Thickness(0,1,3,1),IsHitTestVisible=false};
+        headerStatusGlow=new Border{CornerRadius=new CornerRadius(6),BorderThickness=new Thickness(1),Opacity=0,Margin=new Thickness(0,1,3,1),IsHitTestVisible=false};
+        outputState.TextAlignment=TextAlignment.Center;
+        statusHost.Children.Add(headerStatusPlate);statusHost.Children.Add(headerStatusGlow);statusHost.Children.Add(outputState);
+        controls.Children.Add(statusHost);
+        lastHeaderVisualState=null;
         Button Caption(string key, string text, string geometry, Action click, bool theme = false)
         {
             var button = Action(text, click, chrome: true, tip: text);
@@ -225,9 +263,15 @@ internal sealed partial class MainWindow
             Identify(tab, "nav-" + key);
             tab.Height = 56;
             var line = new Border { Child = tab, BorderThickness = new Thickness(0, 3, 0, 3), BorderBrush = Brushes.Transparent };
-            var indicator = new Border { Child = line, BorderThickness = new Thickness(0, 0, 0, 3) };
+            var cell = new Grid();
+            cell.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            cell.RowDefinitions.Add(new RowDefinition { Height = new GridLength(3) });
+            cell.Children.Add(line);
+            var indicator = new Border { RenderTransform = new ScaleTransform(1,1), IsHitTestVisible=false };
+            Grid.SetRow(indicator,1);
+            cell.Children.Add(indicator);
             navItems.Add(key, (tab, indicator));
-            tabs.Children.Add(indicator);
+            tabs.Children.Add(cell);
         }
         navigation = new Border { HorizontalAlignment = HorizontalAlignment.Center, Child = new Viewbox { Child = tabs, StretchDirection = StretchDirection.DownOnly } };
         WindowChrome.SetIsHitTestVisibleInChrome(navigation, true);

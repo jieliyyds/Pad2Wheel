@@ -79,7 +79,12 @@ internal sealed class CutPanel : System.Windows.Controls.Decorator
         if (w < 1 || h < 1) return;
         if (Cut <= 0)
         {
-            dc.DrawRoundedRectangle(Fill, Line==null ? null : new Pen(Line,1), new Rect(.5,.5,w-.5,h-.5),9,9);
+            var surface=new Rect(.5,.5,w-.5,h-.5);
+            dc.DrawRoundedRectangle(CockpitPolish.Finish(Fill), Line==null ? null : new Pen(Line,1), surface,12,12);
+            if (!SystemParameters.HighContrast && w>28 && h>8)
+                dc.DrawLine(new Pen(CockpitPolish.Rim(Fill),1),new Point(13,2),new Point(w-12,2));
+            if(Highlight is not null && w>35)
+                dc.DrawLine(new Pen(Highlight,2){StartLineCap=PenLineCap.Round,EndLineCap=PenLineCap.Round},new Point(16,1.5),new Point(Math.Min(w-15,83),1.5));
             return;
         }
         double cut = Math.Min(Cut, Math.Min(w, h) / 2);
@@ -89,7 +94,7 @@ internal sealed class CutPanel : System.Windows.Controls.Decorator
             path.BeginFigure(new Point(0.5, 0.5), true, true);
             path.PolyLineTo([new Point(w - cut, 0.5), new Point(w, 0.5 + cut), new Point(w, h), new Point(0.5, h)], true, false);
         }
-        dc.DrawGeometry(Fill, Line is null ? null : new Pen(Line, 1), geometry);
+        dc.DrawGeometry(CockpitPolish.Finish(Fill), Line is null ? null : new Pen(Line, 1), geometry);
         if (Highlight is not null)
             dc.DrawLine(new Pen(Highlight, 2), new Point(0.5, 1), new Point(Math.Min(w - cut, 82), 1));
     }
@@ -100,6 +105,15 @@ internal sealed class Gauge : FrameworkElement
     private readonly Colorset colors;
     private readonly RotateTransform wheelPose = new(0, 304, 304);
     private readonly RotateTransform markerPose = new(0, 304, 304);
+    private readonly DrawingGroup telemetryArc = new();
+    private DrawingGroup dial;
+    private bool dialHighContrast;
+    private readonly GeometryDrawing arcBroad, arcCore;
+    private bool arcAvailable, arcLive;
+    private int arcStep;
+    internal bool SignalAvailable => arcAvailable;
+    internal bool SignalLive => arcLive;
+    internal int SignalArcStep => arcStep;
     private double degrees;
     private int range = 900;
     internal double Angle
@@ -110,6 +124,7 @@ internal sealed class Gauge : FrameworkElement
             degrees = value;
             wheelPose.Angle = value % 360;
             markerPose.Angle = Math.Clamp(value / (range / 2.0), -1, 1) * 120;
+            UpdateArc();
         }
     }
     internal int Range
@@ -117,37 +132,123 @@ internal sealed class Gauge : FrameworkElement
         get => range;
         set { if (range == value) return; range = value; Angle = degrees; InvalidateVisual(); }
     }
-    internal Gauge(Colorset palette) => colors = palette;
+    internal Gauge(Colorset palette)
+    {
+        colors=palette;
+        Pen pen(double thickness,byte alpha)
+        {
+            var p=new Pen(CockpitPolish.Tint(colors.Accent,alpha),thickness){StartLineCap=PenLineCap.Round,EndLineCap=PenLineCap.Round};
+            p.Freeze();return p;
+        }
+        arcBroad=new GeometryDrawing(null,pen(9,32),Geometry.Empty);
+        arcCore=new GeometryDrawing(null,pen(3.4,220),Geometry.Empty);
+        telemetryArc.Children.Add(arcBroad);telemetryArc.Children.Add(arcCore);
+        telemetryArc.Opacity=0;
+    }
+    internal void Signal(bool available,bool live)
+    {
+        bool actualLive=available&&live;
+        if(arcAvailable==available&&arcLive==actualLive)return;
+        arcAvailable=available;arcLive=actualLive;
+        telemetryArc.Opacity=available&&!SystemParameters.HighContrast?(actualLive?1:.46):0;
+        UpdateArc();
+    }
+    private void UpdateArc()
+    {
+        // The exact wheel and marker transforms remain untouched. Quantization is
+        // for the decorative arc only, so it can reuse a retained drawing.
+        int step=arcAvailable&&double.IsFinite(markerPose.Angle)?(int)Math.Round(markerPose.Angle*2):0;
+        if(step==arcStep)return;
+        arcStep=step;
+        if(step==0){arcBroad.Geometry=arcCore.Geometry=Geometry.Empty;return;}
+        var path=new StreamGeometry();
+        double extent=step/2d;
+        using(var g=path.Open())
+        {
+            g.BeginFigure(PointAt(286,0),false,false);
+            g.ArcTo(PointAt(286,extent),new Size(286,286),0,false,
+                extent>0?SweepDirection.Clockwise:SweepDirection.Counterclockwise,true,false);
+        }
+        path.Freeze();arcBroad.Geometry=arcCore.Geometry=path;
+    }
     private static Point PointAt(double radius, double angle)
     {
         double rad = angle * Math.PI / 180;
         return new Point(304 + Math.Sin(rad) * radius, 304 - Math.Cos(rad) * radius);
     }
 
+    private static readonly Geometry PointerBlade = CreatePointerBlade();
+    private static Geometry CreatePointerBlade()
+    {
+        var blade = Geometry.Parse("M304,16 L307,23 L305,44 L303,44 L301,23 Z");
+        blade.Freeze();
+        return blade;
+    }
+
+    private static Geometry ScaleArc(double radius)
+    {
+        var geometry = new StreamGeometry();
+        using (var ctx = geometry.Open())
+        {
+            ctx.BeginFigure(PointAt(radius, -120), false, false);
+            ctx.ArcTo(PointAt(radius, 120), new Size(radius, radius), 0, true,
+                SweepDirection.Clockwise, true, false);
+        }
+        geometry.Freeze();
+        return geometry;
+    }
+
+    // One retained, resolution-independent dial face. Input only moves the two
+    // existing transforms and short live arc; none of these static marks repaint.
+    private DrawingGroup DialFace(bool highContrast)
+    {
+        if (dial != null && highContrast == dialHighContrast) return dial;
+        dialHighContrast = highContrast;
+        var face = new DrawingGroup();
+        using (var d = face.Open())
+        {
+            if (!highContrast)
+            {
+                // A soft contact shadow, not a solid black oval under the wheel.
+                var shadow = new RadialGradientBrush(Color.FromArgb(colors.Light ? (byte)73 : (byte)111, 0, 0, 0),
+                    Colors.Transparent);
+                d.DrawEllipse(shadow, null, new Point(304, 511), 207, 19);
+
+                // Machined recess carries the scale; the thin outer groove stays
+                // neutral so the crimson (or selected livery) only tracks steering.
+                d.DrawGeometry(null, new Pen(CockpitPolish.Tint(colors.Recess, 213), 15.0), ScaleArc(273));
+                d.DrawGeometry(null, new Pen(CockpitPolish.Tint(colors.Edge, 170), 1.25), ScaleArc(280));
+                d.DrawGeometry(null, new Pen(CockpitPolish.Tint(colors.Muted, 61), 1), ScaleArc(286));
+            }
+            var minor = new Pen(highContrast ? colors.Muted : CockpitPolish.Tint(colors.Muted, 138), 1.25);
+            var major = new Pen(colors.Muted, 2.0);
+            var datum = new Pen(highContrast ? colors.Ink : CockpitPolish.Tint(colors.Ink, 224), 2.5);
+            for (int angle = -120; angle <= 120; angle += 4)
+            {
+                bool graduation = angle % 20 == 0;
+                double inner = angle == 0 ? 260 : graduation ? 264 : 272;
+                d.DrawLine(angle == 0 ? datum : graduation ? major : minor,
+                    PointAt(inner, angle), PointAt(280, angle));
+            }
+            if (highContrast) d.DrawGeometry(null, new Pen(colors.Edge, 1), ScaleArc(280));
+        }
+        face.Freeze();
+        return dial = face;
+    }
+
     protected override void OnRender(DrawingContext dc)
     {
+        if (ActualWidth <= 0 || ActualHeight <= 0) return;
         dc.PushTransform(new ScaleTransform(ActualWidth / 608, ActualHeight / 608));
-        dc.DrawEllipse(new RadialGradientBrush(Color.FromArgb(68, 118, 118, 118), Color.FromArgb(0, 118, 118, 118)),
-            null, new Point(304, 300), 284, 269);
-        for (int value = -120; value <= 120; value += 4)
-        {
-            bool large = value % 20 == 0;
-            dc.DrawLine(new Pen(value == 0 ? colors.Accent : large ? colors.Muted : colors.Edge, large ? 1.65 : 1),
-                PointAt(large ? 264 : 272, value), PointAt(280, value));
-        }
-        var arc = new StreamGeometry();
-        using (var geometry = arc.Open())
-        {
-            geometry.BeginFigure(PointAt(280, -120), false, false);
-            geometry.ArcTo(PointAt(280, 120), new Size(280, 280), 0, true, SweepDirection.Clockwise, true, false);
-        }
-        dc.DrawGeometry(null, new Pen(colors.Edge, 1), arc);
-        dc.DrawEllipse(new SolidColorBrush(Color.FromArgb(85, 0, 0, 0)), null, new Point(304, 510), 216, 19);
+        dc.DrawDrawing(DialFace(SystemParameters.HighContrast));
+        dc.DrawDrawing(telemetryArc);
         dc.PushTransform(wheelPose);
         dc.DrawDrawing(WheelArtwork.For(colors.Palette));
         dc.Pop();
         dc.PushTransform(markerPose);
-        dc.DrawLine(new Pen(colors.Accent, 2.8), PointAt(257, 0), PointAt(284, 0));
+        // A tapered blade reads cleanly against the thin etched scale even at the
+        // smallest dashboard size; its tip lands on the exact (unquantized) pose.
+        dc.DrawGeometry(colors.Accent, null, PointerBlade);
         dc.Pop();
         foreach (int factor in new[] { -5, -3, 3, 5 })
         {
@@ -169,22 +270,63 @@ internal sealed class Gauge : FrameworkElement
 internal sealed class Segments(Colorset colors, bool brake) : FrameworkElement
 {
     internal byte Value { get; set; }
+    private readonly Brush signal = brake ? colors.Bad : colors.Good;
+    private readonly Brush illuminated = CockpitPolish.PedalFill(brake ? colors.Bad : colors.Good);
+    private readonly Brush unlit = CockpitPolish.Finish(colors.Recess);
+    private readonly Pen segmentEdge = SegmentPen(colors.Edge);
+    private Geometry track;
+    private Size trackSize;
+    private readonly Rect[] cells = new Rect[20];
+
+    private static Pen SegmentPen(Brush edge)
+    {
+        var pen = new Pen(edge, .75);
+        pen.Freeze();
+        return pen;
+    }
+
+    private Geometry Track(Size size)
+    {
+        if (track != null && trackSize == size) return track;
+        var result = new GeometryGroup();
+        double cell = size.Width / cells.Length;
+        for (int i = 0; i < cells.Length; i++)
+        {
+            // Fine quarter divisions make both pedals readable at a glance;
+            // independent of pedal value, including zero and shortened windows.
+            double x = i * cell + .5;
+            double gap = Math.Min(cell * .42, (i + 1) % 5 == 0 && i < 19 ? 3.8 : 2.2);
+            double width = Math.Max(.1, cell - gap);
+            var box = cells[i] = new Rect(x, .5, width, size.Height - 1);
+            double radius = Math.Min(1.5, Math.Min(box.Width, box.Height) / 2);
+            result.Children.Add(new RectangleGeometry(box, radius, radius));
+        }
+        result.Freeze();
+        trackSize = size;
+        return track = result;
+    }
 
     protected override void OnRender(DrawingContext dc)
     {
-        double cell = ActualWidth / 20;
-        if (cell <= 3 || ActualHeight < 1) return;
-        for (int index = 0; index < 20; index++)
-        {
-            double intensity = Math.Clamp(Value * 20.0 / 255 - index, 0, 1);
-            var on = brake ? colors.Bad : colors.Good;
-            var area = new Rect(index * cell, 0, cell - 3, ActualHeight);
-            dc.DrawRectangle(colors.Edge, null, area);
-            if (intensity <= 0) continue;
-            dc.PushOpacity(0.45 + intensity * 0.55);
-            dc.DrawRectangle(on, null, new Rect(area.X, 0, area.Width * intensity, area.Height));
-            dc.Pop();
-        }
+        if (ActualWidth <= 60 || ActualHeight <= 1) return;
+        bool highContrast = SystemParameters.HighContrast;
+        var shape = Track(RenderSize);
+        dc.DrawGeometry(highContrast ? colors.Recess : unlit, segmentEdge, shape);
+        if (Value == 0) return;
+        Brush active = highContrast ? signal : illuminated;
+        if (Value == 255) { dc.DrawGeometry(active, null, shape); return; }
+
+        // Clip the same frozen strip instead of painting up to 20 cells every
+        // input update. End position is fractional, derived from the exact byte.
+        double level = Value * cells.Length / 255.0;
+        int index = (int)level;
+        var fraction = cells[index];
+        double end = fraction.X + fraction.Width * (level - index);
+        var clip = new RectangleGeometry(new Rect(0, 0, end, ActualHeight));
+        clip.Freeze();
+        dc.PushClip(clip);
+        dc.DrawGeometry(active, null, shape);
+        dc.Pop();
     }
 }
 

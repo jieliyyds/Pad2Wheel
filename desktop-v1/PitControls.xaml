@@ -41,6 +41,8 @@
 
     <ControlTemplate x:Key="AdjustTemplate" TargetType="Slider">
           <Grid Background="Transparent">
+            <Border Name="FocusRail" Margin="0,1" CornerRadius="4" BorderThickness="1"
+                    BorderBrush="{DynamicResource PitAccent}" Visibility="Hidden" IsHitTestVisible="False"/>
             <Border Height="4" CornerRadius="2" Background="{TemplateBinding Background}"/>
             <Track Name="PART_Track">
               <Track.DecreaseRepeatButton>
@@ -54,12 +56,21 @@
               <Track.IncreaseRepeatButton><RepeatButton Command="{x:Static Slider.IncreaseLarge}" Focusable="False" Opacity="0"/></Track.IncreaseRepeatButton>
             </Track>
           </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="FocusRail" Property="Visibility" Value="Visible"/></Trigger>
+          </ControlTemplate.Triggers>
         </ControlTemplate>
 
     <ControlTemplate x:Key="ButtonFrame" TargetType="Button">
           <Grid>
-            <Border Name="Shape" CornerRadius="4" SnapsToDevicePixels="True" Background="{TemplateBinding Background}"
+            <Border Name="Shape" CornerRadius="6" SnapsToDevicePixels="True" Background="{TemplateBinding Background}"
                     BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"/>
+            <Border Name="MotionSheen" IsHitTestVisible="False" CornerRadius="6" Opacity="0" Margin="1">
+              <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                <GradientStop Color="#26FFFFFF" Offset="0"/><GradientStop Color="#0DFFFFFF" Offset=".48"/>
+                <GradientStop Color="#10FFFFFF" Offset="1"/>
+              </LinearGradientBrush></Border.Background>
+            </Border>
             <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
           </Grid>
           <ControlTemplate.Triggers>
@@ -69,7 +80,10 @@
               <Setter TargetName="Shape" Property="BorderThickness" Value="3"/>
               <Setter TargetName="Shape" Property="BorderBrush" Value="{Binding RelativeSource={RelativeSource TemplatedParent},Path=Foreground}"/>
             </Trigger>
-            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.55"/></Trigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.55"/><Setter TargetName="MotionSheen" Property="Visibility" Value="Hidden"/></Trigger>
+            <DataTrigger Binding="{Binding IsActive,RelativeSource={RelativeSource AncestorType={x:Type Window}}}" Value="False">
+              <Setter TargetName="MotionSheen" Property="Visibility" Value="Hidden"/>
+            </DataTrigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
 

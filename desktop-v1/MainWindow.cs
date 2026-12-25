@@ -73,7 +73,7 @@ internal sealed partial class MainWindow : Window
         StateChanged += (_,_)=>SyncChrome();
         SourceInitialized += (_,_)=>ApplyFrame(this,colors.Light);
         PreviewKeyDown += PitKeyDown;
-        Deactivated += (_,_) => { CancelPointer(); StopCues(); effects?.Clear(); };
+        Deactivated += (_,_) => { CancelPointer(); StopCues(); CockpitPolish.CancelEntrance(canvas); ClearCockpitPulses(); effects?.Clear(); };
         Rebuild();
         Route();
         timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(33) };
@@ -91,7 +91,19 @@ internal sealed partial class MainWindow : Window
             hook.AddHook(WindowMessage);
             if(!forVerification)Register();
         };
-        Loaded += (_, _) => FitWorkingArea();
+        Loaded += (_, _) =>
+        {
+            FitWorkingArea();
+            if (!verifying)
+            {
+                var openingPage = canvas;
+                _ = Dispatcher.InvokeAsync(() =>
+                {
+                    if (ReferenceEquals(canvas, openingPage))
+                        CockpitPolish.Enter(openingPage, CanAnimateCockpit(), Snapshot?.Live == true);
+                }, DispatcherPriority.Loaded);
+            }
+        };
         DpiChanged += (_, _) => Dispatcher.InvokeAsync(FitWorkingArea, DispatcherPriority.Loaded);
         Closed += (_, _) =>
         {
@@ -138,6 +150,8 @@ internal sealed partial class MainWindow : Window
     {
         CancelPointer();
         StopCues();
+        CockpitPolish.CancelEntrance(canvas);
+        ClearCockpitPulses();
         SubscribeRendering(false);
         if (page != "home") pairingOpen = false;
         else if (pairingOpen) detailsOpen=false;
@@ -220,10 +234,12 @@ internal sealed partial class MainWindow : Window
             inspectorOpen=false;
             wire=editingSource=null;
         }
-        if (target != page) detailsOpen = false;
+        bool switched=target!=page;
+        if (switched) detailsOpen = false;
         if (store.Games.Any(g=>g.Id==target)) diagnosticsGameId=target;
         page = target;
         Rebuild();
+        if(switched)CockpitPolish.Enter(canvas,CanAnimateCockpit(),Snapshot?.Live==true);
         try{store.RememberGameView(target);}
         catch(Exception error){Banner("未能记住上次查看的游戏："+ConfigError(error));}
     }
@@ -605,7 +621,15 @@ internal sealed partial class MainWindow : Window
         var message = Text("", 14, colors.Accent);
         Add(body, message, 26, 199, 536, 56);
         bool sawCalibration = false;
-        var start = Action("开始校准", () => { sawCalibration = false; engine.Request("calibrate"); }, true);
+        int seenStage=-1;
+        Brush previousStage=CockpitPolish.Tint(colors.Accent,132);
+        var stages=new Border[3];
+        for(int i=0;i<stages.Length;i++)
+        {
+            stages[i]=new Border{Background=colors.Edge,CornerRadius=new CornerRadius(2),IsHitTestVisible=false};
+            Add(body,stages[i],26+i*181,257,171,4);
+        }
+        var start = Action("开始校准", () => { sawCalibration = false;seenStage=-1;foreach(var bar in stages)bar.Background=colors.Edge;engine.Request("calibrate"); }, true);
         var center = Action("完成并回中", () => engine.Request("center"));
         center.IsEnabled = false;
         Add(body, Action("取消", dialog.Close), 247, 269, 86, 38);
@@ -617,6 +641,13 @@ internal sealed partial class MainWindow : Window
             Telemetry s = engine.State;
             message.Text = s.Message;
             if (s.Stage is 1 or 2 or 3) sawCalibration = true;
+            int shown=s.Running && s.Fresh && sawCalibration && s.Stage is >=1 and <=3 ? s.Stage : 0;
+            if(shown!=seenStage)
+            {
+                seenStage=shown;
+                for(int i=0;i<stages.Length;i++)
+                    stages[i].Background=i+1==shown?colors.Accent:i+1<shown?previousStage:colors.Edge;
+            }
             center.IsEnabled = s.Stage == 3 && s.Fresh;
             start.IsEnabled = s.Running && s.Stage is not (1 or 2);
             if (sawCalibration && s.Stage == 4) dialog.Close();
@@ -807,6 +838,7 @@ internal sealed partial class MainWindow : Window
         }
         var (wheelState, wheelColor) = WheelStatus(s);
         Set(outputState, "● " + wheelState, wheelColor);
+        RefreshCockpitHeader(wheelState,wheelColor,s.Running && s.Fresh);
         if (page=="home") Set(serviceNote, s.Running ? s.Fresh ? "● 体感服务运行中" : "● 等待数据" : "● 服务已停止", s.Fresh ? colors.Good : colors.Muted);
         if (page=="home") RefreshPit(s, wheelState, wheelColor);
         if (matchLabel is not null && page != "home" && page != "settings")
@@ -938,7 +970,7 @@ internal sealed partial class MainWindow : Window
             WindowStyle = WindowStyle.None, WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Background = colors.Canvas, Foreground = colors.Ink
         };
-        var body = new Canvas { Background = colors.Panel, Width = width, Height = height };
+        var body = new Canvas { Background = CockpitPolish.Finish(colors.Panel), Width = width, Height = height };
         // Fit all overlays (not only Add Game) to the owner's monitor. The
         // caller still receives the original design canvas, including in previews.
         var work = SystemParameters.WorkArea;
@@ -962,6 +994,11 @@ internal sealed partial class MainWindow : Window
         Add(body, Action("×", host.Close, chrome: true, tip: "关闭"), width - 50, 13, 33, 30);
         Add(body, new Border { Background = colors.Edge }, 0, 51, width, 1);
         host.PreviewKeyDown += (_, args) => { if (args.Key == Key.Escape) host.Close(); };
+        if(!verifying)
+        {
+            host.Loaded+=(_,_)=>CockpitPolish.Enter(body,CockpitPolish.MotionAllowed(host.IsActive,false));
+            host.Closed+=(_,_)=>CockpitPolish.CancelEntrance(body);
+        }
         return host;
     }
 
@@ -994,8 +1031,9 @@ internal sealed partial class MainWindow : Window
 
     private Button Action(string title, Action run, bool primary = false, bool nav = false, bool chrome = false, string tip = null)
     {
-        var button = new Button
+        var button = new CockpitButton
         {
+            PolishEnabled = !verifying && !chrome && !nav,
             Content = title,
             FontFamily = FontFamily, FontWeight = primary ? FontWeights.Bold : FontWeights.SemiBold, FontSize = nav ? 15 : 13,
             Background = primary ? colors.Solid : nav || chrome ? Brushes.Transparent : colors.Panel,

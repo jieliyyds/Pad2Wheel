@@ -179,6 +179,7 @@ internal static partial class Verification
             lightCards.Single(x=>Equals(x.Tag,GamePlatform.Epic)).IsChecked=true;
             Render((FrameworkElement)window.Content,folder,"game-entry-06-platform-light-selected.png");
             TestGameWelcome(scratch,folder);
+            TestCockpitPolish(scratch,folder);
             string isolationScratch=Path.Combine(scratch,"isolation-fixtures");
             Directory.CreateDirectory(isolationScratch);
             var isolationChecks=new List<string>();

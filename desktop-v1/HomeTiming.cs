@@ -55,6 +55,7 @@ internal sealed partial class MainWindow
         }
         // A missing pose is not a zero-degree reading. Dim the last drawing and
         // blank its numeric value instead of snapping the wheel to straight ahead.
+        gauge.Signal(s.Running && visible && s.Fresh, s.Live);
         if (!unavailable && gauge.Angle != degrees) gauge.Angle = degrees;
         double opacity = unavailable ? 0.35 : 1;
         if (gauge.Opacity != opacity) gauge.Opacity = opacity;

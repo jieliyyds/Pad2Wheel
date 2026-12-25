@@ -16,14 +16,15 @@ internal sealed record PitPalette(string Id, string Name, bool Light, string Can
 
     internal static readonly IReadOnlyList<PitPalette> Choices = Array.AsReadOnly<PitPalette>(
     [
-        new(Red, "竞速红", false, "#0C0D10", "#191B20", "#101115", "#393C43",
-            "#F4F4F5", "#B2B4BC", "#FF5363", "#CB1631", "#FFFFFF", "#FF5262", "#C7D1DE"),
+        // Canonical website V8: carbon shell, steel face, ruby action/anodized inlay.
+        new(Red, "竞速红", false, "#0D0F13", "#181B20", "#101318", "#41464F",
+            "#F1F3F5", "#ADB3BE", "#FF6775", "#C92941", "#FFFFFF", "#FF6775", "#C7D1DE"),
         new(Mono, "黑白", false, "#080808", "#191919", "#101010", "#454545",
             "#FFFFFF", "#BCBCBC", "#F8F8F8", "#F8F8F8", "#101010", "#F6F6F6", "#E0E0E0"),
         new(Classic, "原版荧光", false, "#0C1117", "#19232D", "#111921", "#394B5B",
             "#E9EFF3", "#A8B3BF", "#D7F874", "#D7F874", "#101713", "#D7F874", "#83CCDA"),
         new(Red, "竞速红", true, "#E9EBEF", "#FFFFFF", "#F2F3F6", "#B7B9C2",
-            "#191B21", "#545863", "#B80D29", "#BB122D", "#FFFFFF", "#FF5262", "#364150"),
+            "#191B21", "#545863", "#B80D29", "#BB122D", "#FFFFFF", "#FF6775", "#364150"),
         new(Mono, "黑白", true, "#EAEAEA", "#FFFFFF", "#F4F4F4", "#ADADAD",
             "#101010", "#494949", "#101010", "#101010", "#FFFFFF", "#F6F6F6", "#323232"),
         new(Classic, "原版荧光", true, "#E9EEF2", "#FFFFFF", "#E1E8EE", "#A9B8C5",

@@ -23,12 +23,13 @@ internal sealed partial class MainWindow
     private readonly List<FrameworkElement> routeCues = [];
     private DeviceMap beforeEdit;
     private string historyCue;
+    private Border draftReceiptGlow;
 
     // One low-cost compositor fade on the changed sockets, never on a card,
     // frame, live value or hit target. There is no timer or delayed action.
     private void CueRoute(Canvas host, double x, double y, double width, double height, bool round)
     {
-        if (!IsActive || !SystemParameters.ClientAreaAnimation || SystemParameters.HighContrast) return;
+        if (!CanAnimateCockpit()) return;
         var mark = new Border
         {
             BorderBrush = colors.Accent, BorderThickness = new Thickness(2), CornerRadius = new CornerRadius(round ? width / 2 : 2),
@@ -321,6 +322,7 @@ internal sealed partial class MainWindow
             Rebuild();
             historyCue = "设备分配已保存";
             RefreshDevices(Snapshot);
+            if(!enable) CockpitPolish.Pulse(draftReceiptGlow,CanAnimateCockpit(),520,.82);
             if(enable) { hasCustomLaunch=true; Navigate("home"); _=Dispatcher.InvokeAsync(()=>OpenHomeConnections()); }
         }, 552, 464, 181, 44, true);
         Identify(confirm, "confirm-save");
@@ -360,6 +362,10 @@ internal sealed partial class MainWindow
         else if (!draft.Diagram || inspectorOpen) Inspector();
         var bar = Panel(canvas, 42, 730, 1516, 72);
         AnchorY((FrameworkElement)bar.Parent);
+        // Confirm the persisted assignment beside its receipt, never on the now-disabled Save button.
+        draftReceiptGlow = new Border { IsHitTestVisible=false, Opacity=0, CornerRadius=new CornerRadius(4),
+            Background=CockpitPolish.Tint(colors.Good,24), BorderBrush=colors.Good, BorderThickness=new Thickness(2,0,0,0) };
+        Add(bar,draftReceiptGlow,13,15,532,42);
         draftNote = Text("", 15, colors.Muted);
         draftNote.TextWrapping = TextWrapping.NoWrap;
         Add(bar, draftNote, 24, 24, 932, 28);

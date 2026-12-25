@@ -8,10 +8,13 @@ namespace G7Pro;
 internal sealed partial class MainWindow
 {
     private readonly Dictionary<Role, TextBlock> pitLabels = [];
+    private readonly Dictionary<Role, (Border icon, Border glow)> pitRoleVisuals = [];
+    private readonly Dictionary<Role, string> pitRoleTones = [];
     private TextBlock pitState, sessionCaption;
     private PitRoad road;
     private EffectBackdrop effects;
-    private Border statusStrip;
+    private Border statusStrip, homeStatusGlow;
+    private string lastHomeVisualState;
     private Button homeGuide;
     private void PitTitle(string number, string name, string caption)
     {
@@ -65,7 +68,7 @@ internal sealed partial class MainWindow
         Height = 24
     };
 
-    private FrameworkElement Symbol(Role role, Brush brush)
+    private Border Symbol(Role role, Brush brush)
     {
         string data = role switch
         {
@@ -77,8 +80,9 @@ internal sealed partial class MainWindow
         };
         return new Border
         {
-            Background = colors.Recess,
-            CornerRadius = new CornerRadius(5),
+            Background = CockpitPolish.Finish(colors.Recess),
+            BorderBrush = colors.Edge, BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
             Child = LineIcon(data, brush)
         };
     }
@@ -101,7 +105,7 @@ internal sealed partial class MainWindow
         var assignments = PitAction(inputs, "查看分配  ›", () => Navigate("devices"), 297, 20, 131, 39);
         assignments.Background = assignments.BorderBrush = Brushes.Transparent;
         assignments.Foreground = colors.Muted;
-        pitLabels.Clear();
+        pitLabels.Clear();pitRoleVisuals.Clear();pitRoleTones.Clear();
         var list = new StackPanel();
         foreach (var role in new[] { Role.Steering, Role.Pedals, Role.Buttons, Role.Auxiliary, Role.Dashboard })
         {
@@ -111,7 +115,11 @@ internal sealed partial class MainWindow
             var row = new Canvas { MinHeight = 68 + (split ? 21 * (parts.Length - 1) : 0) };
             list.Children.Add(row);
             Add(row, new Border { Background = colors.Edge }, 0, 0, 380, 1);
-            Add(row, Symbol(role, colors.Ink), 0, 12, 43, 43);
+            var icon=Symbol(role,colors.Ink);
+            Add(row,icon,0,12,43,43);
+            var glow=new Border{CornerRadius=new CornerRadius(8),BorderThickness=new Thickness(1.5),Opacity=0,IsHitTestVisible=false};
+            Add(row,glow,0,12,43,43);
+            pitRoleVisuals[role]=(icon,glow);
             Add(row, Text(RoleName(role), 17, strong: true), 59, 8, 195, 27);
             var source = Text(split ? string.Join("\n", parts) : path, 14, colors.Muted);
             source.ToolTip = path;
@@ -162,7 +170,7 @@ internal sealed partial class MainWindow
         StretchPanel(inputs);
         Lower(inputs, 420);
 
-        var stage = Panel(canvas, 513, 112, 1045, 690);
+        var stage = Panel(canvas, 513, 112, 1045, 690, highlight:true);
         PitSection(stage, "02", "转向检查");
         rangeInfo = Text("", 16, colors.Muted, true, align: TextAlignment.Right);
         deadzoneInfo = Text("", 16, colors.Muted, true, align: TextAlignment.Right);
@@ -204,6 +212,9 @@ internal sealed partial class MainWindow
             BorderBrush = colors.Accent,
             BorderThickness = new Thickness(3, 0, 0, 0)
         }, 88, 547, 869, 83);
+        homeStatusGlow=new Border{CornerRadius=new CornerRadius(4),BorderThickness=new Thickness(1.5),Opacity=0,IsHitTestVisible=false};
+        Add(stage,homeStatusGlow,88,547,869,83);
+        lastHomeVisualState=null;
         pitState = Text("", 17, strong: true);
         Add(stage, pitState, 106, 556, 500, 26);
         liveNote = Text("", 14, colors.Muted);
@@ -276,6 +287,14 @@ internal sealed partial class MainWindow
     private void RefreshPit(Telemetry s, string status, Brush color)
     {
         statusStrip.BorderBrush = color;
+        if(lastHomeVisualState!=status)
+        {
+            bool changed=lastHomeVisualState!=null;
+            lastHomeVisualState=status;
+            homeStatusGlow.Background=CockpitPolish.Tint(color,26);
+            homeStatusGlow.BorderBrush=CockpitPolish.Tint(color,134);
+            CockpitPolish.Pulse(homeStatusGlow,changed && s.Running && s.Fresh && CanAnimateCockpit(),480,.62);
+        }
         var guidance = OnboardingProgress.Read(s,inputReport.Current,Current,false,RoutingCleanupUnconfirmed);
         if ((string)homeGuide.Content != guidance.HomeLabel) homeGuide.Content=guidance.HomeLabel;
         string guideHint=guidance.Detail(guidance.NextStep);
@@ -295,7 +314,21 @@ internal sealed partial class MainWindow
         foreach (var (role, label) in pitLabels)
         {
             var state = RoutingDraft.State(Map, role, s, showSample && s.MotionReady || phoneHost?.Connected == true, phoneHost?.HasPaired == true, phoneHost != null);
-            Set(label, state.Label, StateBrush(state.Tone));
+            var signalColor=StateBrush(state.Tone);
+            Set(label,state.Label,signalColor);
+            if(!pitRoleTones.TryGetValue(role,out var previous)||previous!=state.Tone)
+            {
+                pitRoleTones[role]=state.Tone;
+                var visual=pitRoleVisuals[role];
+                bool neutral=state.Tone.Length==0;
+                visual.icon.Background=neutral||SystemParameters.HighContrast?CockpitPolish.Finish(colors.Recess):CockpitPolish.Tint(signalColor,26);
+                visual.icon.BorderBrush=neutral?colors.Edge:SystemParameters.HighContrast?signalColor:CockpitPolish.Tint(signalColor,112);
+                if(visual.icon.Child is System.Windows.Shapes.Path path)path.Stroke=neutral?colors.Ink:signalColor;
+                visual.glow.Background=CockpitPolish.Tint(signalColor,40);
+                visual.glow.BorderBrush=CockpitPolish.Tint(signalColor,190);
+                // Initial paints and unavailable channels are static; only an observed recovery lights this rim.
+                CockpitPolish.Pulse(visual.glow,previous!=null && state.Tone=="good" && CanAnimateCockpit(),410,.62);
+            }
         }
     }
 }
