@@ -26,6 +26,7 @@ internal static partial class Verification
             Check(BetopMotionDiagnostic.VerifyTopologyFixture(), "KP40 Probe2: actual anonymized 20BC:5127 XUSB no-MI alias and vendor MI_01 converge to one physical USB ancestor; separate roots, incomplete/Bluetooth/conflicting ancestry and explicit gate reasons fail closed");
             Check(BetopMotionDiagnostic.VerifyConcurrentReaders(), "KP40 Probe2: real phase worker scheduling progresses two synchronous HID readers and a control comparator concurrently");
             Check(BetopMotionDiagnostic.VerifyFixtures(), "KP40: exact candidate IDs, descriptor policy and privacy-preserving differential aggregate fixtures");
+            Check(Kp40OfficialObservation.Verify(), "KP40 Probe4: actual XINPUT_STATE ABI, unique same-slot guard, independent trigger and signed-stick spans, held-shift baseline, unknown sample and no absolute values");
             Check(InputDiagnosticInventory.VerifyFixtures(), "All relevant USB/HID IDs, unknown model, multi-controller, no device, privacy and anonymous topology fixtures pass");
             Check(recorder.Preview(InputRunRoute.G7, null).Contains("本次打开软件尚未启动"), "No stale telemetry invented before clicking start");
             recorder.CapturePreflight(new HomeInputScan(
@@ -110,6 +111,18 @@ internal static partial class Verification
             var runActive=win.VerifyActiveDiagnosticWindow(new(SupportCategory.Controls),x=>chosen=x,(progress,token)=>{activeCalls++;return Task.FromResult(new[]{"主动动作检测 fixture only"});});
             Walk(runActive).OfType<Button>().Single(b=>System.Windows.Automation.AutomationProperties.GetAutomationId(b)=="active-diagnostic-start").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(activeCalls==1&&chosen?.Single()=="主动动作检测 fixture only","Active diagnostic: explicit actual start button invokes only one bounded fixture");
+            int officialCalls=0;
+            var officialDialog=win.VerifyOfficialObservationDialog(x=>chosen=x,(map,progress,token)=>{
+                officialCalls++;
+                return Task.FromResult(new[]{"Probe4 官方对照 fixture only: "+Kp40OfficialObservation.Label(map)});
+            });
+            var officialStart=Walk(officialDialog).OfType<Button>().Single(b=>System.Windows.Automation.AutomationProperties.GetAutomationId(b)=="kp40-official-start");
+            var mapping=Walk(officialDialog).OfType<ComboBox>().Single(b=>System.Windows.Automation.AutomationProperties.GetAutomationId(b)=="kp40-official-mapping");
+            Check(!officialStart.IsEnabled&&mapping.SelectedIndex==-1,"KP40 official route requires explicit declared ordinary-page mapping state");
+            mapping.SelectedIndex=(int)Kp40OfficialMapping.ExistingRightStick;
+            Check(officialStart.IsEnabled,"KP40 official route is selectable after declaration");
+            officialStart.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(officialCalls==1&&chosen.Single().Contains("现有映射到右摇杆"),"KP40 official route runs only the dedicated fixture, preserves state declaration in evidence");
             var testActiveReport=win.VerifyInputReportWindow(_=>{},chosen,answer:new(SupportCategory.Controls));
             Check(Walk(testActiveReport).OfType<TextBox>().Single().Text.Contains(chosen[0]),"Active diagnostic evidence appears in frozen actual report preview");testActiveReport.Close();
             var evidence=InputDiagnosticInventory.Capture();

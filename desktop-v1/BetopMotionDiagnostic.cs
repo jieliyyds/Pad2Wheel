@@ -157,11 +157,11 @@ internal static class BetopMotionDiagnostic
     {
         internal string Label=>$"接口 #{Number} {Id}；"+(Descriptor?.Label??"HID 句柄/描述符不可读");
     }
-    private sealed class Channel(Endpoint endpoint,Stream stream):IDisposable
+    private sealed class Channel(Endpoint endpoint,Stream stream,int phaseCount=7):IDisposable
     {
         internal readonly Endpoint Endpoint=endpoint;
         internal readonly Stream Stream=stream;
-        internal readonly PhaseResult[] Phases=Enumerable.Range(0,PhaseNames.Length).Select(_=>new PhaseResult(endpoint.Descriptor.Caps.Input)).ToArray();
+        internal readonly PhaseResult[] Phases=Enumerable.Range(0,phaseCount).Select(_=>new PhaseResult(endpoint.Descriptor.Caps.Input)).ToArray();
         internal bool Faulted;
         public void Dispose()=>Stream.Dispose();
     }
@@ -237,7 +237,7 @@ internal static class BetopMotionDiagnostic
                 Report02++;
                 // Documented KP40B sync-like subtype, not a general gyro
                 // classification. Keep original stats and separate counts.
-                if(frame[1] is 0x15 or 0x25 or 0x55 or 0x69)
+                if(frame[1] is 0x15 or 0x25 or 0x35 or 0x45 or 0x55 or 0x69)
                 {
                     if(!Known02.TryGetValue(frame[1],out var subtype))Known02.Add(frame[1],subtype=new(length));
                     subtype.Add(frame);
@@ -308,17 +308,44 @@ internal static class BetopMotionDiagnostic
         return Task.WhenAll(tasks);
     }
 
-    internal static string[] TryRun(HomeInputScan scan,bool phone,IProgress<string> prompt,CancellationToken token,Func<bool> busy)
+    // Exact collection seen in the 20BC:5127 2.4G report from Probe2;
+    // a different PID, MI or descriptor may need its own review.
+    private static bool OfficialEndpoint(Endpoint e)=>e.Id.Vid=="20BC"&&e.Id.Pid=="5127"&&e.Id.Mi=="01"&&
+        e.Descriptor is {SampleEligible:true} d&&d.Id.Vendor==0x20BC&&d.Id.Product==0x5127&&
+        d.Caps is {Page:0x00FF,Usage:3,Input:64,Output:64,Feature:0}&&d.ReportIds.SequenceEqual(new byte[]{2});
+    private static bool StillUniqueRoot(InputDiagnosticInventory.Node expected)
+    {
+        // No raw path goes into the report; equality is local to this run.
+        try
+        {
+            var nodes=InputDiagnosticInventory.ReadNodes().DistinctBy(n=>n.Id,StringComparer.OrdinalIgnoreCase).ToArray();
+            var map=nodes.ToDictionary(n=>n.Id,StringComparer.OrdinalIgnoreCase);
+            var resolved=nodes.Where(n=>IsCandidate(InputDiagnosticInventory.ParseId(n.Id))).Select(n=>Root(n,map)).ToArray();
+            var roots=DistinctRoots(resolved.Select(r=>r.Root));
+            return resolved.Length>0&&resolved.All(r=>r.Root!=null)&&roots.Length==1&&
+                string.Equals(expected.Id,roots[0].Id,StringComparison.OrdinalIgnoreCase);
+        }
+        catch{return false;}
+    }
+    internal static string[] TryRun(HomeInputScan scan,bool phone,IProgress<string> prompt,CancellationToken token,Func<bool> busy,
+        Kp40OfficialMapping? official=null)
     {
         var paths=WindowsPorts.Hid().Select(x=>x.Path).Where(CandidatePath).Distinct(StringComparer.OrdinalIgnoreCase).Take(33).ToArray();
         InputDiagnosticInventory.Node[] nodes;
         try{nodes=InputDiagnosticInventory.ReadNodes().ToArray();}
         catch{return paths.Length==0?null:["北通鲲鹏40实验采样：无法验证设备拓扑；未读取报告。"];}
         var relevant=nodes.Where(n=>IsCandidate(InputDiagnosticInventory.ParseId(n.Id))).ToArray();
-        if(paths.Length==0&&relevant.Length==0)return null;
-        var lines=new List<string>{"北通鲲鹏40 2.4G 实验性只读诊断（包括共享 KP20A ID，仅候选，不宣称型号确认）",
+        if(paths.Length==0&&relevant.Length==0)return official.HasValue?["北通 Probe4：未找到可核实的既有 2.4G 接收器，没有读取其他设备。"]:null;
+        var names=official.HasValue?Kp40OfficialObservation.Phases:PhaseNames;
+        var seconds=official.HasValue?Kp40OfficialObservation.Seconds:PhaseSeconds;
+        var lines=new List<string>{official.HasValue?"北通 Probe4 · iControl 普通体感页面并行被动观察":"北通鲲鹏40 2.4G 实验性只读诊断（包括共享 KP20A ID，仅候选，不宣称型号确认）",
             "没有发送控制命令/写特性报告/改固件/更改驱动/输出 vJoy；没有保存逐帧、设备路径或序列号。",
             "没有假定传感器偏移、字节序、比例或 XInput 属于指定物理手柄。"};
+        if(official.HasValue)
+        {
+            lines.Add("玩家选定的官方界面状态（自述，未检查官方软件进程/设置）："+Kp40OfficialObservation.Label(official.Value));
+            lines.Add("XInput 汇总均为原生数值跨度/相对静止平均差，不是角度；摇杆随旋转变化可能只是官方映射后的摇杆数据，不能据此证明原始陀螺仪、真实转向角或游戏可用。");
+        }
         if(paths.Length>32){lines.Add("候选接口过多，未打开；请断开其他手柄。");return [..lines];}
         var map=nodes.DistinctBy(x=>x.Id,StringComparer.OrdinalIgnoreCase).ToDictionary(x=>x.Id,StringComparer.OrdinalIgnoreCase);
         var endpoints=new List<Endpoint>();
@@ -345,6 +372,15 @@ internal static class BetopMotionDiagnostic
         }
         lines.Add("通过单一物理 USB 祖先核对；接下来确认合格厂商/传感器接口是否可读。");
         var qualified=endpoints.Where(e=>e.Descriptor?.SampleEligible==true).ToArray();
+        if(official.HasValue)
+        {
+            qualified=qualified.Where(OfficialEndpoint).ToArray();
+            if(qualified.Length!=1||scan.Slots.Length!=1)
+            {
+                lines.Add("Probe4 严格门禁：需要唯一 20BC:5127 MI_01 / 00FF:0003 / 64:64:0 / ID02 厂商接口及一个可读 XInput 槽；本次不读取，未回退其他诊断。");
+                return [..lines];
+            }
+        }
         if(qualified.Length==0||qualified.Length>MaxInterfaces)
         {
             lines.Add(qualified.Length==0?"未发现可安全读取的厂商/传感器 HID 报告接口；仍可能需要设备协议握手，或接收器未公开体感。":
@@ -364,28 +400,61 @@ internal static class BetopMotionDiagnostic
                     var h=WindowsPorts.Open(e.Path,true);
                     try
                     {
-                        if(!e.Descriptor.SameInput(Describe(h,e.Id)))throw new InvalidDataException();
-                        channels.Add(new(e,new FileStream(h,FileAccess.Read,1,true)));
+                        var current=Describe(h,e.Id);
+                        if(!e.Descriptor.SameInput(current)||official.HasValue&&!OfficialEndpoint(e with{Descriptor=current}))
+                            throw new InvalidDataException();
+                        channels.Add(new(e,new FileStream(h,FileAccess.Read,1,true),names.Length+(official.HasValue?1:0)));
                     }
                     catch{h.Dispose();throw;}
                 }
                 catch(Exception ex){lines.Add($"接口 #{e.Number} 只读打开失败：{ex.GetType().Name}");}
             }
-            if(channels.Count==0){lines.Add("没有可读的报告句柄，不能确定体感信息。");return [..lines];}
+            if(channels.Count==0)
+            {
+                if(!official.HasValue){lines.Add("没有可读的报告句柄，不能确定体感信息。");return [..lines];}
+                lines.Add("Probe4 厂商集合只读句柄未打开；仍做已经门禁确认的同一单槽 XInput 对照，不尝试打开其他接口或改变官方软件。");
+            }
             int slot=scan.Slots.Length==1?scan.Slots[0]:-1;
-            for(int phase=0;phase<PhaseNames.Length;phase++)
+            var stickPhases=Enumerable.Range(0,names.Length).Select(_=>new Kp40OfficialObservation.Summary()).ToArray();
+            if(official.HasValue)
+            {
+                prompt.Report("请现在切回北通 iControl 普通体感页，保持两个窗口可见；6 秒后开始。");
+                // Read and discard only during the transition. Otherwise the driver's
+                // already queued reports could be mistaken for the first stationary phase.
+                using var warm=CancellationTokenSource.CreateLinkedTokenSource(token);
+                warm.CancelAfter(TimeSpan.FromSeconds(6));
+                try { StartPhaseReaders(channels,names.Length,warm.Token,busy,null)
+                        .WaitAsync(TimeSpan.FromSeconds(8),token).GetAwaiter().GetResult(); }
+                catch(TimeoutException){lines.Add("Probe4 准备阶段只读句柄未及时结束；停止。");return [..lines];}
+                if(!warm.IsCancellationRequested)warm.Token.WaitHandle.WaitOne();
+                token.ThrowIfCancellationRequested();
+                if(busy()){lines.Add("Probe4 准备阶段服务繁忙；停止。");return [..lines];}
+                if(channels.Count>0&&channels.All(c=>c.Faulted))lines.Add("Probe4 准备阶段厂商只读接口已失效；不重开，只保留 XInput 对照。");
+            }
+            for(int phase=0;phase<names.Length;phase++)
             {
                 token.ThrowIfCancellationRequested();
                 if(busy())throw new InvalidOperationException();
-                prompt.Report($"北通只读检测 {phase+1}/{PhaseNames.Length}：{PhaseNames[phase]}（{PhaseSeconds[phase]}秒）");
+                if(official.HasValue&&!StillUniqueRoot(roots[0]))
+                {
+                    lines.Add("Probe4 本次 USB 祖先已变更/无法再次确认，停止后续采样，保留已经完成的阶段。");
+                    return [..lines];
+                }
+                prompt.Report($"{(official.HasValue?"北通官方对照":"北通只读检测")} {phase+1}/{names.Length}：{names[phase]}（{seconds[phase]}秒）");
                 using var gate=CancellationTokenSource.CreateLinkedTokenSource(token);
-                gate.CancelAfter(TimeSpan.FromSeconds(PhaseSeconds[phase]));
+                gate.CancelAfter(TimeSpan.FromSeconds(seconds[phase]));
                 var controls=new ActiveDiagnosticSummary();
                 try
                 {
                     StartPhaseReaders(channels,phase,gate.Token,busy,
+                        official.HasValue?()=>Kp40OfficialObservation.Observe(slot,stickPhases[phase],gate.Token,busy):
                         slot>=0?()=>ObserveControls(slot,controls,gate.Token,busy):null)
-                        .WaitAsync(TimeSpan.FromSeconds(PhaseSeconds[phase]+2),token).GetAwaiter().GetResult();
+                        .WaitAsync(TimeSpan.FromSeconds(seconds[phase]+2),token).GetAwaiter().GetResult();
+                }
+                catch(Kp40OfficialObservation.SlotChangedException)
+                {
+                    lines.Add("Probe4 单一 XInput 槽已变化/不可读；不把缺失数据当零，不再采样，保留已经完成的阶段。");
+                    return [..lines];
                 }
                 catch(TimeoutException)
                 {
@@ -396,7 +465,15 @@ internal static class BetopMotionDiagnostic
                 if(!gate.IsCancellationRequested)gate.Token.WaitHandle.WaitOne();
                 token.ThrowIfCancellationRequested();
                 if(busy())throw new InvalidOperationException();
-                lines.Add($"阶段 {phase+1}（{PhaseNames[phase]}）：单一 XInput 逻辑槽样本={controls.Samples} LT={controls.Span(0,8)} RT={controls.Span(1,8)}，按键种数={controls.Buttons}（不证明与候选 HID 同一物理手柄）");
+                if(official.HasValue&&!StillUniqueRoot(roots[0]))
+                {
+                    lines.Add("Probe4 阶段结束时 USB 祖先已变更/未确认；丢弃当前阶段，停止采样。");
+                    return [..lines];
+                }
+                if(official.HasValue)
+                    lines.Add($"阶段 {phase+1}（{names[phase]}）：同一单一 XInput 逻辑槽样本={stickPhases[phase].Count}；轴原生跨度/相对静止均值差：{stickPhases[phase].Describe(stickPhases[0])}（不证明物理归属）");
+                else
+                    lines.Add($"阶段 {phase+1}（{names[phase]}）：单一 XInput 逻辑槽样本={controls.Samples} LT={controls.Span(0,8)} RT={controls.Span(1,8)}，按键种数={controls.Buttons}（不证明与候选 HID 同一物理手柄）");
                 foreach(var c in channels)
                 {
                     var p=c.Phases[phase];
@@ -413,14 +490,15 @@ internal static class BetopMotionDiagnostic
                                 baselinePhase.Known02.TryGetValue(subtype.Key,out var b);
                                 lines.Add($"  ID02+0x{subtype.Key:X2}固定 subtype 候选（同厂参考，不认定含义）：样本={subtype.Value.Count}；"+subtype.Value.Describe(b));
                             }
-                            if(p.Known02.Count>0&&p.Other02!=null)
+                            if((official.HasValue||p.Known02.Count>0)&&p.Other02!=null)
                                 lines.Add($"  ID02其他 subtype（值不导出）：样本={p.Other02.Count}；"+p.Other02.Describe(baselinePhase.Other02));
                         }
                     }
                 }
             }
-            lines.Add(channels.Any(c=>c.Phases.Any(p=>p.Frames>0))
+            lines.Add(channels.Any(c=>c.Phases.Take(names.Length).Any(p=>p.Frames>0))
                 ?"收到被动报告；仅统计候选变化，尚未认定陀螺仪通道、物理轴、比例、时间或可玩性。":
+                channels.Count==0?"厂商只读句柄不可用；仅报告 XInput 对照，不表示原始体感没有数据。":
                 "只读句柄已打开，但未收到完整报告；不能据此宣布接收器不支持陀螺仪。可能需要设备特定握手或协议，其内容尚无证据。");
             return [..lines];
         }
@@ -449,7 +527,9 @@ internal static class BetopMotionDiagnostic
         var desc=new Descriptor(new(){Vendor=0x20BC,Product=0x5127,Version=0x0100},
             new(){Page=0x00FF,Usage=3,Input=64,Output=64},[2],true,true);
         var e=new Endpoint(1,"fixture-private-path",InputDiagnosticInventory.ParseId(vendor.Id),desc,Root(vendor,map));
-        if(GateReasons(scan,false,valid,[e]).Length!=0)return false;
+        if(GateReasons(scan,false,valid,[e]).Length!=0||!OfficialEndpoint(e)||
+            OfficialEndpoint(e with{Id=InputDiagnosticInventory.ParseId(mi0.Id)})||
+            OfficialEndpoint(e with{Descriptor=desc with{Caps=new(){Page=0x00FF,Usage=3,Input=64,Output=64,Feature=1}}}))return false;
         // Real independent second root of same model and same Container ID still blocked.
         var second=root with {Id=@"USB\VID_20BC&PID_5127\fixture-other"};
         var another=root with {Id=@"USB\VID_20DD&PID_5127\fixture-complement"};
@@ -513,8 +593,9 @@ internal static class BetopMotionDiagnostic
     {
         var p=new PhaseResult(4);
         p.Observe([2,0x69,8,0],[2]);p.Observe([2,0x25,9,0],[2]);p.Observe([2,0x76,11,0],[2]);
-        return p.Frames==3&&p.Report02==3&&p.Reports[2].Count==3&&p.Known02.Count==2&&
-            p.Known02[0x69].Count==1&&p.Known02[0x25].Count==1&&p.Other02.Count==1;
+        p.Observe([2,0x35,0,0],[2]);p.Observe([2,0x45,0,0],[2]);
+        return p.Frames==5&&p.Report02==5&&p.Reports[2].Count==5&&p.Known02.Count==4&&
+            p.Known02[0x69].Count==1&&p.Known02[0x25].Count==1&&p.Known02[0x35].Count==1&&p.Known02[0x45].Count==1&&p.Other02.Count==1;
     }
     internal static bool VerifyFixtures()
     {

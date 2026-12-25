@@ -30,34 +30,61 @@ internal sealed partial class MainWindow
 {
     private static bool OffersActiveDiagnostic(SupportAnswer answer)=>answer?.Category is SupportCategory.Device or SupportCategory.Motion or SupportCategory.Controls or SupportCategory.Other;
     private Window ActiveDiagnosticDialog(SupportAnswer answer,Action<string[]> accepted,
-        Func<IProgress<string>,CancellationToken,Task<string[]>> fixture=null)
+        Func<IProgress<string>,CancellationToken,Task<string[]>> fixture=null,
+        Func<Kp40OfficialMapping,IProgress<string>,CancellationToken,Task<string[]>> officialFixture=null)
     {
-        var dialog=Dialog("可选 · 输入动作检测",660,370);
+        bool motion=answer.Category==SupportCategory.Motion;
+        var dialog=Dialog("可选 · 输入动作检测",660,motion?570:370);
         var body=(Canvas)dialog.Content;
         Add(body,Text("一次检测，按屏幕提示转动手柄、按扳机和按键。",19,strong:true),24,69,610,36);
         Add(body,Text("先退出游戏；只保留本次要测的手柄。检测不会启动方向盘输出，也不会保存按键映射。仅保存变化摘要。北通鲲鹏40候选只读采样，不向设备发送命令；唯一 8K 接收器仍使用原有临时心跳探测。",14,colors.Muted),24,112,610,65);
-        var status=Text("约 15–35 秒。北通鲲鹏40用户请先停止方向盘输出，并关闭手机转向以免混淆。其他手柄若尚未开启体感，只测可读按键；可跳过。",15);
-        Add(body,status,24,192,610,83);
+        var status=Text(motion?"北通鲲鹏40请选择下方官方对照（约 40 秒）；其他手柄可用普通检测。":"约 15–35 秒，只测可读输入，也可直接跳过。",15);
+        Add(body,status,24,motion?402:192,610,83);
         var cancel=new CancellationTokenSource();bool running=false,closePending=false;
-        Button startButton=null,skipButton=null;
-        startButton=Action("开始动作检测",async()=>{
+        Button startButton=null,skipButton=null,officialButton=null;
+        ComboBox mapping=null;
+        async Task Start(Kp40OfficialMapping? official)
+        {
             running=true;startButton.IsEnabled=false;skipButton.IsEnabled=false;
+            if(officialButton!=null)officialButton.IsEnabled=false;
+            if(mapping!=null)mapping.IsEnabled=false;
+            if(official.HasValue)dialog.Topmost=true;
             var progress=new Progress<string>(s=>{if(running&&!closePending)status.Text=s;});
             string[] evidence;
             try {
                 // A connected phone is only observed through its existing immutable snapshot.
                 var phone=phoneHost?.Steering==true&&phoneHost.Connected?phoneHost.Input:null;
-                evidence=fixture!=null?await fixture(progress,cancel.Token):await Task.Run(()=>CollectActiveDiagnostic(answer,phone,progress,cancel.Token));
-            } catch(OperationCanceledException){evidence=["主动动作检测：玩家取消；没有完成。"];}
-            catch(Exception e){evidence=["主动动作检测：读取未完成（"+e.GetType().Name+"）；未启动游戏输出。"];}
-            finally{running=false;}
+                bool phoneSteering=phone!=null||Map.Steering==Source.Phone;
+                if(official.HasValue)
+                    evidence=officialFixture!=null?await officialFixture(official.Value,progress,cancel.Token):
+                        await Task.Run(()=>CollectOfficialObservation(official.Value,phoneSteering,progress,cancel.Token));
+                else evidence=fixture!=null?await fixture(progress,cancel.Token):await Task.Run(()=>CollectActiveDiagnostic(answer,phone,progress,cancel.Token));
+            } catch(OperationCanceledException){evidence=[(official.HasValue?"Probe4":"主动动作检测")+"：玩家取消；没有完成。"];}
+            catch(Exception e){evidence=[(official.HasValue?"Probe4":"主动动作检测")+"：读取未完成（"+e.GetType().Name+"）；未启动游戏输出。"];}
+            finally{running=false;dialog.Topmost=false;}
             accepted(evidence);dialog.Close();
-        },true);
+        }
+        startButton=Action("开始动作检测",async()=>await Start(null),!motion);
         // Local functions capture the controls; initialized before any click.
         skipButton=Action("跳过，继续生成报告",()=>{accepted(["主动动作检测：未执行（玩家选择跳过）。"]);dialog.Close();});
         AutomationProperties.SetAutomationId(startButton,"active-diagnostic-start");
         AutomationProperties.SetAutomationId(skipButton,"active-diagnostic-skip");
-        Add(body,skipButton,24,304,250,40);Add(body,startButton,408,304,225,40);
+        if(motion)
+        {
+            Add(body,Text("北通鲲鹏40 · 官方软件对照（推荐本次北通玩家使用）",16,strong:true),24,184,610,29);
+            Add(body,Text("只保留已连接的鲲鹏40 2.4G 接收器。停止 Pad2Wheel 方向盘输出、关闭手机转向。打开北通 iControl 的普通体感页面，不进入工厂/测试模式；若已有体感映射可选择并记下目标。不改变固件、配对或连接模式。",14,colors.Muted),24,213,610,80);
+            Add(body,Text("选择当前官方页面状态（未确认前不能开始）：",14),24,300,610,24);
+            mapping=new ComboBox{ItemsSource=Kp40OfficialObservation.MappingLabels,SelectedIndex=-1};
+            AutomationProperties.SetAutomationId(mapping,"kp40-official-mapping");
+            Add(body,mapping,24,329,610,36);
+            Add(body,Text("将两个窗口并排，开始后 6 秒内切回北通页面，让它保持前台，并按本窗口提示操作。",13,colors.Muted),24,371,610,26);
+            officialButton=Action("北通官方对照检测",async()=>{if(mapping.SelectedIndex>=0&&!running)await Start((Kp40OfficialMapping)mapping.SelectedIndex);},true);
+            officialButton.IsEnabled=false;
+            AutomationProperties.SetAutomationId(officialButton,"kp40-official-start");
+            mapping.SelectionChanged+=(_,_)=>officialButton.IsEnabled=!running&&mapping.SelectedIndex>=0;
+            Add(body,skipButton,24,504,220,40);Add(body,startButton,260,504,155,40);Add(body,officialButton,429,504,204,40);
+        }
+        else {Add(body,skipButton,24,304,250,40);Add(body,startButton,408,304,225,40);}
         dialog.Closing+=(_,e)=>{if(running){e.Cancel=true;closePending=true;cancel.Cancel();status.Text="正在结束检测，请稍候…";}};
         dialog.Closed+=(_,_)=>cancel.Dispose();
         return dialog;
@@ -70,6 +97,25 @@ internal sealed partial class MainWindow
     }
     internal Window VerifyActiveDiagnosticWindow(SupportAnswer answer,Action<string[]> result,Func<IProgress<string>,CancellationToken,Task<string[]>> fixture)
         =>ActiveDiagnosticDialog(answer,result,fixture);
+    internal Window VerifyOfficialObservationDialog(Action<string[]> result,Func<Kp40OfficialMapping,IProgress<string>,CancellationToken,Task<string[]>> fixture)
+        =>ActiveDiagnosticDialog(new(SupportCategory.Motion),result,(_,_)=>throw new InvalidOperationException("Ordinary route used"),fixture);
+
+    private string[] CollectOfficialObservation(Kp40OfficialMapping mapping,bool phone,IProgress<string> prompt,CancellationToken token)
+    {
+        // A dedicated session must never fall through to another controller's
+        // active handshake, even with no receiver or when the service is busy.
+        if(engine.Busy||phone)return ["Probe4：请先停止方向盘输出并关闭手机转向；本次未读取。"];
+        using var lockout=new Mutex(false,@"Global\OpenBot.G7ProWheelM1.Control");
+        if(!TryTake(lockout))return ["Probe4：另一方向盘实例正在使用设备；本次未读取。"];
+        try
+        {
+            if(engine.Busy)return ["Probe4：体感服务已启动；本次未读取。"];
+            var scan=HomeInputScan.Read(token,gameInput:false);
+            return BetopMotionDiagnostic.TryRun(scan,phone,prompt,token,()=>engine.Busy,mapping)??
+                ["Probe4：没有可确认的目标接收器；本次未读取。"];
+        }
+        finally{lockout.ReleaseMutex();}
+    }
 
     private string[] CollectActiveDiagnostic(SupportAnswer answer,PhoneInput phone,IProgress<string> prompt,CancellationToken token)
     {
