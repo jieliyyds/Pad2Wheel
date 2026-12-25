@@ -122,6 +122,7 @@ internal static partial class Verification
             var selectedSummary=string.Join("\n",ForzaSupportProfile.InspectPlayer(playerXml));
             Check(selectedSummary.Contains("手动选定玩家布局")&&selectedSummary.Contains("Context 0 Key 2")&&!selectedSummary.Contains("private")&&!selectedSummary.Contains(playerXml),"Explicit player XML emits only sanitized profile and binding facts");
             Check(ForzaSupportProfile.InspectPlayer(fixtureXml).Single().Contains("未读取"),"Arbitrary XML filename is rejected");
+            Check(Fm2023CompatibilityChecks.Verify(win,lab),"FM2023 actual game page entry and read-only capability recheck; Steam/Xbox guidance and disabled/unknown/occupied/missing states");
             var evidence=InputDiagnosticInventory.Capture();
             Check(evidence.Any(x=>x.Contains("本次导出时")) && evidence.Any(x=>x.Contains("XInput 槽位 0")) &&
                 evidence.Any(x=>x.StartsWith("GameInput v3")) && evidence.Any(x=>x.StartsWith("vJoy")) && evidence.Any(x=>x.StartsWith("HidHide")),

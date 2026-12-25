@@ -37,6 +37,14 @@ internal sealed partial class MainWindow
             Add(binding, Text(game.Id=="fh4" ? "Steam / Xbox App：选版本与文件，预览确认后仅修改勾选轴。" :
                 "先预览，确认后才写入；只修改勾选的方向盘轴。", 13, colors.Muted), 24, 99, 480, 26);
         }
+        else if(game.Id=="fm2023")
+        {
+            Add(binding, Text("游戏配置", 22, strong: true), 24, 16, 460);
+            Add(binding, Text("PC 参考 · 检测本机 vJoy 能力，并引导游戏内绑定。不改游戏文件。", 13, colors.Muted), 24, 51, 468, 45);
+            var prepare=Action("方向盘准备与绑定…",()=>OpenFm2023Help(game),true);
+            Identify(prepare,"forza-input-help");
+            Add(binding,prepare,24,94,240,32);
+        }
         else if(game.Id is "fh5" or "fm2023")
         {
             Add(binding, Text("游戏配置", 22, strong: true), 24, 16, 460);
