@@ -162,6 +162,19 @@ enum class ReadCmd:unsigned char { Architecture=7,Identity=1,Status=0x10 };
 static Report Request(ReadCmd c){Report r{};r[1]=0x5A;r[2]=0xA5;r[3]=(unsigned char)c;r[4]=2;return r;}
 static bool Allowed(ReadCmd c){return c==ReadCmd::Architecture||c==ReadCmd::Identity||c==ReadCmd::Status;}
 static bool Ack(const Report& r,ReadCmd c){return r[3]==(unsigned char)c&&r[4]==1&&r[5]==0;}
+// GPA6 command success payload sizes from openflydigi: 01=25, 07=6, 10=25.
+// Accept the documented compact checksum directly after payload or padded offset31.
+// Win32 report has an extra zero ID; no request layout fallback or retry.
+static bool ModernAckChecksum(const Report& r,ReadCmd c){
+ if(!Allowed(c)||Classify(r,33)!=Packet::Reply||!Ack(r,c))return false;
+ size_t end=c==ReadCmd::Architecture?12:31;
+ for(size_t check:{end,size_t(32)}){
+  if(std::any_of(r.begin()+end,r.begin()+check,[](unsigned n){return n!=0;})||
+     std::any_of(r.begin()+check+1,r.begin()+33,[](unsigned n){return n!=0;}))continue;
+  unsigned sum=0;for(size_t i=3;i<check;++i)sum+=r[i];if((sum&255)==r[check])return true;
+ }
+ return false;
+}
 static unsigned U16(unsigned low,unsigned high){return low|(high<<8);}
 static int S16(unsigned low,unsigned high){unsigned w=U16(low,high);return w>=32768?(int)w-65536:(int)w;}
 static bool Bcd(unsigned x){return (x&15)<=9&&((x>>4)&15)<=9&&((x>>8)&15)<=9&&((x>>12)&15)<=9;}
@@ -318,7 +331,7 @@ static void Run(){
  lastError.clear();unsigned attempts=0,sent=0;StreamStats all{};std::wostringstream log;
  log<<L"Pad2Wheel • 黑武士5 Pro 原生输入独立诊断（内部候选）\r\n不修改配置、接管、驱动、配对、固件或输出。最多三个不同的只读查询，各一次；无维持会话操作。\r\n报告仅采集汇总、型号与固件，不含设备路径、MAC、序列号及原始帧。\r\n";
  auto done=[&](const wchar_t* why){
-  log<<L"\r\n有效帧="<<all.valid<<L"；异常头="<<all.malformed<<L"；校验不匹配="<<all.checksumBad<<L"；CRC末字节0且匹配（真实线长无法确定）="<<all.crcZeroMatched<<L"；尾清零="<<all.tailZero<<L"；全零六轴="<<all.zeroSix<<L"；观察到的最长有效帧间隔ms="<<all.maxGap<<L"\r\n静置RT>8帧="<<all.phantomRt<<L"；长按A有效按住帧="<<all.holdSeen<<L"；最长连续按住ms="<<all.holdLongest<<L"；观察到松开变化="<<all.suspectDrops<<L"；100ms内重新按下="<<all.holdRecovered<<L"（玩家实际动作未知，仅作为疑似误释放）\r\n";
+  log<<L"\r\n有效帧="<<all.valid<<L"；异常头="<<all.malformed<<L"；校验不匹配="<<all.checksumBad<<L"；累加校验末字节0且匹配（真实线长无法确定）="<<all.crcZeroMatched<<L"；尾清零="<<all.tailZero<<L"；全零六轴="<<all.zeroSix<<L"；观察到的最长有效帧间隔ms="<<all.maxGap<<L"\r\n静置RT>8帧="<<all.phantomRt<<L"；长按A有效按住帧="<<all.holdSeen<<L"；最长连续按住ms="<<all.holdLongest<<L"；观察到松开变化="<<all.suspectDrops<<L"；100ms内重新按下="<<all.holdRecovered<<L"（玩家实际动作未知，仅作为疑似误释放）\r\n";
   log<<why<<L"\r\n";if(!lastError.empty())log<<L"原因="<<lastError<<L"\r\n";
   log<<L"查询尝试="<<attempts<<L"/3；本结果不是游戏适配或正式支持证明。\r\n";ReportDone(log);
  };
@@ -345,11 +358,13 @@ static void Run(){
  if(!Query(h.value,id,ReadCmd::Identity,attempts,sent,identity)||!Ack(identity,ReadCmd::Identity)){done(L"身份回应未核实，不继续查询。");return;}
  auto m=DecodeIdentity(identity);log<<L"DeviceType="<<m.type<<L"；FW="<<Hex(m.fw,4)<<L"；接收器FW字段="<<Hex(m.receiverFw,4)<<L"；连接类型原码="<<m.connection<<L"\r\n";
  if(m.type!=130||!Bcd(m.fw)||(m.fw!=0x7154&&m.fw!=0x7228)||m.connection==0||m.connection>2){done(L"型号、固件或连接身份不符合候选条件。");return;}
+ if(m.fw==0x7228&&!ModernAckChecksum(identity,ReadCmd::Identity)){done(L"现代身份回复累加校验未核实；不继续查询，不改变请求格式。 ");return;}
  if(!Query(h.value,id,ReadCmd::Architecture,attempts,sent,arch)){done(L"协议未确认，不推断旧架构。");return;}
  auto family=DecodeArchitecture(arch,m);if(family==Architecture::Unknown){done(L"协议架构、版本或连接类型不匹配，停止。");return;}
- bool strict=family==Architecture::Modern;log<<L"协议="<<(strict?L"GPA6/现代，严格CRC候选":L"旧7.1.x，CRC仅观察")<<L"\r\n";
+ bool strict=family==Architecture::Modern;if(strict&&!ModernAckChecksum(arch,ReadCmd::Architecture)){done(L"现代架构回复累加校验未核实，停止。");return;}log<<L"协议="<<(strict?L"GPA6/现代，检查8位累加校验":L"旧7.1.x，回复和数据累加校验仅观察")<<L"\r\n";
  if(strict)log<<L"07版本三元组="<<U16(arch[6],arch[7])<<L"/"<<U16(arch[8],arch[9])<<L"/"<<U16(arch[10],arch[11])<<L"\r\n";
  if(!Query(h.value,id,ReadCmd::Status,attempts,sent,status)){done(L"现有报告状态无法确定，停止。");return;}
+ if(strict&&!ModernAckChecksum(status,ReadCmd::Status)){done(L"现代状态回复累加校验未核实，停止。");return;}
  auto st=DecodeStatus(status);
  if(!st.valid){done(L"状态格式未验证；不推断接管。");return;}
  log<<L"普通控制报告="<<st.controller<<L"；raw="<<st.raw<<L"；第三方许可="<<st.permission<<L"；接管标记非空="<<st.occupied<<L"\r\n";
@@ -369,7 +384,7 @@ static void Run(){
  bool late=stats[12].lt.high>8&&stats[12].rt.high>8&&(stats[12].Span(0)>20||stats[12].Span(1)>20||stats[12].Span(2)>20);
  bool clean=all.tailZero==0&&all.zeroSix==0&&all.malformed==0&&(!strict||all.checksumBad==0)&&all.suspectDrops==0&&all.holdRecovered==0&&all.phantomRt==0;
  log<<L"静止重力="<<gravity<<L"；左右/姿态/六字段变化="<<motion<<L"；LT独立="<<lt<<L"；RT独立="<<rt<<L"；双扳机="<<both<<L"；按键="<<keys<<L"；后段复测="<<late<<L"；异常未见="<<clean<<L"\r\n";
- log<<L"现代Win32固定33字节只能检查完整填充缓冲区的CRC，不能证明线上真实31/32长度。旧版本不把CRC缺失当错误。主机时间不是硬件延迟；原始六轴符号/量纲待确认；模拟中间值不是全物理线性验证。\r\n";
+ log<<L"现代Win32固定33字节只能检查完整填充缓冲区的8位累加校验，不能证明线上真实31/32长度。旧版本不把累加校验缺失当错误。主机时间不是硬件延迟；原始六轴符号/量纲待确认；模拟中间值不是全物理线性验证。\r\n";
  done(motion&&lt&&rt&&both&&keys&&late&&clean?L"本轮候选输入证据完整，仍须开发者复核，未验证正式适配。":L"本轮有异常或部分证据不足，交开发者核查。");
 }
 
@@ -401,6 +416,14 @@ static int SelfTest(){
  FreezeWatch fw;Six zero{0,0,0,0,0,4096};if(fw.Add(zero,100)||fw.Add(zero,1000))return 21;
  DWORD duration=0;for(auto&p:phases)duration+=p.ms;if(duration<90000||duration>120000)return 22;
  StreamStats held;held.Hold(true,100);held.Hold(false,120);held.Hold(false,121);held.Hold(true,130);held.Hold(false,150);held.Hold(true,280);if(held.suspectDrops!=2||held.holdRecovered!=1||held.holdSeen!=3||held.holdLongest!=0)return 23;held.Hold(true,10280);if(held.holdLongest!=10000)return 24;
+ 
+ Report ack=Request(ReadCmd::Architecture);ack[4]=1;ack[6]=22;ack[8]=110;ack[10]=10;
+ unsigned ck=0;for(size_t i=3;i<12;++i)ck+=ack[i];ack[12]=(ck&255);
+ if(!ModernAckChecksum(ack,ReadCmd::Architecture))return 25;
+ ack[12]=0;ack[32]=(ck&255);if(!ModernAckChecksum(ack,ReadCmd::Architecture))return 26;
+ ack[20]=1;if(ModernAckChecksum(ack,ReadCmd::Architecture))return 27;
+ id[31]=0;id[32]=0;ck=0;for(size_t i=3;i<31;++i)ck+=id[i];id[31]=ck&255;if(!ModernAckChecksum(id,ReadCmd::Identity))return 28;
+ id[31]^=1;if(ModernAckChecksum(id,ReadCmd::Identity))return 29;
  lastError.clear();return 0;
 }
 static int NativeNoDevice(){Handle event(CreateEventW(nullptr,TRUE,FALSE,nullptr));if(!event)return 1;cancelEvent=event.value;HidD_GetHidGuid(&hidGuid);Identity candidate;bool ready=Gate(candidate);return !ready&&lastError==L"NoVaderReceiver37D7_2401"?0:2;}
