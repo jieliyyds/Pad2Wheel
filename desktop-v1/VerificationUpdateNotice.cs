@@ -254,6 +254,46 @@ internal static partial class Verification
             finally{win.Close();}
         }
 
+        // An explicit recheck started while an older notification is pending
+        // supersedes the old offer immediately, even during the new request.
+        store=NewStore("pending-manual");requests=0;win=new MainWindow(store,true);
+        var manualResponse=new TaskCompletionSource<UpdateResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            win.VerifyUpdateFixture(()=>++requests==1?Task.FromResult(future):manualResponse.Task,_=>{});
+            win.VerifyPage("settings",stopped);Show(win);
+            Wait(()=>win.VerifyUpdateState.Pending,"auto notice deferred while Settings is open");
+            DraftClick(DraftButton((FrameworkElement)win.Content,"check-updates"));
+            Require(requests==2&&win.VerifyUpdateState.Result.State==UpdateState.Checking&&!win.VerifyUpdateState.Pending,
+                "manual request immediately clears pending older notice");
+            Require(win.VerifyDraftNavigate("home"),"return home during manual check");
+            Pump(700);
+            Require(win.VerifyUpdateState.Notice==null&&!win.VerifyUpdateState.Watching,"old offer cannot appear during new check");
+            manualResponse.SetResult(new(UpdateState.Latest));
+            Wait(()=>win.VerifyUpdateState.Result.State==UpdateState.Latest,"manual response completed");
+            Require(win.VerifyUpdateState.Notice==null,"manual updated outcome still inline only");
+        }
+        finally{win.Close();}
+
+        // Tiny work areas (e.g. very high DPI or short displays) wait until
+        // the complete card fits, instead of clipping the action row.
+        store=NewStore("tiny");response=new(TaskCreationOptions.RunContinuationsAsynchronously);win=new MainWindow(store,true);
+        try
+        {
+            win.VerifyUpdateFixture(()=>response.Task,_=>{});
+            win.VerifyPage("home",stopped);Show(win);
+            Wait(()=>win.VerifyUpdateState.Result.State==UpdateState.Checking,"tiny fixture request pending");
+            win.MinHeight=0;win.Height=340;win.UpdateLayout();Pump();
+            Require(win.ActualHeight<=360,"actual short work area fixture");
+            response.SetResult(future);
+            Wait(()=>win.VerifyUpdateState.Pending,"small host defers complete card");
+            Require(win.VerifyUpdateState.Notice==null,"no partially clipped small-host notification");
+            win.Height=570;win.UpdateLayout();win.VerifyUpdatePlacement();
+            Wait(()=>win.VerifyUpdateState.Notice?.IsLoaded==true,"resize restores room for complete pending card");
+            Geometry(win);
+        }
+        finally{win.Close();}
+
         // A manual request before Loaded supersedes scheduled launch check.
         store=NewStore("manual-first");requests=0;win=new MainWindow(store,true);
         try
@@ -277,6 +317,6 @@ internal static partial class Verification
             "late async response cannot revive closed window or start a timer");
 
         File.WriteAllText(Path.Combine(folder,"startup-update-notice.txt"),
-            "PASS: actual Loaded starts one asynchronous metadata check; synthetic live drive/device-page deferral; dark/compact/light actual in-app popup; critical action bounds; no activation or focus theft; exact version and summary; motion off; later/close/click/browser-failure behavior; manual recheck and exact canonical link; no-repeat refresh; current/no stable/network error silent; manual-first coalescing; async close cleanup; settings and device bytes unchanged. Synthetic release responses only; no actual browser, download, install, driver, or hardware action.");
+            "PASS: actual Loaded starts one asynchronous metadata check; synthetic live drive/device-page deferral; dark/compact/light actual in-app popup; critical action bounds; no activation or focus theft; exact version and summary; motion off; later/close/click/browser-failure behavior; manual recheck and exact canonical link; no-repeat refresh; current/no stable/network error silent; manual-first coalescing; pending offer superseded by explicit recheck; tiny viewport complete-card deferral; async close cleanup; settings and device bytes unchanged. Synthetic release responses only; no actual browser, download, install, driver, or hardware action.");
     }
 }

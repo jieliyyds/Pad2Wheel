@@ -60,6 +60,9 @@ internal sealed partial class MainWindow
     {
         if (updatesClosed||update.State==UpdateState.Checking||(verifying&&verifyUpdateCheck is null))return;
         updateCheckStarted=true;
+        // An explicit new check supersedes an older postponed notification,
+        // even before the replacement HTTP response returns.
+        if(!automatic)CancelQueuedUpdate();
         updateLinkError=null;
         update=new(UpdateState.Checking);
         PaintUpdate();

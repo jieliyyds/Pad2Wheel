@@ -34,10 +34,10 @@ internal sealed partial class MainWindow
     private bool NoticeEligible() =>
         !updatesClosed && shell?.IsLoaded==true && IsVisible&&IsActive&&IsEnabled&&
         !OwnedWindows.OfType<Window>().Any(w=>w.IsVisible)&&
-        WindowState!=WindowState.Minimized&&page=="home"&&!detailsOpen&&!pairingOpen&&
+        WindowState!=WindowState.Minimized&&page=="home"&&!detailsOpen&&!pairingOpen&&!homeConnectOpen&&
         !closing&&!DraftTransition&&!engine.Busy&&draft?.Dirty!=true&&
         Snapshot is not {Running:true}&&Snapshot is not {Live:true}&&
-        workspace?.ActualHeight>=264;
+        shell.ActualWidth>=520&&workspace?.ActualHeight-UpdateNoticeTop()>=296;
 
     private void QueueUpdateNotice(UpdateResult candidate)
     {
@@ -75,9 +75,9 @@ internal sealed partial class MainWindow
         ShowUpdateNotice(candidate);
     }
 
-    private void PositionUpdateNotice(Border card)
+    private double UpdateNoticeTop()
     {
-        if(shell==null||workspace==null)return;
+        if(workspace==null)return 82;
         double top=82;
         // Anchor below the actual scaled top-row connection/guide controls
         // rather than overlapping them on DPI or 4K displays.
@@ -90,8 +90,14 @@ internal sealed partial class MainWindow
             }
             catch(InvalidOperationException){}
         }
+        return top;
+    }
+
+    private void PositionUpdateNotice(Border card)
+    {
+        if(shell==null||workspace==null)return;
         card.Width=Math.Clamp(shell.ActualWidth*.40,300,380);
-        card.Margin=new Thickness(12,top,22,12);
+        card.Margin=new Thickness(12,UpdateNoticeTop(),22,12);
     }
 
     private void ShowUpdateNotice(UpdateResult candidate)
