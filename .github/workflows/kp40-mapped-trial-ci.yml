@@ -1,0 +1,61 @@
+name: KP40 official axis mapped trial isolated Windows verification
+on:
+  push:
+    branches: ['lab/kp40-mapped-trial-candidate']
+permissions:
+  contents: read
+jobs:
+  windows-standalone:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.405'
+      - name: Verify source scope
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base='3d3aac8e1c79c52d666320c4ed62bb2a5261b5ea'
+          $changes=@(git diff --name-only $base HEAD)
+          if($LASTEXITCODE -ne 0){throw 'Base missing'}
+          $unexpected=@($changes | Where-Object {$_ -notmatch '^(lab-kp40-mapped(-trial)?/|tests/Kp40Mapped(Trial)?/|\.github/workflows/kp40-mapped-(core|trial)-ci\.yml$)'})
+          if($unexpected.Count){throw "Unexpected scope: $unexpected"}
+          git diff --check $base HEAD
+          if($LASTEXITCODE -ne 0){throw 'Invalid diff'}
+          Write-Host "source=$env:GITHUB_SHA; hardware_verified=false; publication=false"
+      - name: Test same-slot states, blocked input/driver watchdog, foreground identities, output lifecycle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet run --project tests/Kp40Mapped/Kp40MappedTests.csproj -c Release
+          if($LASTEXITCODE -ne 0){throw 'Mapped synthetic state tests failed'}
+          dotnet run --project tests/Kp40Mapped/Kp40MappedTests.csproj -c Release --no-build -- --verify-no-device-entry
+          if($LASTEXITCODE -ne 0){throw 'Windows no-device metadata entry failed'}
+          dotnet run --project tests/Kp40MappedTrial/Kp40MappedTrialTests.csproj -c Release
+          if($LASTEXITCODE -ne 0){throw 'Independent mailbox/watchdog/foreground tests failed'}
+      - name: Publish exact Windows x64 single-file experiment
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet publish lab-kp40-mapped-trial/Trial.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o artifacts/kp40-mapped-trial
+          if($LASTEXITCODE -ne 0){throw 'Publish failed'}
+          $files=@(Get-ChildItem -LiteralPath artifacts/kp40-mapped-trial -File)
+          if($files.Count -ne 1 -or $files[0].Name -ne 'KP40-Mapped-Trial.exe'){throw 'Not one standalone EXE'}
+          $exe=$files[0].FullName
+          $p=Start-Process -FilePath $exe -ArgumentList '--verify-idle-no-device' -PassThru
+          if(!$p.WaitForExit(30000)){throw 'Actual idle WinForms entry timed out'}
+          if($p.ExitCode -ne 0){throw "Actual idle entry failed: $($p.ExitCode)"}
+          Write-Host "actual idle Windows entry passed; no selected game, no device or driver acquisition"
+          Write-Host "source=$env:GITHUB_SHA bytes=$($files[0].Length) sha256=$((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash) hardware_verified=false publication=false"
+      - name: Retain single EXE for private review only
+        uses: actions/upload-artifact@v4
+        with:
+          name: KP40-Mapped-Trial-private-candidate
+          path: artifacts/kp40-mapped-trial/KP40-Mapped-Trial.exe
+          retention-days: 7
+          if-no-files-found: error

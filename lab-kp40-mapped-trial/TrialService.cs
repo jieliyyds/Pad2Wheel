@@ -1,0 +1,266 @@
+using G7Probe;
+using System.Diagnostics;
+namespace Kp40Mapped.Trial;
+
+internal sealed record TrialView(string Text,double Axis,byte LT,byte RT,bool Fresh,bool CanCenter,bool CanPlay,int Cue,bool Active,bool Output,long HostAt)
+{
+    internal static TrialView Idle=>new("等待开始",0,0,0,false,false,false,0,false,false,-1);
+}
+internal enum Phase { Starting, Center, Challenge, Ready, PendingGame, Playing, Ended }
+
+// Input metadata can block independently of both the sole serialized output
+// controller and the driver's watchdog. No UI invoke or PnP enumeration on
+// the output thread. All cross-thread objects are immutable reference snapshots.
+internal sealed class TrialService
+{
+    private readonly GameTarget target;
+    private readonly nint toolWindow;
+    private readonly bool reverse;
+    private readonly InputInvalidation invalidation=new();
+    private readonly DriverWatch watch;
+    private readonly Thread input,foreground,control,watchdog;
+    private readonly InputMailbox mailbox;
+    private Identity selectedIdentity;
+    private ForegroundLease lease=ForegroundLease.None;
+    private TrialView view=TrialView.Idle;
+    private long ack;
+    private int centerPressed,playPressed,stopPressed,finished,unsafeCleanup;
+    private TargetLifetime? targetLifetime;
+    private string endReason="用户停止。";
+    internal bool Finished=>Volatile.Read(ref finished)!=0;
+    internal bool DriverBlocked=>watch.Blocked;
+    internal bool CleanupUnconfirmed=>Volatile.Read(ref unsafeCleanup)!=0||watch.Unconfirmed;
+    internal TrialView View=>Volatile.Read(ref view);
+    internal TrialService(GameTarget target,nint toolWindow,bool reverse)
+    {
+        this.target=target;this.toolWindow=toolWindow;this.reverse=reverse;watch=new(invalidation);mailbox=new(invalidation);
+        input=Worker(InputLoop,"KP40 input worker");
+        foreground=Worker(ForegroundLoop,"KP40 foreground verifier");
+        control=Worker(ControlLoop,"KP40 output controller");
+        watchdog=Worker(WatchdogLoop,"KP40 driver watchdog");
+    }
+    private static Thread Worker(ThreadStart work,string name)=>new(work){Name=name,IsBackground=true};
+    internal void Start(){input.Start();foreground.Start();watchdog.Start();control.Start();}
+    internal void Center()=>Interlocked.Exchange(ref centerPressed,1);
+    internal void Play()=>Interlocked.Exchange(ref playPressed,1);
+    internal void Ack(int cue)=>Interlocked.Exchange(ref ack,cue);
+    internal void Stop(string reason="用户停止。")
+    {
+        if(Interlocked.Exchange(ref stopPressed,1)==0)Volatile.Write(ref endReason,reason);
+        invalidation.Signal();
+    }
+    private bool Stopping=>Volatile.Read(ref stopPressed)!=0||invalidation.Generation!=0||watch.Blocked;
+    private void InputLoop()
+    {
+        try
+        {
+            var reader=new WindowsReadOnly();
+            while(!Stopping)
+            {
+                long generation=invalidation.Generation;
+                ReadResult result=reader.Read();
+                if(Stopping||generation!=invalidation.Generation)return;
+                if(!mailbox.Publish(result,generation,why=>Stop(why)))return; // no auto rebind or retry
+                Thread.Sleep(15);
+            }
+        }
+        catch{Stop("输入读取异常；已停止。");}
+    }
+    private void ForegroundLoop()
+    {
+        try
+        {
+            while(!Stopping)
+            {
+                Volatile.Write(ref lease,ForegroundWindows.Observe(target));
+                Thread.Sleep(25);
+            }
+        }
+        catch{Stop("白名单进程核验异常；已停止。");}
+    }
+    private void WatchdogLoop()
+    {
+        while(!Finished)
+        {
+            watch.Check(WindowsReadOnly.Now);
+            Thread.Sleep(5);
+        }
+    }
+    private ForegroundProof CurrentGame(long now)=>targetLifetime?.Alive==true?
+        ForegroundWindows.Current(Volatile.Read(ref lease),now,target):new("",false);
+    private TrialSendResult CanSend(VirtualDemand demand)
+    {
+        long now=WindowsReadOnly.Now;
+        if(Stopping||!CurrentGame(now).Matched)return TrialSendResult.Failed;
+        var result=mailbox.Check(demand,selectedIdentity,now);
+        return Stopping?TrialSendResult.Failed:result;
+    }
+    private bool ToolForeground()=>ForegroundWindows.GetForegroundWindow()==toolWindow;
+    private bool ForegroundIsTargetPid()
+    {
+        nint hwnd=ForegroundWindows.GetForegroundWindow();
+        return hwnd!=0&&ForegroundWindows.GetWindowThreadProcessId(hwnd,out uint pid)!=0&&pid==target.Pid;
+    }
+    private SendContext Context()
+    {
+        long now=WindowsReadOnly.Now;
+        return new(CurrentGame(now),now,Stopping);
+    }
+    private void ControlLoop()
+    {
+        var session=new PreviewSession();
+        MappingChallenge? challenge=null;
+        FutureOutputGuard? gate=null;
+        TrialOutputController? controller=null;
+        Phase phase=Phase.Starting;
+        long opened=WindowsReadOnly.Now,lastSequence=0,pendingAt=0,unrelatedAt=-1,cueAt=0;
+        int cue=0,samples=0;long acceptedAt=-1,maxGap=0;bool cueAcknowledged=false,setupStarted=false;
+        string text="正在核对唯一北通接收器、普通输入与当前游戏；未获取vJoy。";
+        string failure="";
+        string CueText(ChallengeStage stage)=>stage switch
+        {
+            ChallengeStage.Right=>"现在缓慢向右转，看到下一提示再回正。",
+            ChallengeStage.RightReturn=>"现在回到中间并停稳，松开两扳机和按键。",
+            ChallengeStage.Left=>"现在缓慢向左转，看到下一提示再回正。",
+            ChallengeStage.LeftReturn=>"现在回到中间并停稳，松开两扳机和按键。",
+            _=>"映射方向已核对。"
+        };
+        void NewCue()
+        {
+            ++cue;cueAcknowledged=false;cueAt=WindowsReadOnly.Now;text=CueText(challenge!.Stage);
+        }
+        void Publish(long now,bool output=false)
+        {
+            var value=session.View(now);
+            Volatile.Write(ref view,new(text,value.Axis.Value,value.LT,value.RT,value.Present,
+                phase==Phase.Center&&value.CenterReady,
+                phase==Phase.Ready&&value.CenterReady&&Math.Abs(value.Axis.Value)<=session.Deadzone,
+                phase==Phase.Challenge?cue:0,phase!=Phase.Ended,output,value.Present?session.Latest.At:-1));
+        }
+        try
+        {
+            targetLifetime=new(target);
+            // No write or claim before calibration: detect busy/incompatible
+            // driver early and pre-load notification DLL safely.
+            VJoyTrialSink.Preflight(watch);
+            opened=WindowsReadOnly.Now;
+            while(!Stopping)
+            {
+                InputEnvelope? envelope=mailbox.Latest;
+                long now=WindowsReadOnly.Now;
+                bool updated=false;
+                if(envelope!=null&&envelope.Sequence!=lastSequence)
+                {
+                    lastSequence=envelope.Sequence;
+                    if(envelope.Generation!=invalidation.Generation||envelope.Read.Sample is not Snapshot sample)
+                    { failure=envelope.Read.Failure.Length>0?envelope.Read.Failure:"设备身份或读取改变。";break; }
+                    if(!setupStarted)
+                    {
+                        if(!ToolForeground()||!session.Start(sample.Identity,true,reverse)){failure="请保持工具窗口前台，并仅连接目标手柄。";break;}
+                        selectedIdentity=sample.Identity;setupStarted=true;phase=Phase.Center;text="正常握住手柄、回正并松开按键与扳机，待按钮可用后点击「确认回中」。";
+                    }
+                    // Setup requires our window. Running allows only the
+                    // selected game or app while armed pending; actual send
+                    // has its own exact foreground verification.
+                    if(phase is Phase.Center or Phase.Challenge && !ToolForeground()){failure="校准时离开工具窗口，安全停止。";break;}
+                    if(!session.Accept(sample,now)){failure="输入断流、时间或身份变化；已停止，需重新选择。";break;}
+                    if(acceptedAt>=0)maxGap=Math.Max(maxGap,sample.At-acceptedAt);
+                    acceptedAt=sample.At;++samples;updated=true;
+                }
+                if(targetLifetime?.Alive!=true){failure="所选游戏进程已退出或变化。";break;}
+                if(!setupStarted)
+                {
+                    if(now-opened>5000){failure="未及时读到唯一合法目标，未获取vJoy。";break;}
+                    Publish(now);Thread.Sleep(8);continue;
+                }
+                // Independent of input worker, which could be waiting on
+                // synchronous Windows metadata. No stale controls reach vJoy.
+                int allowed=phase==Phase.Center?250:100;
+                if(!session.Fresh(now,allowed)){failure="输入采样超时，已回中并停止；没有自动续用。";break;}
+                if(phase is Phase.Center or Phase.Challenge && !ToolForeground()){failure="校准时离开工具窗口，安全停止。";break;}
+                if(Interlocked.Exchange(ref centerPressed,0)!=0&&phase==Phase.Center)
+                {
+                    if(!session.Recenter(now,true)){text="回中条件未满足：保持中间、松开全部输入，稍候再确认。";}
+                    else
+                    {
+                        challenge=new(session);
+                        if(!challenge.Start(now,true)){failure="无法开始映射方向核对。";break;}
+                        gate=new(session,challenge);controller=new(gate,()=>new VJoyTrialSink(watch,CanSend));phase=Phase.Challenge;NewCue();
+                    }
+                }
+                if(phase==Phase.Challenge)
+                {
+                    if(!cueAcknowledged&&Interlocked.Read(ref ack)==cue)
+                    {
+                        if(!challenge!.Cue(challenge.Stage,now))
+                        { failure="提示后的中心/映射状态未得到确认。";break; }
+                        cueAcknowledged=true;cueAt=now;
+                    }
+                    if(now-cueAt>(cueAcknowledged?5000:1000)){failure="方向步骤未及时完成，未获取vJoy。";break;}
+                    if(cueAcknowledged&&updated&&challenge!.Observe(now))
+                    {
+                        if(challenge.Stage==ChallengeStage.Complete)
+                        { phase=Phase.Ready;text=$"本次映射方向已核对。虚拟输出死区 {session.Deadzone*100:F1}%（本轮中心波动）。点击「启动试玩」，30秒内切回所选游戏。"; }
+                        else NewCue();
+                    }
+                    if(challenge!.Stage==ChallengeStage.Failed){failure="本次映射转向证据不足，未获取vJoy。";break;}
+                }
+                if(Interlocked.Exchange(ref playPressed,0)!=0&&phase==Phase.Ready)
+                {
+                    if(ToolForeground()&&session.Ready(now)&&Math.Abs(session.View(now).Axis.Value)<=session.Deadzone)
+                    { phase=Phase.PendingGame;pendingAt=now;unrelatedAt=-1;text="已授权一次试玩：30秒内切回所选游戏，保持回正并松开所有输入。"; }
+                    else text="请回到工具窗口，回正并松开全部输入后启动试玩。";
+                }
+                if(phase==Phase.PendingGame)
+                {
+                    var game=CurrentGame(now);
+                    if(now-pendingAt>30000){phase=Phase.Ready;text="切换超时，未获取vJoy。需要重新点击启动。";}
+                    else if(game.Matched&&session.Ready(now)&&Math.Abs(session.View(now).Axis.Value)<=session.Deadzone)
+                    {
+                        if(gate!.Arm(game,now,true,true))
+                        {
+                            if(controller!.Tick(Context)){phase=Phase.Playing;text="实验输出已启用 · 官方映射百分比（非原生）";}
+                            else{failure=controller.CleanupUnconfirmed?"vJoy中性/释放未确认。":"vJoy不可用、已被占用或获取时状态改变，已安全停止。";break;}
+                        }
+                    }
+                    else if(ToolForeground()||ForegroundIsTargetPid()||ForegroundWindows.IsShellTransition())unrelatedAt=-1;
+                    else
+                    {
+                        if(unrelatedAt<0)unrelatedAt=now;
+                        if(now-unrelatedAt>100){phase=Phase.Ready;text="切入其他窗口，已撤销试玩授权。";}
+                    }
+                }
+                else if(phase==Phase.Playing)
+                {
+                    if(!CurrentGame(now).Matched)
+                    {
+                        controller!.Stop();
+                        if(controller.CleanupUnconfirmed){failure="vJoy回中或释放未确认，停止试玩。";break;}
+                        phase=Phase.Ready;text="已离开所选游戏，虚拟方向盘中性后释放；回来重新点击启动。";
+                    }
+                    else if(!controller!.Tick(Context))
+                    { failure=controller.CleanupUnconfirmed?"vJoy回中或释放未确认。":"输出授权或新鲜度失效；已停止。";break; }
+                }
+                Publish(now,phase==Phase.Playing);
+                Thread.Sleep(5);
+            }
+        }
+        catch(Exception error)
+        {
+            failure=error is InvalidOperationException or UserIssue?error.Message:"Windows试玩控制异常，安全终止。";
+        }
+        finally
+        {
+            // Disallow any later selection before touching the released sink.
+            invalidation.Signal();session.Stop(StopReason.Cancelled);
+            controller?.Dispose();targetLifetime?.Dispose();
+            if(controller?.CleanupUnconfirmed==true||watch.Unconfirmed)
+            {Volatile.Write(ref unsafeCleanup,1);failure="Windows尚未确认vJoy中性或释放。请关闭游戏并检查设备；不要再次运行。";}
+            else if(watch.Blocked)
+                failure="vJoy调用超时，已停止后续写入；返回后尝试中性释放。请不要重复运行。";
+            if(string.IsNullOrWhiteSpace(failure))failure=string.IsNullOrWhiteSpace(mailbox.Failure)?Volatile.Read(ref endReason):mailbox.Failure;
+            phase=Phase.Ended;Volatile.Write(ref view,new(failure+$"（普通样本={samples}，最长间隔={maxGap}ms；非原生六轴）",0,0,0,false,false,false,0,false,false,-1));
+            Volatile.Write(ref finished,1);
+        }
+    }
+}

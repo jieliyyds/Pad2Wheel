@@ -1,0 +1,41 @@
+name: KP40 mapped ordinary-input core isolated verification
+on:
+  push:
+    branches: ['lab/kp40-mapped-steering-candidate']
+permissions:
+  contents: read
+jobs:
+  mapped-core-only:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.405'
+      - name: Native release and original paths untouched
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = '3d3aac8e1c79c52d666320c4ed62bb2a5261b5ea'
+          $changes = @(git diff --name-only $base HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'Reference base unavailable' }
+          $unexpected = @($changes | Where-Object { $_ -notmatch '^(lab-kp40-mapped/|tests/Kp40Mapped/|\.github/workflows/kp40-mapped-core-ci\.yml$)' })
+          if ($unexpected.Count -ne 0) { throw "Unexpected original-path modifications: $unexpected" }
+          git diff --check $base HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Unclean source diff' }
+          Write-Host "source=$env:GITHUB_SHA hardware_verified=false publication=false"
+      - name: Compile internal library; run only synthetic source and virtual sink
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet build lab-kp40-mapped/Lab.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { throw 'Core build failed' }
+          dotnet run --project tests/Kp40Mapped/Kp40MappedTests.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { throw 'Synthetic tests failed' }
+          dotnet run --project tests/Kp40Mapped/Kp40MappedTests.csproj -c Release --no-build -- --verify-no-device-entry
+          if ($LASTEXITCODE -ne 0) { throw 'No-target Windows metadata entry failed' }
+          Write-Host 'No actual output sink or production entrypoint; no upload and no release'
