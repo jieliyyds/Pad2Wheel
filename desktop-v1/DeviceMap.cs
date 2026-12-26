@@ -6,7 +6,7 @@ namespace G7Pro;
 // Source endpoints, not claims about stable device identity. G7 motion comes from the
 // service; XInput cannot distinguish a G7 from another model in the same slot.
 [Flags]
-internal enum Source { None = 0, G7 = 1, Pad = 2, Phone = 4, External = 8 }
+internal enum Source { None = 0, G7 = 1, Pad = 2, Phone = 4, External = 8, Kp40Mapped = 16 }
 internal enum Role { Steering, Pedals, Buttons, Dashboard, Auxiliary }
 
 internal sealed record DeviceMap(
@@ -22,6 +22,10 @@ internal sealed record DeviceMap(
     internal static readonly Role[] Roles = Enum.GetValues<Role>();
     internal static readonly DeviceMap Empty = new(1, 0, 0, 0, 0, 0);
     internal static readonly DeviceMap Default = new(1, Source.G7 | Source.Pad, Source.G7, Source.Pad, Source.Pad, 0);
+    // This explicit experiment is a temporary runtime plan, not a stored device scheme.
+    internal static readonly DeviceMap Kp40Trial = new(1, Source.Kp40Mapped | Source.Pad, Source.Kp40Mapped, Source.Pad, Source.None, Source.None);
+    internal bool IsKp40Trial => this == Kp40Trial;
+    internal bool ContainsKp40Trial => Devices.HasFlag(Source.Kp40Mapped) || Steering==Source.Kp40Mapped;
     internal bool UsesPad => Pedals == Source.Pad || Buttons == Source.Pad || Hardware.Triggers;
     internal bool PhonePedals => Pedals == Source.Phone;
     internal bool PhoneButtons => Buttons == Source.Phone;
@@ -31,7 +35,7 @@ internal sealed record DeviceMap(
     internal bool PhoneHandheld => Steering == Source.Phone && PhonePedals && PhoneButtons && Hardware.Routes.Length == 0;
     internal bool UsesPhone => Steering == Source.Phone || Dashboard == Source.Phone || UsesPhoneControls;
     internal Rack Hardware => Rig ?? Rack.Empty;
-    internal bool Valid => (!UsesPhoneControls || Steering == Source.Phone) && (PadPlan is null or "g7" or "xbox") && (Version == 1 && Rig == null || Version == 2 && Rig != null) && Hardware.Valid(this) && (Devices & ~(Source.G7 | Source.Pad | Source.Phone)) == 0 &&
+    internal bool Valid => IsKp40Trial || (!UsesPhoneControls || Steering == Source.Phone) && (PadPlan is null or "g7" or "xbox") && (Version == 1 && Rig == null || Version == 2 && Rig != null) && Hardware.Valid(this) && (Devices & ~(Source.G7 | Source.Pad | Source.Phone)) == 0 &&
         Roles.All(role => this[role] == Source.None || this[role] == Source.External && role != Role.Dashboard || Has(this[role]) && Can(this[role], role));
     internal bool CanStart => Valid && Steering != Source.None;
     internal bool Has(Source s) => Supported.Contains(s) && Devices.HasFlag(s);
@@ -101,6 +105,7 @@ internal sealed record DeviceMap(
     }
     internal ChannelSetup Bind(PhoneInput phone)
     {
+        if(IsKp40Trial) return new(ChannelSetup.Kp40MappedMotion,ChannelSetup.XInputTriggers,ChannelSetup.Off);
         if (!CanStart) throw new InvalidOperationException("请在「设备与通道」指定转向来源。");
         if (Steering == Source.Phone && phone == null) throw new InvalidOperationException("请先在首页连接手机。");
         if (Steering == Source.Phone && (phone.TouchPedals != PhonePedals || phone.TouchButtons != PhoneButtons))

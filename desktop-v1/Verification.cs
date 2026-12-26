@@ -218,6 +218,7 @@ internal static partial class Verification
             TestPaths(scratch, checks);
             TestMotion(checks);
             TestChannels(checks);
+            TestKp40MappedCore(checks);
             TestPhone(checks);
             TestShutdown(checks);
             TestLibraryLifetime(scratch, checks);

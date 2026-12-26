@@ -10,7 +10,7 @@ internal sealed record LogicalOutput(string Id, string Label, string Origin, boo
     internal string Value(Telemetry view) => !Assigned ? "停用" : !view.Running ? "未启动" :
         !view.Fresh ? "等待数据" : Id switch
         {
-            "X" => view.Live ? view.SentTurn.ToString("+0.0%;-0.0%;0%") : $"{view.DisplayAngle:F1}°",
+            "X" => view.Live ? view.SentTurn.ToString("+0.0%;-0.0%;0%") : view.MappedSteering ? (view.MappedPosition is double p?$"映射 {p:+0.0%;-0.0%;0%}":"等待映射") : $"{view.DisplayAngle:F1}°",
             "Y" => $"{view.Throttle / 255d:P0}",
             "Z" => $"{view.Brake / 255d:P0}",
             _ => (view.Buttons & (1u << (int.Parse(Id.AsSpan(1)) - 1))) != 0 ? "按下" : "松开"
@@ -24,7 +24,7 @@ internal sealed record LogicalOutput(string Id, string Label, string Origin, boo
             (b.Device == Binding.XInput ? "手柄" : b.Device) + " / " + b.Input + (b.Reverse ? " · 反向" : "") : null;
         result.Add(new("X", "X", map.Steering switch
         {
-            Source.G7 => "手柄体感", Source.Phone => "手机体感", _ => External(Role.Steering, 0)
+            Source.G7 => "手柄体感", Source.Kp40Mapped => "北通官方映射比例（实验）", Source.Phone => "手机体感", _ => External(Role.Steering, 0)
         }));
         result.Add(new("Y", "Y", map.Pedals == Source.Pad ? "手柄 RT" : map.PhonePedals ? "手机触屏油门" : External(Role.Pedals, 1)));
         result.Add(new("Z", "Z", map.Pedals == Source.Pad ? "手柄 LT" : map.PhonePedals ? "手机触屏刹车" : External(Role.Pedals, 2)));

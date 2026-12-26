@@ -2,14 +2,15 @@ using System.IO;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using G7Probe;
 
 namespace G7Pro;
 
-internal enum InputRunRoute { Unassigned, G7, Phone, External }
+internal enum InputRunRoute { Unassigned, G7, Phone, External, Kp40MappedExperiment }
 internal enum G7ControlsRoute { NotConfirmed, XInput, GameInput109C, GameInput1004 }
 internal enum InputPhase { None, StartGate, ControlLock, VJoyPreflight, ChannelBinding, MotionOpen, InputRunning, VJoyAcquire, VJoyOutput, Shutdown }
-internal enum SupportSource { Unknown, G7Receiver1004, G7Receiver109C, XInputOnly, Phone, PhoneWith1004, Assigned }
+internal enum SupportSource { Unknown, G7Receiver1004, G7Receiver109C, XInputOnly, Phone, PhoneWith1004, Assigned, Kp40OfficialMapped }
 internal enum SupportConfigStage { PreviewFailed, CommitFailed, Committed, Unchanged }
 internal sealed record ConfigReceipt(int Schema,string BuiltinId,SupportConfigStage Stage);
 internal enum InputResult { Pending, Running, Stopped, Blocked, Failed }
@@ -23,10 +24,19 @@ internal enum InputFault
     MotionPaused, InputsPaused, Cleanup,
     GameInputNoConnectedCallback, GameInputTopologyRejected, GameInputMissingGamepad, GameInputGenericMapping
 }
+internal enum MappedStopCode { UserStop, DeviceOrTiming, CenterOrDirection, Driver, Foreground, Cleanup, Unknown }
+internal enum MappedAuthCode { None, Pending, Acquired, Live, SelectionDenied, TargetRevoked, Timeout, OtherWindow, ForegroundLost, Recentred, Recalibration }
+internal sealed record MappedAttemptSummary(long Acquires,long Writes,long Nonzero,long Steering,long Pedals,long Releases,bool Confirmed,bool Blocked,MappedStopCode StopCode=MappedStopCode.Unknown,long Samples=0,long MaxHostGapMs=0,long StartBefore=0,long BackBefore=0,long StartDuring=0,long BackDuring=0,bool MappingConfirmed=false,
+    Kp40Mapped.Kp40InputFault InputFault=Kp40Mapped.Kp40InputFault.None,MappedAuthCode Authorization=MappedAuthCode.None)
+{
+    internal bool Valid=>Enum.IsDefined(StopCode)&&Enum.IsDefined(InputFault)&&Enum.IsDefined(Authorization)&&Samples>=0&&MaxHostGapMs>=0&&StartBefore>=0&&BackBefore>=0&&StartDuring>=0&&BackDuring>=0&&Acquires>=0&&Writes>=0&&Nonzero>=0&&Steering>=0&&Pedals>=0&&Releases>=0&&Nonzero<=Writes&&Steering<=Nonzero&&Pedals<=Nonzero&&Releases<=Acquires;
+    internal string Label=>$"北通官方映射实验（匿名）：获取/中性={Acquires}；真实成功写入={Writes}；非零三轴={Nonzero}；非零转向={Steering}；非零油刹={Pedals}；确认释放={Releases}；清理确认={Confirmed}；驱动超时={Blocked}；停止分类={StopCode}；映射验证={MappingConfirmed}；已接受普通输入={Samples}；最长观察间隔={MaxHostGapMs}ms；START/BACK观察数（未输出）={StartBefore}/{BackBefore}，实际输出期间={StartDuring}/{BackDuring}；输入终止码={InputFault}；最近授权事件={Authorization}。不证明菜单或游戏实际响应。";
+}
 internal sealed record InputAttempt(int Schema, string Build, InputRunRoute Route, InputPhase Phase,
     InputResult Result, InputFault Fault = InputFault.None, bool VJoyChecked = false,
     bool MotionOpened = false, InputFault Pause = InputFault.None, G7ControlsRoute G7Buttons = G7ControlsRoute.NotConfirmed,
-    ReportGame LastMatchedGame = ReportGame.None, bool LastMatchedGameWrite = false, string CatalogGame = null, GamePlatform MatchedPlatform = GamePlatform.Unknown, SupportSource SelectedInput = SupportSource.Unknown);
+    ReportGame LastMatchedGame = ReportGame.None, bool LastMatchedGameWrite = false, string CatalogGame = null, GamePlatform MatchedPlatform = GamePlatform.Unknown, SupportSource SelectedInput = SupportSource.Unknown,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] MappedAttemptSummary MappedResult=null);
 
 // Diagnostic snapshots contain only a finite set of labels, read-only version numbers and booleans.
 // Live controller values, serials, raw paths, raw logs, stack traces, usernames, network data and
@@ -70,6 +80,12 @@ internal sealed class InputReport(Profiles profiles)
     }
     // Only sanitized scalar values; never retain scanner tickets, paths or roots.
     private string[] latestPreflight;
+    internal void CaptureMappedResult(long acquisitions,long writes,long nonzero,long steering,long pedals,long releases,bool confirmed,bool blocked,MappedStopCode reason,long samples=0,long maxHostGap=0,long startBefore=0,long backBefore=0,long startDuring=0,long backDuring=0,bool mappingConfirmed=false,Kp40Mapped.Kp40InputFault inputFault=Kp40Mapped.Kp40InputFault.None,MappedAuthCode authorization=MappedAuthCode.None)
+    {
+        var summary=new MappedAttemptSummary(acquisitions,writes,nonzero,steering,pedals,releases,confirmed,blocked,reason,samples,maxHostGap,startBefore,backBefore,startDuring,backDuring,mappingConfirmed,inputFault,authorization);
+        if(!summary.Valid)return;
+        lock(sync)if(current is {Route:InputRunRoute.Kp40MappedExperiment}){current=current with {MappedResult=summary};Persist();}
+    }
     internal void CapturePreflightFailure()
     { lock (sync) latestPreflight = ["本次首页检测未完成；未确认输入或输出。"]; }
     internal void CapturePreflight(HomeInputScan scan)
@@ -78,6 +94,7 @@ internal sealed class InputReport(Profiles profiles)
             $"USB 枚举完成：{scan.Complete}；G7 候选：{scan.Receivers.Length}；XInput 可读槽位：{scan.Slots.Length}",
             "G7 物理型号：" + string.Join(", ", scan.Receivers.Select(r => $"3537:{r.Product:X4}").Distinct()),
             "G7 油刹按键确认：" + (scan.GenericCaptureNeeded && scan.G7()!=null ? "兼容接口已找到；输入待识别" : scan.G7() != null ? "是" : "否") };
+        if(scan.MappedProof.HasValue||!string.IsNullOrEmpty(scan.MappedFailure))lines.Add("北通官方映射实验："+(scan.MappedProof.HasValue?"唯一拓扑/逻辑槽候选已确认（非直接物理归属）":"未确认，未启用"));
         if (scan.ProbeFault != InputFault.None)
             lines.Add($"GameInput 检测原因：{FaultText(scan.ProbeFault)} [{scan.ProbeFault}]");
         if (scan.GameInputProbe is { } probe)
@@ -103,23 +120,25 @@ internal sealed class InputReport(Profiles profiles)
         Enum.IsDefined(value.Route) && Enum.IsDefined(value.Phase) && Enum.IsDefined(value.Result) &&
         Enum.IsDefined(value.Fault) && Enum.IsDefined(value.Pause) && Enum.IsDefined(value.G7Buttons) && Enum.IsDefined(value.LastMatchedGame) &&
         Enum.IsDefined(value.MatchedPlatform) && Enum.IsDefined(value.SelectedInput) && (value.CatalogGame == null || GameCatalog.IsBuiltIn(value.CatalogGame)) &&
-        (!value.LastMatchedGameWrite || value.LastMatchedGame != ReportGame.None);
+        (!value.LastMatchedGameWrite || value.LastMatchedGame != ReportGame.None) &&
+        (value.MappedResult==null||value.Route==InputRunRoute.Kp40MappedExperiment&&value.MappedResult.Valid);
 
     internal static InputRunRoute Route(Source source) => source switch
     {
-        Source.G7 => InputRunRoute.G7,
+        Source.G7 => InputRunRoute.G7, Source.Kp40Mapped=>InputRunRoute.Kp40MappedExperiment,
         Source.Phone => InputRunRoute.Phone, Source.External => InputRunRoute.External, _ => InputRunRoute.Unassigned
     };
     internal static InputRunRoute Route(ChannelSetup setup) => setup?.Rig?.Routes.Any(x => x.Role == Role.Steering) == true
         ? InputRunRoute.External : setup?.Steering switch
     {
-        ChannelSetup.G7ProMotion => InputRunRoute.G7,
+        ChannelSetup.G7ProMotion => InputRunRoute.G7, ChannelSetup.Kp40MappedMotion=>InputRunRoute.Kp40MappedExperiment,
         ChannelSetup.PhoneMotion => InputRunRoute.Phone, ChannelSetup.Off when setup.Rig != null => InputRunRoute.External,
         _ => InputRunRoute.Unassigned
     };
 
     private static SupportSource InputSelection(HomeInputTicket ticket) => ticket switch
     {
+        { Kind:HomeInputKind.Kp40Mapped }=>SupportSource.Kp40OfficialMapped,
         { Kind:HomeInputKind.G7, Product:0x1004 } => SupportSource.G7Receiver1004,
         { Kind:HomeInputKind.G7, Product:0x109C } => SupportSource.G7Receiver109C,
         { Kind:HomeInputKind.G7PhonePad, Product:0x1004 } => SupportSource.PhoneWith1004,
@@ -294,6 +313,7 @@ internal sealed class InputReport(Profiles profiles)
     private static string SourceText(InputRunRoute source) => source switch
     {
         InputRunRoute.G7 => "手柄专用体感（G7 通道）",
+        InputRunRoute.Kp40MappedExperiment=>"北通鲲鹏40官方映射实验（比例，不是六轴）",
         InputRunRoute.Phone => "手机体感", InputRunRoute.External => "外设转向", _ => "未分配"
     };
     private static string StateText(InputResult state, bool earlierInstance) => state switch
@@ -331,7 +351,8 @@ internal sealed class InputReport(Profiles profiles)
             lines.Add($"阶段：{PhaseText(attempt.Phase)}");
             lines.Add($"安全原因：{FaultText(attempt.Fault)} [{attempt.Fault}]");
             lines.Add("vJoy 启动检查：" + (attempt.VJoyChecked ? "通过（不是游戏输出确认）" : "未确认通过"));
-            lines.Add("已打开体感链路：" + (attempt.MotionOpened ? "是" : "未确认"));
+            lines.Add((attempt.Route==InputRunRoute.Kp40MappedExperiment?"已打开官方映射链路：":"已打开体感链路：") + (attempt.MotionOpened ? "是" : "未确认"));
+            if(attempt.MappedResult is {Valid:true} mapped)lines.Add(mapped.Label);
             if (attempt.Route == InputRunRoute.G7) lines.Add("G7 按键和扳机来源：" + (attempt.G7Buttons switch
             {
                 G7ControlsRoute.XInput => "系统 XInput",
@@ -342,6 +363,7 @@ internal sealed class InputReport(Profiles profiles)
 
             lines.Add("当时选择的输入与连接方式：" + (attempt.SelectedInput switch
             {
+                SupportSource.Kp40OfficialMapped=>"20BC:5127 REV0100，唯一拓扑推定的普通XInput（非直接物理槽绑定）",
                 SupportSource.G7Receiver1004 => "GameSir G7 Pro 3537:1004（2.4G 接收器，启动选择，不证明游戏已读取）",
                 SupportSource.G7Receiver109C => "GameSir G7 Pro 3537:109C（2.4G 接收器，启动选择，不证明游戏已读取）",
                 SupportSource.PhoneWith1004 => "手机转向 + G7 Pro 3537:1004 接收器油刹",

@@ -13,6 +13,7 @@ internal sealed partial class MainWindow
     private static string DeviceName(Source source) => source switch
     {
         Source.G7 => "手柄 · 专用体感",
+        Source.Kp40Mapped => "北通鲲鹏40 · 官方映射实验",
         Source.Pad => "手柄 · 油刹/按键",
         Source.Phone => "手机", Source.External => "外设",
         _ => "未分配"

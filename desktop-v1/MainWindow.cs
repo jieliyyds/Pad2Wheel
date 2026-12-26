@@ -113,6 +113,7 @@ internal sealed partial class MainWindow : Window
         {
             timer.Stop();
             CloseUpdateUi();
+            DisableMappedNotifications();
             ClearInterfaceMotion();
             SubscribeRendering(false);
             if (hook is not null)
@@ -130,15 +131,15 @@ internal sealed partial class MainWindow : Window
     {
         showSample = true;
         sample = picture;
-        sampleMap = target is "devices-phone" or "home-phone" or "pairing"
+        sampleMap = target=="home-kp40-mapped"?DeviceMap.Kp40Trial:target is "devices-phone" or "home-phone" or "pairing"
             ? DeviceMap.Default.Add(Source.Phone).Assign(Role.Steering, Source.Phone).Assign(Role.Dashboard, Source.Phone)
             : target == "devices-empty" ? DeviceMap.Empty : store.Devices;
         draft = null;
         detailsOpen = false;
         pairingOpen = target == "pairing";
-        page = target switch { "devices-phone" or "devices-empty" => "devices", "pairing" or "home-phone" => "home", _ => target };
+        page = target switch { "devices-phone" or "devices-empty" => "devices", "pairing" or "home-phone" or "home-kp40-mapped" => "home", _ => target };
         Rebuild();
-        if (trace is not null)
+        if (trace is not null&&!Map.IsKp40Trial)
         {
             for (int i = 0; i < 149; i++)
                 trace.Add(70 * Math.Sin(i / 16.0) + 32 * Math.Sin(i / 7.0), i % 5 == 0 ? 0.85 : 0.15);
@@ -372,34 +373,38 @@ internal sealed partial class MainWindow : Window
         Canvas tuning = Panel(canvas, 42, 217, 849, 585);
         StretchPanel(tuning);
         Add(tuning, Text("转向手感", 22, strong: true), 23, 22, 180);
-        Add(tuning, Text(Map.PhoneHandheld ? "手机手持 ±90°满舵，保存的游戏行程不变" : "驾驶中改手感，摆正并松开输入后生效", 13, colors.Muted, align: TextAlignment.Right), 416, 69, 407);
-        AddGripOverride(tuning, game);
+        bool mappedCurve=Map.IsKp40Trial;
+        Add(tuning, Text(mappedCurve?"官方映射比例：不使用物理行程，曲线正常生效":Map.PhoneHandheld ? "手机手持 ±90°满舵，保存的游戏行程不变" : "驾驶中改手感，摆正并松开输入后生效", 13, colors.Muted, align: TextAlignment.Right), 416, 69, 407);
+        if(mappedCurve)Add(tuning,Text("本实验不启用握把震动",13,colors.Muted,align:TextAlignment.Center),282,26,198,30);
+        else AddGripOverride(tuning, game);
         Add(tuning, Action("自检", CheckEnvironment), 497, 18, 71, 38);
         Add(tuning, Action(game.Allowed ? "白名单已开" : "加入白名单",
             () => SaveGame(Find(game.Id) with { Allowed = !Find(game.Id).Allowed }),
             tip: "允许此游戏作为前台时输出 vJoy；不能替代游戏内方向盘绑定，也不代表兼容已实测。"), 579, 18, 113, 38);
         Add(tuning, Option(selected == game.Id ? "已选为手动配置" : "设为手动配置",
             () => SelectGame(game.Id), selected == game.Id), 703, 18, 120, 38);
-        Add(tuning, Text(Map.PhoneHandheld ? "保存行程 · 实体轮" : "满舵角度", 16, colors.Muted, strong: true), 24, 68, 210);
+        Add(tuning, Text(mappedCurve?"物理行程 · 不参与":Map.PhoneHandheld ? "保存行程 · 实体轮" : "满舵角度", 16, colors.Muted, strong: true), 24, 68, 210);
         int[] ranges = [360, 540, 720, 900];
         for (int i = 0; i < ranges.Length; i++)
         {
             int range = ranges[i];
-            Add(tuning, Option($"{range}°", () => SaveGame(Find(game.Id) with { Range = range }), game.Range == range),
-                24 + 203 * i, 95, 192, 40);
+            var option=Option($"{range}°", () => SaveGame(Find(game.Id) with { Range = range }), game.Range == range);
+            option.IsEnabled=!mappedCurve;
+            Add(tuning,option,24 + 203 * i, 95, 192, 40);
         }
 
-        Add(tuning, Text("中心死区", 16, colors.Muted, strong: true), 24, 152, 235);
-        var deadzone = Text($"±{game.Deadzone:F1}°", 22, colors.Accent, digits: true, align: TextAlignment.Right);
+        Add(tuning, Text(mappedCurve?"映射中心区 · 由本轮确认":"中心死区", 16, colors.Muted, strong: true), 24, 152, 300);
+        var deadzone = Text(mappedCurve?(Snapshot.MappedDeadzone>0?$"±{Snapshot.MappedDeadzone:P1}":"待确认"):$"±{game.Deadzone:F1}°", 22, colors.Accent, digits: true, align: TextAlignment.Right);
         Add(tuning, deadzone, 701, 148, 120);
         var slider = new Slider { Template=AdjustTemplate,Background=colors.Edge,Foreground=colors.Accent, Minimum = 0, Maximum = 8, Value = game.Deadzone, TickFrequency = 0.1, IsSnapToTickEnabled = true };
+        slider.IsEnabled=!mappedCurve;
         AutomationProperties.SetName(slider, "中心死区");
         Add(tuning, slider, 24, 182, 800, 33);
-        Add(tuning, Text("0°", 13, colors.Muted, digits: true), 24, 214, 36);
-        Add(tuning, Text("8°", 13, colors.Muted, digits: true), 800, 214, 27);
+        Add(tuning, Text(mappedCurve?"物理死区设置保留、不用于本实验":"0°", 13, colors.Muted, digits: true), 24, 214,mappedCurve?330:36);
+        if(!mappedCurve)Add(tuning, Text("8°", 13, colors.Muted, digits: true), 800, 214, 27);
         Add(tuning, new Border { Background = colors.Edge }, 24, 243, 800, 1);
         Add(tuning, Text("转向曲线", 18, strong: true), 24, 261, 175);
-        (string text, string key)[] curves = [("线性 1:1", "linear"), ("中心柔和", "soft"), ("快速响应", "quick")];
+        (string text, string key)[] curves = [(mappedCurve?"线性比例":"线性 1:1", "linear"), ("中心柔和", "soft"), ("快速响应", "quick")];
         for (int i = 0; i < curves.Length; i++)
         {
             var curve = curves[i];
@@ -409,15 +414,15 @@ internal sealed partial class MainWindow : Window
         Canvas area = Panel(tuning, 24, 304, 800, 209, darkInset: true);
         StretchPanel(area);
         Add(area, Text("方向盘输出", 12, colors.Muted), 15, 12, 145);
-        Add(area, Text("输入转角", 12, colors.Muted, align: TextAlignment.Right), 657, 12, 125);
+        Add(area, Text(mappedCurve?"映射输入比例":"输入转角", 12, colors.Muted, align: TextAlignment.Right), 657, 12, 125);
         Add(area, Text("+100%", 12, colors.Muted, digits: true), 12, 39, 48);
         Add(area, Text("−100%", 12, colors.Muted, digits: true), 12, 156, 48);
         int inputRange=Map.PhoneHandheld?GameProfile.PhoneHandheldRange:game.Range;
-        var plot = new Plot(colors, true) { Profile = game with { Range=inputRange } };
+        var plot = new Plot(colors, true) { Profile = game with { Range=inputRange },MappedCurve=mappedCurve,MappedDeadzone=Snapshot.MappedDeadzone };
         Add(area, plot, 58, 39, 710, 128);
-        Add(area, Text($"−{inputRange / 2}°", 12, colors.Muted, digits: true), 42, 179, 70);
-        Add(area, Text("0°", 12, colors.Muted, digits: true), 404, 179, 40);
-        Add(area, Text($"+{inputRange / 2}°", 12, colors.Muted, digits: true, align: TextAlignment.Right), 708, 179, 73);
+        Add(area, Text(mappedCurve?"−100%":$"−{inputRange / 2}°", 12, colors.Muted, digits: true), 42, 179, 70);
+        Add(area, Text(mappedCurve?"0%":"0°", 12, colors.Muted, digits: true), 404, 179, 40);
+        Add(area, Text(mappedCurve?"+100%":$"+{inputRange / 2}°", 12, colors.Muted, digits: true, align: TextAlignment.Right), 708, 179, 73);
         Grow(plot);
         Lower(area,156);
         slider.ValueChanged += (_, eventArgs) =>
@@ -644,6 +649,7 @@ internal sealed partial class MainWindow : Window
 
     private void Calibrate()
     {
+        if(Map.IsKp40Trial){OpenMappedCalibration();return;}
         if (!engine.Busy) { Banner("请先启动体感服务，等到手柄送来数据。"); return; }
         Window dialog = Dialog("60° 手持快速校准", 596, 338);
         Canvas body = (Canvas)dialog.Content;
@@ -726,6 +732,12 @@ internal sealed partial class MainWindow : Window
             StartInput(null);
             if (offerDashboard && Map.Dashboard == Source.Phone && phoneHost?.Connected != true)
                 OpenPhonePanel();
+        }
+        if(Map.IsKp40Trial)
+        {
+            if(chosen?.Kind!=HomeInputKind.Kp40Mapped||!EnableMappedNotifications())
+            { Block(InputFault.ChooseSource); Banner("需重新明确选择北通实验；设备通知未确认时不启动。");return; }
+            StartInput(null);return;
         }
         if (Map.Steering == Source.External) { StartAndOfferDashboard(); return; }
         if (!ServiceAccess.Admin)
@@ -871,6 +883,7 @@ internal sealed partial class MainWindow : Window
     {
         var s = Snapshot;
         if (s is null) return;
+        if(mappedNotification!=0&&!engine.Busy)DisableMappedNotifications();
         RefreshDevices(s);
         RefreshPairing();
         if (page == "home")
@@ -878,6 +891,7 @@ internal sealed partial class MainWindow : Window
             homeStart.Content = s.Running ? "安全停止" : "连接设备";
             homeStart.IsEnabled = !changingHost && !clearing;
             homeCenter.IsEnabled = s.Fresh && s.Stage >= 3;
+            if(Map.IsKp40Trial&&homeCalibrate!=null)homeCalibrate.Content=s.MappedSteering&&s.Stage==4?"启用本次游戏试玩":"映射中心 / 方向确认";
         }
         var (wheelState, wheelColor) = WheelStatus(s);
         Set(outputState, "● " + wheelState, wheelColor);
@@ -899,11 +913,19 @@ internal sealed partial class MainWindow : Window
 
         var displayed = store.Games.FirstOrDefault(item => item.Id == s.Game) ?? Current;
         int inputRange=Map.PhoneHandheld?GameProfile.PhoneHandheldRange:displayed.Range;
-        Set(rangeInfo, Map.PhoneHandheld ? $"手机手持 {inputRange}°" : $"{inputRange}° 满舵");
-        Set(deadzoneInfo, $"死区 ±{displayed.Deadzone:F1}°");
-        Set(limitsInfo, Map.PhoneHandheld ? $"vJoy 设备 1   /   手持左右各 {inputRange / 2}°   ·   游戏保存 {displayed.Range}° 不变" :
-            $"输出目标   vJoy 设备 1    /    左右各 {inputRange / 2}°");
-        gauge.Range = inputRange;
+        if(Map.IsKp40Trial)
+        {
+            Set(rangeInfo,"官方映射 ±100%");Set(deadzoneInfo,s.MappedDeadzone>0?$"本轮中心区 ±{s.MappedDeadzone:P1}":"等待中心确认");
+            Set(limitsInfo,"仅比例转向、油刹  /  非物理角度  /  原物理按键保留");
+        }
+        else
+        {
+            Set(rangeInfo, Map.PhoneHandheld ? $"手机手持 {inputRange}°" : $"{inputRange}° 满舵");
+            Set(deadzoneInfo, $"死区 ±{displayed.Deadzone:F1}°");
+            Set(limitsInfo, Map.PhoneHandheld ? $"vJoy 设备 1   /   手持左右各 {inputRange / 2}°   ·   游戏保存 {displayed.Range}° 不变" :
+                $"输出目标   vJoy 设备 1    /    左右各 {inputRange / 2}°");
+            gauge.Range=inputRange;
+        }
         if (!renderAttached) DrawPose(s);
         if (detailsOpen) Timing(s);
         Set(inputRate, s.InputRate > 0 ? $"{s.InputRate:F1} Hz" : "—");
@@ -921,7 +943,7 @@ internal sealed partial class MainWindow : Window
         else if (!s.Running && !Map.CanStart) note = "点击「连接设备」，选择本次的转向来源。";
         else if (phoneSteering && !s.Running && s.Message is "体感服务未启动。" or "体感服务已停止。")
             note = phoneHost?.Connected == true ? "手机已连接。请启动，再将手机摆正停稳并回中。" : "先扫码连接手机，再启动、摆正、回中。";
-        if (s.Running && s.Fresh && s.Stage == 4 && !s.Live && !s.ResumePending && s.Game.Length == 0)
+        if (!s.MappedSteering && s.Running && s.Fresh && s.Stage == 4 && !s.Live && !s.ResumePending && s.Game.Length == 0)
             note = (note == "体感已恢复，方向盘已就绪。" ? "体感已恢复。" : "") +
                 "当前没有白名单游戏在前台。切回游戏，松开已分配的输入即可续用。";
         if (s.Recenter && s.Fresh && phoneSteering && !s.Ambiguous && s.ExternalIssue == null)
@@ -934,14 +956,14 @@ internal sealed partial class MainWindow : Window
                     "ready" => "手机已停稳。现在可以点「一键回中」。",
                     _ => "等待有效输入。请查看设备状态。"
                 });
-        if (!s.Running && inputReport.Current is { Result: InputResult.Failed } failed &&
+        if (!s.MappedSteering && !s.Running && inputReport.Current is { Result: InputResult.Failed } failed &&
             failed.Fault != InputFault.Unknown)
             note = InputReport.FaultText(failed.Fault) + "  可点「查看并导出诊断」。";
-        if (s.Live && s.ExternalIssue==null && !s.Ambiguous) note = "vJoy 设备 1 正在输出 · " + (store.Games.FirstOrDefault(g=>g.Id==s.Game)?.Name ?? s.Game);
+        if (!s.MappedSteering && s.Live && s.ExternalIssue==null && !s.Ambiguous) note = "vJoy 设备 1 正在输出 · " + (store.Games.FirstOrDefault(g=>g.Id==s.Game)?.Name ?? s.Game);
         Set(liveNote, note, s.ResumePending || s.Recenter && !s.Fresh ? colors.Warm : colors.Muted);
         liveNote.ToolTip = note;
         long now = Stopwatch.GetTimestamp();
-        if (now != lastVisualTick && s.Running && (!phoneSteering || s.Stage == 4 || s.Preview.HasValue))
+        if (!s.MappedSteering && now != lastVisualTick && s.Running && (!phoneSteering || s.Stage == 4 || s.Preview.HasValue))
         {
             trace.Add(s.DisplayAngle, s.Fresh && s.FrameAt != drawnFrame ? 0.75 : 0);
             lastVisualTick = now;
@@ -952,6 +974,7 @@ internal sealed partial class MainWindow : Window
     private (string, Brush) WheelStatus(Telemetry s)
     {
         if (!s.Running) return ("未启动", colors.Muted);
+        if(s.MappedSteering)return s.Live?("官方映射 · 三轴输出",colors.Good):!s.Fresh?("映射保护暂停",colors.Warm):s.Stage==4?("映射确认 · 未输出",colors.Ready):( "映射待确认",colors.Muted);
         if (s.Ambiguous) return ("手柄冲突 · 已暂停", colors.Warm);
         if (s.Recenter && !s.Fresh) return ("等待设备 · 暂停输出", colors.Warm);
         if (s.Recenter) return ("等待手动回中", colors.Warm);
@@ -993,6 +1016,7 @@ internal sealed partial class MainWindow : Window
 
     private IntPtr WindowMessage(IntPtr handle, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        MappedWindowMessage(msg,wParam);
         if (msg == 0x0024)
             handled = SetMaximizedBounds(handle, lParam);
         else if (msg == 0x0312 && wParam.ToInt32() == HotkeyId)

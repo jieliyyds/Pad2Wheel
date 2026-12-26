@@ -80,6 +80,7 @@ jobs:
           }
           Invoke-P2WTest '--verify-g7-input' 'g7-input-smoke.txt'
           Invoke-P2WTest '--verify-g7-1004-ui' 'g7-1004-ui.txt'
+          Invoke-P2WTest '--verify-kp40-mapped-ui' 'kp40-mapped-main-ui.txt'
           Invoke-P2WTest '--verify-input-report' 'input-report-smoke.txt'
           Invoke-P2WTest '--verify-game-catalog-ui' 'game-catalog-ui.txt'
           foreach ($name in 'cockpit-polish.txt','motion-v2.txt','draft-leave.txt','guide-progress-focus.txt','startup-update-notice.txt','phone-theme-wpf.txt') {
@@ -108,6 +109,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           dotnet run --project tests/Phone/PhoneTests.csproj -c Release -- --g7-input
           if ($LASTEXITCODE -ne 0) { throw 'G7 input source tests failed' }
+          dotnet run --project tests/Kp40IntegratedInput/Kp40IntegratedInputTests.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { throw 'KP40 input identity/reader fixture failed' }
+          dotnet run --project tests/Phone/PhoneTests.csproj -c Release --no-build -- --kp40-mapped-core
+          if ($LASTEXITCODE -ne 0) { throw 'KP40 mapped runtime core failed' }
           dotnet run --project tests/Phone/PhoneTests.csproj -c Release --no-build -- --update-check
           if ($LASTEXITCODE -ne 0) { throw 'Update check source tests failed' }
           dotnet run --project tests/Phone/PhoneTests.csproj -c Release --no-build -- --game-catalog
@@ -127,7 +132,7 @@ jobs:
           dotnet run --project tests/Phone/PhoneTests.csproj -c Release --no-build -- --phone-steering-only
           if ($LASTEXITCODE -ne 0) { throw 'Legacy steering-only WSS regression failed' }
       - name: Verify the phone full-control browser contract (candidate only)
-        if: github.ref == 'refs/heads/release/v1.3.4-phone-full-control-candidate' || github.ref == 'refs/heads/release/v1.3.4-phone-v4-unified-candidate' || github.ref == 'refs/heads/release/v1.3.4-website-first-update-candidate' || github.ref == 'refs/heads/release/v1.3.4-modern-unified-candidate'
+        if: github.ref == 'refs/heads/release/v1.3.4-phone-full-control-candidate' || github.ref == 'refs/heads/release/v1.3.4-phone-v4-unified-candidate' || github.ref == 'refs/heads/release/v1.3.4-website-first-update-candidate' || github.ref == 'refs/heads/release/v1.3.4-modern-unified-candidate' || github.ref == 'refs/heads/release/v1.3.4-kp40-mapped-integrated-candidate'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -149,7 +154,7 @@ jobs:
           # modern phone visual changes. Keep the fixture sensor pump free of
           # screenshot stalls while all three contacts remain pressed.
           $env:BASELINE_PHONE_HTML = Join-Path $env:RUNNER_TEMP 'phone-functional-baseline.html'
-          node -e "require('node:fs').writeFileSync(process.argv[1],require('node:child_process').execFileSync('git',['show','HEAD^:desktop-v1/Phone/index.html']))" $env:BASELINE_PHONE_HTML
+          node -e "require('node:fs').writeFileSync(process.argv[1],require('node:child_process').execFileSync('git',['show','db960f8a72b10b7bd8495d5a426b6fb6b235ca02:desktop-v1/Phone/index.html']))" $env:BASELINE_PHONE_HTML
           if ($LASTEXITCODE -ne 0 -or (git hash-object $env:BASELINE_PHONE_HTML).Trim() -ne 'd0fe3b273e6172678e0be588be2ba4600b6e3ae7') { throw 'Phone functional baseline identity mismatch' }
           node tests/Phone/modern-hud-browser.test.cjs
           if ($LASTEXITCODE -ne 0) { throw 'Modern phone HUD six themes / 8 viewports / actual dynamic driving failed' }
