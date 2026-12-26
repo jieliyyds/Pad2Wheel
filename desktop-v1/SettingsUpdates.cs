@@ -56,15 +56,25 @@ internal sealed partial class MainWindow
         AnchorY(footer);
     }
 
-    private async Task CheckUpdates()
+    private async Task CheckUpdates(bool automatic=false)
     {
-        if (update.State == UpdateState.Checking || (verifying && verifyUpdateCheck is null)) return;
+        if (updatesClosed||update.State==UpdateState.Checking||(verifying&&verifyUpdateCheck is null))return;
+        updateCheckStarted=true;
         updateLinkError=null;
-        update = new(UpdateState.Checking);
+        update=new(UpdateState.Checking);
         PaintUpdate();
-        try { update = await (verifyUpdateCheck?.Invoke() ?? UpdateCheck.Run()); }
-        catch { update = new(UpdateState.Unavailable); }
+        UpdateResult result;
+        try { result=await (verifyUpdateCheck?.Invoke()??UpdateCheck.Run(updateLifetime.Token)); }
+        catch { result=new(UpdateState.Unavailable); }
+        // A closed window must not be revived by the HTTP continuation.
+        if(updatesClosed)return;
+        update=result;
         PaintUpdate();
+        if(automatic&&update.State==UpdateState.Upgrade)QueueUpdateNotice(update);
+        // Manual checking is explicit and always updates the inline result.
+        // It supersedes a pending notification, never forces a second toast,
+        // and never opens a browser automatically.
+        else CancelQueuedUpdate();
     }
 
     private void PaintUpdate()
@@ -73,6 +83,7 @@ internal sealed partial class MainWindow
         if (page != "settings" || updateControls.Result is null) return;
         var (status,check,open) = updateControls;
         status.Text = updateLinkError ?? update.Text;
+        status.ToolTip=update.State==UpdateState.Upgrade?update.Summary:null;
         status.Foreground = update.State switch
         {
             UpdateState.Upgrade => colors.Good,
@@ -85,17 +96,20 @@ internal sealed partial class MainWindow
             ?.RaiseAutomationEvent(System.Windows.Automation.Peers.AutomationEvents.LiveRegionChanged);
     }
 
-    private void OpenProjectLink(Uri url)
+    private bool OpenProjectLink(Uri url)
     {
         try
         {
             if (verifying) verifyProjectLink?.Invoke(url);
             else Process.Start(new ProcessStartInfo(url.AbsoluteUri) { UseShellExecute=true });
+            if(updateLinkError!=null){updateLinkError=null;PaintUpdate();}
+            return true;
         }
         catch (Exception failure) when (failure is Win32Exception or InvalidOperationException)
         {
             updateLinkError="未能打开默认浏览器。";
             PaintUpdate();
+            return false;
         }
     }
 }

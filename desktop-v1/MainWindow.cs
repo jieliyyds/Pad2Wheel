@@ -70,10 +70,11 @@ internal sealed partial class MainWindow : Window
         WindowChrome.SetWindowChrome(this, new WindowChrome { CaptionHeight = 58, ResizeBorderThickness = new Thickness(5), GlassFrameThickness = new Thickness(1), UseAeroCaptionButtons = false, CornerRadius = new CornerRadius(0) });
         FontFamily = new FontFamily("Microsoft YaHei UI");
         Icon = new System.Windows.Media.Imaging.BitmapImage(new Uri("pack://application:,,,/Assets/G7Pro.ico"));
-        StateChanged += (_,_)=>{SyncChrome();if(WindowState==WindowState.Minimized)ClearInterfaceMotion();};
+        StateChanged += (_,_)=>{SyncChrome();if(WindowState==WindowState.Minimized)ClearInterfaceMotion();RefreshUpdateNotice();};
         SourceInitialized += (_,_)=>ApplyFrame(this,colors.Light);
         PreviewKeyDown += PitKeyDown;
-        Deactivated += (_,_) => { CancelPointer(); StopCues(); CockpitPolish.CancelEntrance(canvas); ClearCockpitPulses(); ClearInterfaceMotion(); effects?.Clear(); };
+        Deactivated += (_,_) => { CancelPointer(); StopCues(); CockpitPolish.CancelEntrance(canvas); ClearCockpitPulses(); ClearInterfaceMotion(); effects?.Clear(); HideUpdateNotice(); };
+        Activated+=(_,_)=>RefreshUpdateNotice();
         Rebuild();
         Route();
         timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(33) };
@@ -94,6 +95,9 @@ internal sealed partial class MainWindow : Window
         Loaded += (_, _) =>
         {
             FitWorkingArea();
+            // Actual normal startup (or explicit isolated fixture). No check
+            // happens from page rebuilds or the per-frame input refresh.
+            if(!verifying||verifyUpdateCheck!=null)_=CheckUpdatesAfterLaunch();
             if (!verifying)
             {
                 var openingPage = canvas;
@@ -108,6 +112,7 @@ internal sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             timer.Stop();
+            CloseUpdateUi();
             ClearInterfaceMotion();
             SubscribeRendering(false);
             if (hook is not null)
