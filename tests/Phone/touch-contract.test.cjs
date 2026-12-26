@@ -2,7 +2,7 @@
 const {readFileSync}=require('node:fs'),{join}=require('node:path'),vm=require('node:vm'),assert=require('node:assert/strict');
 const html=readFileSync(join(__dirname,'../../desktop-v1/Phone/index.html'),'utf8');
 const source=html.match(/<script>([\s\S]+?)<\/script>/)[1];
-async function fixture({dashboard=false,pedals=true,buttons=true}={}){
+async function fixture({dashboard=false,pedals=true,buttons=true,width=844,height=390,initialStatus={}}={}){
   let n=10,uid=0,sock=null,hid,closed=[],packets=[],intervals=new Map(),timeouts=new Map(),events=new Map(),classes=new Set();
   const fields=Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(m=>{
     const id=m[1],listeners={},hint={getBoundingClientRect:()=>({top:100,bottom:300,height:200})},captures=new Set();
@@ -16,7 +16,7 @@ async function fixture({dashboard=false,pedals=true,buttons=true}={}){
   const ctx={
     document:{hidden:false,documentElement:{classList:{add:x=>classes.add(x),remove:x=>classes.delete(x)}},getElementById:id=>fields[id],addEventListener:(key,val)=>{if(key==='visibilitychange')hid=val}},
     window,location:{hash:'#fixture',host:'127.0.0.1:38671',pathname:'/'},history:{replaceState(){}},
-    performance:{now:()=>n},innerWidth:844,innerHeight:390,
+    performance:{now:()=>n},innerWidth:width,innerHeight:height,
     setTimeout:(cb,ms)=>{const id=++uid;timeouts.set(id,{cb,at:n+ms});return id},
     clearTimeout:id=>timeouts.delete(id),
     setInterval:(cb,ms)=>{const id=++uid;intervals.set(id,{cb,ms,at:n+ms});return id},
@@ -27,7 +27,7 @@ async function fixture({dashboard=false,pedals=true,buttons=true}={}){
       send(raw){packets.push({raw,at:n})}close(code){this.readyState=3;closed.push(code)}}
   };
   vm.runInNewContext(source,ctx);
-  let current={echo:701,angle:12.5,live:true,ready:true,fresh:true,running:true,stage:4,gas:0,brake:0,hz:60,ping:4};
+  let current={echo:701,angle:12.5,live:true,ready:true,fresh:true,running:true,stage:4,gas:0,brake:0,hz:60,ping:4,...initialStatus};
   const send=m=>sock.onmessage({data:JSON.stringify(m)});
   async function connect(){
     await fields.connect.onclick();sock.onopen();send({key:'fixture',steering:true,dashboard,touch:true,touchPedals:pedals,touchButtons:buttons,handheldRange:pedals&&buttons?180:0});
@@ -123,15 +123,32 @@ async function fixture({dashboard=false,pedals=true,buttons=true}={}){
   await f.connect();pointer(20,'touch-gas');values(255,0,0);f.ctx.innerWidth=390;f.ctx.innerHeight=844;
   status();values(0,0,0); // Status before resize must clear, but still remember old driving layout.
   f.events.get('resize')();assert.equal(f.closed.at(-1),4210);
+  status({ready:false,fresh:false,stage:0,live:false});
   await f.connect();values(0,0,0);assert.equal(fields['touch-cockpit'].dataset.ready,'false');
+  const motionCount=()=>f.packets.filter(x=>x.raw.startsWith('[')&&JSON.parse(x.raw).length===11).length;
+  const beforeMotion=motionCount();
+  advance(80);motion();status();advance(80);motion();
+  assert.equal(motionCount(),beforeMotion,'initial portrait sends no IMU for desktop centering');
   f.ctx.innerWidth=844;f.ctx.innerHeight=390;const beforeRotate=f.closed.length;
   status();assert.equal(fields['touch-cockpit'].dataset.ready,'false');
-  pointer(21,'touch-gas');values(0,0,0); // Geometry updated, resize not consumed yet.
-  f.events.get('resize')();assert.equal(f.closed.length,beforeRotate,'first portrait-to-landscape must not disconnect');
-  status();pointer(22,'touch-gas');values(255,0,0);
+  advance(10);motion();assert.equal(motionCount(),beforeMotion,'unacknowledged landscape sends no IMU');
+  pointer(21,'touch-gas');values(0,0,0);
+  f.events.get('resize')();assert.equal(f.closed.length,beforeRotate,'first uncentered portrait-to-landscape must not disconnect');
+  advance(10);motion();assert.equal(motionCount(),beforeMotion+1,'first acknowledged landscape starts IMU');
+  status({ready:true,fresh:true,stage:4,live:true});pointer(22,'touch-gas');values(255,0,0);
   f.hidden();values(0,0,0);assert.equal(f.closed.at(-1),4201);
   assert.equal(f.classes.has('touch-driving'),false);
   f.verifySequence();
+  // Even if a desktop status incorrectly reports a center established in
+  // portrait, that baseline may not carry across the first orientation change.
+  for(const live of [false,true]){
+    const g=await fixture({width:390,height:844,initialStatus:{live,ready:true,fresh:true,stage:4}});
+    g.ctx.innerWidth=844;g.ctx.innerHeight=390;
+    g.status({ready:false,fresh:false,stage:3,live:false}); // status races resize
+    g.events.get('resize')();
+    assert.equal(g.closed.at(-1),4210,'portrait center must be revoked, live='+live);
+    g.values(0,0,0);
+  }
   const telemetry=await fixture({dashboard:true});
   telemetry.status({race:{state:'live',kmh:184,rpm:6500,limit:8000,gear:5}});
   assert.equal(telemetry.fields['touch-diag'].textContent,'184 KM/H · 5 档');

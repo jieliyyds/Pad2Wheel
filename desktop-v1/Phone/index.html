@@ -506,7 +506,7 @@ window.addEventListener('resize',()=>{
 // latched edge. The host independently applies its 250 ms freshness watchdog.
 const TOUCH_KEYS={'touch-shift-up':2,'touch-shift-down':4,'touch-handbrake':1,'touch-menu':64};
 const TOUCH_MASK=0x47,TOUCH_PULSE_MS=60;
-let touchSeq=0,touchTimer=0,touchPulseTimer=0,touchReady=false,touchWasLive=false,touchLayoutReady=false;
+let touchSeq=0,touchTimer=0,touchPulseTimer=0,touchReady=false,touchWasLive=false,touchLayoutReady=false,touchLayoutCentered=false;
 let touchWidth=0,touchHeight=0,touchAnalog=false,touchInitialSent=false;
 let touchContacts=new Map(),touchPulses=new Map();
 const touchLandscape=()=>innerWidth>innerHeight && innerWidth>440;
@@ -597,7 +597,7 @@ function stopTouch(){
   touchTimer=0;touchReady=false;touchDropContacts();
   // Reset always closes the socket; attempt release without recursive reset.
   if(active&&echo)touchSend({gas:0,brake:0,keys:0});
-  touchSeq=0;touchInitialSent=false;touchWasLive=false;touchLayoutReady=false;
+  touchSeq=0;touchInitialSent=false;touchWasLive=false;touchLayoutReady=false;touchLayoutCentered=false;
   $('touch-cockpit').dataset.ready='false';$('touch-cockpit').hidden=true;document.documentElement.classList.remove('touch-driving');
   touch=false;touchPedals=false;touchButtons=false;touchHandheldRange=0;
 }
@@ -609,7 +609,7 @@ function setTouchStyle(analog){
 }
 function startTouch(){
   if(!touch)return;
-  touchSeq=0;touchInitialSent=false;touchReady=false;touchWasLive=false;touchLayoutReady=false;
+  touchSeq=0;touchInitialSent=false;touchReady=false;touchWasLive=false;touchLayoutReady=false;touchLayoutCentered=false;
   touchWidth=innerWidth;touchHeight=innerHeight;touchDropContacts();
   $('touch-cockpit').hidden=false;document.documentElement.classList.add('touch-driving');
   $('touch-style').hidden=!touchPedals;$('touch-range').hidden=touchHandheldRange!==180;
@@ -627,8 +627,8 @@ function resizeTouch(){
   // A server status may arrive after geometry changed but BEFORE resize.
   // The safety decision belongs to the previously acknowledged layout,
   // not the newly measured viewport's prematurely computed readiness.
-  const wasReady=touchLayoutReady||touchContacts.size>0||touchPulses.size>0;
-  touchWidth=w;touchHeight=h;touchLayoutReady=false;
+  const wasReady=touchLayoutReady||touchLayoutCentered||touchContacts.size>0||touchPulses.size>0;
+  touchWidth=w;touchHeight=h;touchLayoutReady=false;touchLayoutCentered=false;
   if(wasReady){
     reset('屏幕方向或尺寸变化，触控已停止。请横持手机、重新连接并回中。',4210);return;
   }
@@ -642,7 +642,11 @@ function touchStatus(m){
   const next=allowed&&touchLandscape()&&layoutCurrent;
   // Never re-arm a different set of touch targets until resize has consumed
   // the geometry change. Preserve the old-layout state for its safety gate.
-  if(layoutCurrent)touchLayoutReady=next;
+  // A PC may have established its steering baseline even if touch targets
+  // were portrait/disabled. Never carry that baseline into a different layout.
+  const centered=m.live===true||(m.ready===true&&m.stage===4);
+  if(layoutCurrent){touchLayoutReady=next;touchLayoutCentered=centered;}
+  else if(centered)touchLayoutCentered=true;
   if(drop||(touchReady&&!next)){
     clearTouchInput();if(!active||!touch)return;
   }
@@ -789,6 +793,17 @@ function measure(e){
   if(!r || !g || ![r.alpha,r.beta,r.gamma,g.x,g.y,g.z].every(Number.isFinite))return;
   const t=e.timeStamp;
   if(!Number.isFinite(t) || t<0 || (last && t<=last))return;
+  // Pure handheld driving begins in acknowledged landscape. While the
+  // initial portrait view waits, observe sensor health but do not offer an
+  // IMU frame that could allow the desktop to center an upright phone.
+  // After motion has begun, entering portrait invalidates that stream.
+  // Other phone arrangements retain their original IMU behavior.
+  if(touchHandheldRange===180&&(!touchLandscape()||touchGeometryChanged())){
+    if(last&&!touchLandscape()){reset('屏幕方向变化，请横持手机、重新连接并回中。',4210);return;}
+    const received=performance.now();
+    if(received-t>=250){reset('运动事件积压，请保持网页在前台并重新连接。',4206);return;}
+    lastMotion=received;return;
+  }
   if(last && t-last>=250){reset('传感器中断。请摆正方向盘，重新连接并回中。',4205);return}
   // DeviceMotion rotationRate, NOT DeviceOrientation Euler angles. Android Chromium
   // and iOS WebKit expose physical X/Y/Z as alpha/beta/gamma. Clockwise is positive here.

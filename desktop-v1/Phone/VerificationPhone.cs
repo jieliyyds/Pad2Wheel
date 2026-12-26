@@ -368,6 +368,21 @@ internal static partial class Verification
         lease.OfferControls(At(830),0,0,0);lease.OfferControls(At(1030),255,0,0);lease.ReadControls(At(1031));
         Require(lease.CheckControls(At(1031),At(1080))==PhoneInput.ControlLease.Revoked,"motion expires after capture even with fresh touch");
 
+        // Portrait/unacknowledged geometry deliberately sends a zero touch
+        // lease and roundtrips but never an IMU sample. Even a desktop
+        // manual center request cannot establish a steering baseline then.
+        var portrait=new PhoneInput(true,true);
+        portrait.Open(CancellationToken.None);
+        portrait.OfferControls(At(580),0,0,0);
+        portrait.ReadControls(At(581));
+        var portraitDrive=new DriveSession(true,false,true);
+        bool portraitFresh=portraitDrive.UpdateInput(At(581),true,false,default);
+        bool portraitAuthorized=false;
+        Require(!portraitFresh&&!portraitDrive.Center(portraitFresh,default)&&
+            !portrait.WithCurrentControlsForCenter(At(581),()=>portraitAuthorized=true,At(582))&&
+            !portraitAuthorized&&!portraitDrive.MaySend(false,default),
+            "竖屏只传零触控而没有六轴时，电脑回中也不能建立基准/输出");
+
         var drive=new DriveSession(true,false,true);
         PhoneSample Sample(int ms)=>new(ms+1,ms,0,default,new(9.81,0,0),At(ms),StreamId:1);
         for(int ms=600;ms<=1000;ms+=20) Require(drive.AcceptPhone(Sample(ms)),"手机六轴进入现有估计器");

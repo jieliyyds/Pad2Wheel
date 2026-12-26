@@ -11,7 +11,7 @@ async function fixture(browser,opts={}){
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.route(origin,r=>r.fulfill({contentType:'text/html',body:html}));
   await page.addInitScript(cap=>{
-    window.framesSent=[];window.closes=[];window.pauseStatus=false;window.m={echo:1000,angle:23.5,gas:0,brake:0,hz:60,ping:9,ready:true,live:true,running:true,stage:4,fresh:true};
+    window.framesSent=[];window.motionSent=[];window.closes=[];window.pauseStatus=false;window.m={echo:1000,angle:23.5,gas:0,brake:0,hz:60,ping:9,ready:true,live:true,running:true,stage:4,fresh:true,...cap.initialStatus};
     window.WebSocket=class{
       constructor(){this.id=++window.socketCount||1;window.socketCount=this.id;window.sock=this;this.readyState=1;this.bufferedAmount=0;setTimeout(()=>this.onopen?.(),0)}
       send(raw){
@@ -22,6 +22,7 @@ async function fixture(browser,opts={}){
         }
         const p=JSON.parse(raw);
         if(p.length===6&&p[1]===2)framesSent.push({p,at:performance.now(),socket:this.id});
+        if(p.length===11)motionSent.push({p,socket:this.id});
         if(p.length===3&&p[1]===1){m.centerId=p[2];m.centerState='accepted'}
       }
       close(code){this.readyState=3;closes.push(code)}
@@ -43,7 +44,7 @@ async function fixture(browser,opts={}){
     if(typeof DeviceMotionEvent!=='undefined'&&typeof DeviceMotionEvent.requestPermission==='function'){
       try{DeviceMotionEvent.requestPermission=async()=> 'granted'}catch{}
     }
-  },{dashboard:opts.dashboard??false,pedals:opts.pedals??true,buttons:opts.buttons??true});
+  },{dashboard:opts.dashboard??false,pedals:opts.pedals??true,buttons:opts.buttons??true,initialStatus:opts.initialStatus??{}});
   await page.goto(origin+'#fixture');
   async function connect(){
     await page.locator('#connect').tap();
@@ -192,21 +193,38 @@ async function fixture(browser,opts={}){
     await f.connect();await pointer(502,'#touch-gas');await waitValues(255,0,0);
     await p.setViewportSize({width:390,height:844});await p.waitForSelector('#join:not([hidden])');
     await waitValues(0,0,0);
+    await p.evaluate(()=>Object.assign(m,{ready:false,fresh:false,stage:0,live:false}));
     await f.connect();assert.equal(await p.locator('#touch-rotate').isVisible(),true);
+    await p.waitForTimeout(170);
+    assert.equal(await p.evaluate(()=>motionSent.filter(x=>x.socket===sock.id).length),0,'initial portrait never sends IMU');
     const closesBeforeLandscape=await p.evaluate(()=>closes.length);
     await p.setViewportSize({width:844,height:390});
+    await p.waitForFunction(()=>motionSent.some(x=>x.socket===sock.id));
+    assert.equal(await p.locator('#touch-cockpit').getAttribute('data-ready'),'false','first horizontal still uncentered');
+    await status({ready:true,fresh:true,stage:4,live:true});
     await p.waitForFunction(()=>document.querySelector('#touch-cockpit').dataset.ready==='true'&&!document.querySelector('#touch-cockpit').hidden);
-    assert.equal(await p.evaluate(()=>closes.length),closesBeforeLandscape,'first portrait-to-landscape does not reconnect');
+    assert.equal(await p.evaluate(()=>closes.length),closesBeforeLandscape,'first uncentered portrait-to-landscape does not reconnect');
     await pointer(503,'#touch-gas');await waitValues(255,0,0);
     await p.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
     await p.waitForSelector('#join:not([hidden])');await waitValues(0,0,0);
     await f.assertOrder();assert.deepEqual(f.errors,[]);
     await p.close();
+    // Adversarial status fixture: desktop reports a portrait center (but no
+    // real IMU was authorized). Even when not live, changing layout must revoke.
+    for(const live of [false,true]){
+      const z=await fixture(browser,{viewport:{width:390,height:844},initialStatus:{ready:true,fresh:true,stage:4,live}});
+      assert.equal(await z.page.locator('#touch-rotate').isVisible(),true);
+      assert.equal(await z.page.evaluate(()=>motionSent.length),0);
+      await z.page.setViewportSize({width:844,height:390});
+      await z.page.waitForSelector('#join:not([hidden])');
+      assert.ok(await z.page.evaluate(()=>closes.includes(4210)),'portrait center revoked, live='+live);
+      await z.waitValues(0,0,0);assert.deepEqual(z.errors,[]);await z.page.close();
+    }
     // Real layout measurement at small and large screens, normal and analog.
     const g=await fixture(browser,{dashboard:true}),q=g.page;
     for(const [width,height] of [[844,390],[667,375],[568,320],[640,280],[740,320],[1024,768],[896,414],[812,375]]){
-      await g.status({ready:false,stage:3});await q.setViewportSize({width,height});
-      await g.status({ready:true,stage:4});
+      await g.status({ready:false,stage:3,live:false});await q.setViewportSize({width,height});
+      await g.status({ready:true,stage:4,live:true});
       await q.waitForFunction(()=>document.querySelector('#touch-cockpit').dataset.ready==='true'&&!document.querySelector('#touch-cockpit').hidden);
       const errors=await q.evaluate(()=>{
         const ids=['touch-cockpit','touch-top','touch-brake','touch-gas','touch-angle','touch-status','touch-shift-up','touch-shift-down','touch-handbrake','touch-menu','touch-center','touch-style','touch-diag'];
