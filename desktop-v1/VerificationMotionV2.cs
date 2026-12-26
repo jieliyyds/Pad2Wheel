@@ -167,7 +167,7 @@ internal static partial class Verification
             Require(ReferenceEquals(first.Cue,first.Guide)&&first.Ceremony.CurrentScene==MotionInk.Scene.None,
                 "first launch calls out guide, no false online burst");
             Require(first.Guide.HintInk is {IsHitTestVisible:false,Focusable:false}&&
-                first.Guide.Template.FindName("MotionTap",first)==null,
+                first.Guide.Template.FindName("MotionTap",first.Guide)==null,
                 "noninteractive guidance remains, click ripple overlay removed completely");
             Mid(first.Guide.HintInk,MotionInk.Scene.Hint,"visible breathing guide");Shot("01-guide-mid");
             int started=first.Guide.HintInk.Starts;

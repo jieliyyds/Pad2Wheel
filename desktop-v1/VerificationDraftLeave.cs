@@ -48,6 +48,11 @@ internal sealed partial class MainWindow
         if(!verifying)throw new InvalidOperationException("Isolated exit fixture only.");
         return LeaveDraft(exiting:true);
     }
+    internal void VerifyRequestDraftExit()
+    {
+        if(!verifying)throw new InvalidOperationException("Isolated exit fixture only.");
+        RequestExit();
+    }
     internal (string Pending,string Diagnostics) VerifyTargetState
     {
         get { if(!verifying)throw new InvalidOperationException();return(pendingGame,diagnosticsGameId); }
@@ -341,12 +346,14 @@ internal static partial class Verification
             Stored(savedPhone);
             DraftModal(()=>Nav("devices"));
             win.VerifyStageDraft(savedPhone.Assign(Role.Dashboard,Source.None));
-            DraftModal(()=>exit=win.VerifyDraftExit(),
-                (leave,d=>DraftClick(DraftButton(d,"draft-leave-discard"))));
-            Require(exit&&win.VerifyDeviceDraft==null,"explicit exit discard authorizes existing safe-stop stage without writing");
-            Stored(savedPhone);
+            dirty=win.VerifyDeviceDraft;
+            DraftModal(win.VerifyRequestDraftExit,
+                (leave,d=>DraftClick(DraftButton(d,"draft-leave-discard"))),
+                ("安全停止并退出",d=>DraftClick(DraftButton(d,"safe-stop-cancel"))));
+            StillEditing(dirty);Stored(savedPhone);
+            Require(win.IsVisible,"cancelling actual safety-stop after discard keeps the app and exact draft");
             File.WriteAllText(Path.Combine(folder,"draft-leave.txt"),
-                "PASS: actual WPF header navigation, clean/no prompt, dirty stay/X/Escape, game target guard, guide chooser guard, save-review cancellation, running safe-stop consent, transition block, external write conflict, real reviewed save and leave, discard and restored baseline, invalid partial pedal, explicit temporary pairing isolation, exit cancellation and explicit exit discard, clean undo history. No physical driver, output, service or game change.");
+                "PASS: actual WPF header navigation, clean/no prompt, dirty stay/X/Escape, game target guard, guide chooser guard, save-review cancellation, running safe-stop consent, transition block, external write conflict, real reviewed save and leave, discard and restored baseline, invalid partial pedal, explicit temporary pairing isolation, exit cancellation, discard then actual safety-stop cancel keeps draft, clean undo history. No physical driver, output, service or game change.");
         }
         finally{win.Close();}
     }

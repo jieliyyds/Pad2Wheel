@@ -747,7 +747,14 @@ internal sealed partial class MainWindow : Window
         if (closing) return;
         args.Cancel = true;
         if (isolationBusy || changingHost) return;
-        Dispatcher.BeginInvoke(() => { if (LeaveDraft(exiting:true)) { if(page=="devices") Rebuild(); StopDialog(exit: true); } });
+        Dispatcher.BeginInvoke(RequestExit);
+    }
+
+    private void RequestExit()
+    {
+        if(!LeaveDraft(exiting:true))return;
+        if(page=="devices"&&draft==null)Rebuild();
+        StopDialog(exit:true);
     }
 
     private void StopDialog(bool exit)
@@ -761,6 +768,7 @@ internal sealed partial class MainWindow : Window
             var message = Text("将依次回中并松开扳机、停止体感服务、释放虚拟方向盘。", 16);
             Add(body, message, 23, 67, 490, 147);
             var dismiss = Action("取消", dialog.Close);
+            Identify(dismiss,"safe-stop-cancel");
             Add(body, dismiss, 301, 235, 87, 40);
             Button run = null;
             bool running = false;

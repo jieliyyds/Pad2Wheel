@@ -82,9 +82,9 @@ internal sealed partial class MainWindow
         var pending=draft;
         if(pending?.Dirty!=true)
         {
-            // Closing a clean editor retains the existing behavior. Normal
-            // navigation does not call this for clean history.
-            ClearDraftForLeave();
+            // If safety-stop is canceled, keep even clean undo history.
+            // Normal navigation never calls this for clean history.
+            if(!exiting)ClearDraftForLeave();
             return true;
         }
         var shownValue=pending.Value;
@@ -131,7 +131,10 @@ internal sealed partial class MainWindow
         {
             if(!ReviewDraft(false)||draft?.Dirty==true)return false;
         }
-        ClearDraftForLeave();
+        // A choice to discard on exit is provisional until the safety-stop
+        // dialog actually closes the process. Canceling that second dialog
+        // must not destroy unsaved work.
+        if(!exiting||choice==DraftLeaveChoice.Save)ClearDraftForLeave();
         return true;
     }
 
