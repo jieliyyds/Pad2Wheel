@@ -25,11 +25,16 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $exe=Join-Path $pwd 'artifacts/Vader5-Native-Diagnostic.exe'
-          foreach($mode in @('--selftest','--native-no-device')) {
+          foreach($mode in @('--selftest','--native-no-device','--ui-no-device-test')) {
             $p=Start-Process -FilePath $exe -ArgumentList $mode -PassThru
             if (!$p.WaitForExit(15000)) { $p.Kill(); throw "$mode timeout" }
             if ($p.ExitCode -ne 0) { throw "$mode failed: $($p.ExitCode)" }
           }
+          $reports=@(Get-ChildItem -LiteralPath artifacts -Filter 'Vader5-Report-*.txt')
+          if ($reports.Count -ne 1) { throw 'GUI entry point did not produce exactly one automatic report' }
+          $report=Get-Content -LiteralPath $reports[0].FullName -Raw
+          if ($report -notmatch 'NoVaderReceiver37D7_2401' -or $report -notmatch '查询尝试=0/3') { throw 'Automatic no-device report is inconsistent' }
+          Remove-Item -LiteralPath $reports[0].FullName
           $file=Get-Item -LiteralPath $exe
           $hash=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
           if ($file.Length -gt 1000000) { throw 'Standalone package unexpectedly large' }
@@ -37,7 +42,7 @@ jobs:
           @{
             source_commit=(git rev-parse HEAD).Trim(); tree=(git rev-parse 'HEAD^{tree}').Trim(); file=$file.Name
             bytes=$file.Length; sha256=$hash; hardware_verified=$false; publication=$false
-            selftest='PASS 23 policy/decoder groups; native Windows no-device gate; exact three read query types; architecture, identity, CRC, tail-zero, topology, analog, static gravity, gap, phase duration and held-drop evidence'
+            selftest='PASS 24 policy/decoder groups; native Windows no-device gate and actual UI start/auto-report smoke; exact three read query types; architecture, identity, CRC, tail-zero, topology, analog, static gravity, gap, phase duration and held-drop evidence'
           } | ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath artifacts/source-identity.json
       - name: Upload exact tested standalone diagnostic
         uses: actions/upload-artifact@v4
