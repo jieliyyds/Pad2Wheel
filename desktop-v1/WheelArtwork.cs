@@ -1,11 +1,11 @@
-using System.Globalization;
 using System.Windows;
 using System.Windows.Media;
 
 namespace G7Pro;
 
-// VECTOR D / original flat game-HUD geometry. No bitmap, leather, metal,
-// bevel, 3D hub, screws or pretend telemetry. 608x608 fixed native coordinates.
+// CONTINUUM / original abstract 2D wheel. Connected Bezier silhouette with
+// negative-space apertures, flat optical color fields and no outlined hub.
+// No bitmap, texture, bevel, simulated material, or pretend telemetry. 608x608.
 internal static class WheelArtwork
 {
     private const int Count=72;
@@ -15,11 +15,20 @@ internal static class WheelArtwork
     {
         var g=Geometry.Parse(value);g.Freeze();return g;
     }
-    private static readonly Geometry Outer=Shape("M304,76 C406,76 479,120 514,205 C540,271 533,333 499,394 Q474,443 429,470 H179 Q134,443 109,394 C75,333 68,271 94,205 C129,120 202,76 304,76 Z");
-    private static readonly Geometry Inner=Shape("M304,111 C392,111 453,151 481,218 C503,273 496,326 468,378 Q448,415 409,435 H199 Q160,415 140,378 C112,326 105,273 127,218 C155,151 216,111 304,111 Z");
-    private static readonly Geometry LeftSpoke=Shape("M116,251 L207,276 Q231,282 252,294 L252,321 Q226,319 203,325 L119,344 Z");
-    private static readonly Geometry RightSpoke=Shape("M492,240 L405,268 Q380,276 356,294 L356,321 Q380,316 407,322 L490,340 Z");
-    private static readonly Geometry LowerSpoke=Shape("M254,343 L280,342 L277,373 L255,435 H218 L250,382 Z M328,342 L354,343 L358,382 L390,435 H353 L331,373 Z");
+    private static readonly Geometry Outer=Shape("M304,82 C426,82 526,181 526,304 C526,427 425,526 304,526 C183,526 82,427 82,304 C82,181 182,82 304,82 Z");
+    private static readonly Geometry UpperAperture=Shape("M304,119 C384,119 453,168 481,235 C493,263 493,286 470,301 C449,314 407,311 377,323 C351,333 332,350 304,350 C273,350 251,326 215,321 C181,316 143,313 126,296 C111,280 117,257 128,235 C159,169 225,119 304,119 Z");
+    private static readonly Geometry LeftAperture=Shape("M145,345 C164,331 197,336 224,348 C257,363 279,390 285,423 C291,457 282,484 260,485 C229,486 189,461 163,433 C139,407 124,366 145,345 Z");
+    private static readonly Geometry RightAperture=Shape("M469,345 C481,356 480,374 470,397 C447,445 401,478 361,485 C335,490 322,475 324,447 C327,409 350,374 387,352 C414,336 451,331 469,345 Z");
+    private static readonly Geometry ApexMarker=Shape("M283,83 C297,81.5 311,81.5 325,83 L321,93 Q319.5,98 313,98 H295 Q288.5,98 287,93 Z");
+    private static readonly Geometry Brand=Shape("M286,366 L294,354 H300 L292,366 Z M301,366 L309,354 H315 L307,366 Z M316,366 L324,354 H330 L322,366 Z");
+    private static Geometry Apertures()
+    {
+        var g=new GeometryGroup {FillRule=FillRule.EvenOdd};
+        g.Children.Add(Outer);g.Children.Add(UpperAperture);
+        g.Children.Add(LeftAperture);g.Children.Add(RightAperture);
+        g.Freeze();return g;
+    }
+    private static readonly Geometry Body=Apertures();
     private static readonly Geometry[] RevealTraces=BuildTraces();
     private static readonly Point[] Targets=Contour();
     private static Point[] Contour()
@@ -66,44 +75,70 @@ internal static class WheelArtwork
         }
         drawing.Freeze();Orbit.Add(theme.Key,drawing);return drawing;
     }
+    // All layers are cached frozen WPF vector drawings. There is no blur,
+    // raster effect, ticking material animation, or extra telemetry transform.
+    private static Color Mix(Color a,Color b,double amount) => Color.FromRgb(
+        (byte)Math.Round(a.R+(b.R-a.R)*amount),
+        (byte)Math.Round(a.G+(b.G-a.G)*amount),
+        (byte)Math.Round(a.B+(b.B-a.B)*amount));
+    private static Color Alpha(Color a,double amount)=>Color.FromArgb(
+        (byte)Math.Round(255*Math.Clamp(amount,0,1)),a.R,a.G,a.B);
+    private static LinearGradientBrush Plane(Color panel,Color ready,bool light)
+    {
+        double[] positions=[0,.22,.40,.61,.83,1];
+        double[] weights=light?[.84,.68,.48,.63,.39,.58]:[.81,.61,.28,.40,.33,.46];
+        var brush=new LinearGradientBrush
+        {
+            MappingMode=BrushMappingMode.Absolute,StartPoint=new(110,92),EndPoint=new(492,533),
+            ColorInterpolationMode=ColorInterpolationMode.SRgbLinearInterpolation
+        };
+        for(int i=0;i<positions.Length;i++)
+            brush.GradientStops.Add(new GradientStop(Mix(panel,ready,weights[i]),positions[i]));
+        brush.Freeze();return brush;
+    }
+    private static RadialGradientBrush Field(Point center,double rx,double ry,params (double offset,Color color)[] stops)
+    {
+        var brush=new RadialGradientBrush
+        {
+            MappingMode=BrushMappingMode.Absolute,Center=center,GradientOrigin=center,RadiusX=rx,RadiusY=ry,
+            ColorInterpolationMode=ColorInterpolationMode.SRgbLinearInterpolation
+        };
+        foreach(var stop in stops)brush.GradientStops.Add(new GradientStop(stop.color,stop.offset));
+        brush.Freeze();return brush;
+    }
     internal static DrawingGroup For(PitPalette theme)
     {
         if(Artwork.TryGetValue(theme.Key,out var old))return old;
         var drawing=new DrawingGroup();
-        var ready=Colorset.Brush(theme.Ready);var ink=Colorset.Brush(theme.Ink);
-        var accent=Colorset.Brush(theme.Accent);var recess=Colorset.Brush(theme.Recess);
-        var edge=Stroke(ready,theme.Light?2.8:2.6,213);
-        var body=new CombinedGeometry(GeometryCombineMode.Exclude,Outer,Inner);body.Freeze();
-        // Flat translucent color plane communicates the D silhouette, not a
-        // simulated physical grip. No rendered light direction or depth.
-        var from=((SolidColorBrush)ready).Color;var ac=((SolidColorBrush)accent).Color;
-        var plane=new LinearGradientBrush(Color.FromArgb(theme.Light?(byte)46:(byte)52,from.R,from.G,from.B),
-            Color.FromArgb(theme.Light?(byte)26:(byte)35,ac.R,ac.G,ac.B),0);plane.Freeze();
+        var ready=Colorset.Brush(theme.Ready).Color;var ink=Colorset.Brush(theme.Ink).Color;
+        var accent=Colorset.Brush(theme.Accent);var a=accent.Color;
+        var panel=Colorset.Brush(theme.Panel).Color;
+        double radiance=theme.Light ? .49 : .77;
+        // One unbroken pigmented silhouette with three true transparent cutouts.
+        // These broad optical fields are 2D color, not metallic edge lighting.
+        var basePlane=Plane(panel,ready,theme.Light);
+        // The color is localized to the flowing right-hand spoke; broad neutral
+        // tones build contrast without a white outline or a metal reflection.
+        var spectral=Field(new(435,324),176,91,(0,Alpha(a,radiance)),
+            (.38,Alpha(a,radiance*.68)),(.74,Alpha(a,radiance*.20)),(1,Alpha(a,0)));
+        var sweep=Field(new(345,337),204,50,(0,Alpha(Mix(ink,a,.45),.36)),
+            (.42,Alpha(ink,.15)),(1,Alpha(ink,0)));
+        var crest=Field(new(150,155),181,185,(0,Alpha(ink,theme.Light ? .12 : .31)),
+            (.43,Alpha(ink,theme.Light ? .045 : .14)),(1,Alpha(ink,0)));
+        var lower=Field(new(262,482),166,84,(0,Alpha(ready,theme.Light ? .065 : .19)),
+            (1,Alpha(ready,0)));
         using(var d=drawing.Open())
         {
-            d.DrawGeometry(plane,null,body);
-            d.DrawGeometry(null,edge,Outer);
-            d.DrawGeometry(null,Stroke(ready,1.45,146),Inner);
-            // Long horizontal shoulders and a lower open Y-fork form a clearly
-            // recognisable non-symmetric wheel even at a quarter rotation.
-            var spoke=CockpitPolish.Tint(ready,theme.Light?(byte)50:(byte)64);
-            var spokeEdge=Stroke(ready,1.8,174);
-            foreach(var g in new[]{LeftSpoke,RightSpoke,LowerSpoke})d.DrawGeometry(spoke,spokeEdge,g);
-            // Minimal central aperture with flat status lettering. Its asymmetry
-            // is orientation, never the fixed angle scale or the numeric readout.
-            var hub=Shape("M257,268 H351 L374,292 V331 L350,355 H258 L234,331 V292 Z");
-            d.DrawGeometry(CockpitPolish.Tint(recess,224),Stroke(ready,1.7,183),hub);
-            var label=new FormattedText("P2W",CultureInfo.InvariantCulture,FlowDirection.LeftToRight,
-                new Typeface("Segoe UI"),31,ink,1);
-            d.DrawText(label,new Point(304-label.Width/2,311-label.Height/2));
-            d.DrawLine(Stroke(ready,1.7,184),new Point(288,340),new Point(320,340));
-            // Three distinctive orienting marks: a wide 12:00 accent bar,
-            // asymmetric right twin lines and a left single line.
-            d.DrawLine(Stroke(accent,6),new Point(268,80),new Point(340,80));
-            d.DrawLine(Stroke(accent,2.5,186),new Point(281,98),new Point(327,98));
-            d.DrawLine(Stroke(accent,3.2,230),new Point(112,288),new Point(123,307));
-            d.DrawLine(Stroke(ready,2.7,220),new Point(491,270),new Point(505,285));
-            d.DrawLine(Stroke(ready,2,185),new Point(486,277),new Point(500,292));
+            d.DrawGeometry(basePlane,null,Body);
+            d.DrawGeometry(spectral,null,Body);
+            d.DrawGeometry(sweep,null,Body);
+            d.DrawGeometry(crest,null,Body);
+            d.DrawGeometry(lower,null,Body);
+            // The sole strong direction mark and discreet original triple-bar
+            // brand are part of the rotating wheel, never a fixed readout.
+            d.PushClip(Body);d.DrawGeometry(accent,null,ApexMarker);
+            d.DrawGeometry(CockpitPolish.Tint(Colorset.Brush(theme.Light?theme.Panel:theme.Ink),theme.Light?(byte)174:(byte)132),null,Brand);
+            d.Pop();
         }
         drawing.Freeze();Artwork.Add(theme.Key,drawing);return drawing;
     }
@@ -118,7 +153,7 @@ internal static class WheelArtwork
             for(int i=0;i<points.Length;i++)points[i]=CockpitPolish.Tint(i>5?ink:a,(byte)(i*30));
             paint=(points,Stroke(a,3.8,231),Stroke(a,10,38));RevealPaint.Add(theme.Key,paint);
         }
-        // Two guided fronts from the unique top position trace the real D edge,
+        // Two guided fronts from the unique top position trace the real Bezier edge,
         // then close at the bottom. Cache all partial geometries up front.
         double progress=Math.Clamp((p-.09)/.75,0,1);
         int index=Math.Clamp((int)Math.Round(progress*Count/2),0,Count/2);
