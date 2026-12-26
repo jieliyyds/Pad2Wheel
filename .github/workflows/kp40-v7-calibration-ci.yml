@@ -1,0 +1,109 @@
+name: KP40 V7 isolated calibration and candidate preview verification
+on:
+  push:
+    branches: ['lab/kp40-v7-calibration-candidate']
+permissions:
+  contents: read
+jobs:
+  host-timing-only:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify exact source boundaries without executing device code
+        shell: pwsh
+        run: |
+          python tools/check-kp40-v7-source.py
+          if ($LASTEXITCODE -ne 0) { throw 'Source scope differs' }
+      - name: Compile exact diagnostic and independent non-device tests
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          mkdir artifacts
+          echo #define KP40_BUILD L"%GITHUB_SHA%" > lab-kp40-raw\build_identity.h
+          cl /nologo /EHsc /std:c++17 /MT /O2 /W4 /utf-8 /DUNICODE /D_UNICODE lab-kp40-raw\probe.cpp /Fe:artifacts\KP40-SixAxis-Diagnostic-V7.exe /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib setupapi.lib cfgmgr32.lib hid.lib xinput.lib comdlg32.lib bcrypt.lib wtsapi32.lib
+          if errorlevel 1 exit /b 1
+          cl /nologo /EHsc /std:c++17 /MT /O2 /W4 /utf-8 tools\windows-ipc-timer-lab.cpp /Fe:windows-ipc-timer-lab.exe
+          if errorlevel 1 exit /b 1
+          cl /nologo /EHsc /std:c++17 /MT /O2 /W4 /utf-8 lab-kp40-raw\shadow_timing_test.cpp /Fe:shadow-timing.exe
+          if errorlevel 1 exit /b 1
+          cl /nologo /EHsc /std:c++17 /MT /O2 /W4 /utf-8 lab-kp40-raw\portable_preflight_test.cpp /Fe:preflight-state.exe
+          if errorlevel 1 exit /b 1
+          cl /nologo /EHsc /std:c++17 /MT /O2 /W4 /utf-8 lab-kp40-raw\portable_stream_test.cpp /Fe:stream-state.exe
+          if errorlevel 1 exit /b 1
+          cl /nologo /EHsc /std:c++17 /MT /O2 /W4 /utf-8 lab-kp40-raw\portable_passive_test.cpp /Fe:passive-state.exe
+          if errorlevel 1 exit /b 1
+          cl /nologo /EHsc /std:c++17 /MT /O2 /W4 /utf-8 lab-kp40-raw\portable_capture_test.cpp /Fe:capture-state.exe
+          if errorlevel 1 exit /b 1
+          cl /nologo /EHsc /std:c++17 /MT /O2 /W4 /utf-8 /DUNICODE /D_UNICODE tools\preview_gui_fixture.cpp /Fe:preview-gui-fixture.exe /link /SUBSYSTEM:CONSOLE user32.lib gdi32.lib setupapi.lib cfgmgr32.lib hid.lib xinput.lib comdlg32.lib bcrypt.lib wtsapi32.lib
+          if errorlevel 1 exit /b 1
+          capture-state.exe
+          if errorlevel 1 exit /b 1
+          passive-state.exe
+          if errorlevel 1 exit /b 1
+          shadow-timing.exe
+          if errorlevel 1 exit /b 1
+          preflight-state.exe
+          if errorlevel 1 exit /b 1
+          stream-state.exe
+          if errorlevel 1 exit /b 1
+          windows-ipc-timer-lab.exe
+          if errorlevel 1 exit /b 1
+      - name: Prepare only self-owned mock executables
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sandbox=Join-Path $env:RUNNER_TEMP ('host-timing-mock-'+[Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $sandbox | Out-Null
+          $mock=Join-Path $sandbox 'betopgame.exe'
+          Add-Type -TypeDefinition 'public static class LocalMock { public static void Main() { System.Threading.Thread.Sleep(7000); } }' -OutputAssembly $mock -OutputType ConsoleApplication -ErrorAction Stop
+          Copy-Item -LiteralPath $mock -Destination (Join-Path $sandbox 'betopfirmwareext.exe')
+          "P2W_MOCK_DIR=$sandbox" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Exact binary no-device entry, window and generic I/O guards; no vendor frame self-test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe=Join-Path $pwd 'artifacts/KP40-SixAxis-Diagnostic-V7.exe'
+          function Run-Guard([string]$mode) {
+            Write-Host "Running $mode"
+            $p=Start-Process -FilePath $exe -ArgumentList $mode -PassThru
+            if (!$p.WaitForExit(30000)) { throw "$mode timed out" }
+            if ($p.ExitCode -ne 0) { throw "$mode failed: $($p.ExitCode)" }
+            Write-Host "PASS $mode"
+          }
+          # Must establish no physical target and no live slot before entering GUI.
+          Run-Guard '--verify-native-idle'
+          Run-Guard '--verify-entry-no-device'
+          # Separate test executable, not linked into the player EXE.
+          & .\preview-gui-fixture.exe
+          if ($LASTEXITCODE -ne 0) { throw "Synthetic actual GUI preview failed: $LASTEXITCODE" }
+
+          Run-Guard '--verify-owned-window'
+          Run-Guard '--verify-stage-prompts'
+          Run-Guard '--verify-single-instance'
+          Run-Guard '--verify-transfer'
+          Run-Guard '--verify-poison-isolation'
+          $fw=Join-Path $env:P2W_MOCK_DIR 'betopfirmwareext.exe'
+          $mock=Join-Path $env:P2W_MOCK_DIR 'betopgame.exe'
+          foreach($spec in @([pscustomobject]@{File=$fw;Mode='--verify-mock-updater'},[pscustomobject]@{File=$mock;Mode='--verify-mock-client'})){
+            $own=Start-Process -FilePath $spec.File -PassThru
+            Start-Sleep -Milliseconds 500
+            Run-Guard $spec.Mode
+            if($own.WaitForExit(0)){throw 'Owned fixture was prematurely ended'}
+            if(!$own.WaitForExit(15000)){throw 'Owned fixture failed to exit naturally'}
+          }
+          $file=Get-Item -LiteralPath 'artifacts/KP40-SixAxis-Diagnostic-V7.exe'
+          $hash=(Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+          if ($file.Length -gt 1000000) { throw 'Standalone binary unexpectedly large' }
+          Write-Host "source=$env:GITHUB_SHA bytes=$($file.Length) sha256=$hash hardware_verified=false publication=false"
+      - name: Retain exact verified single-exe V7 candidate (not a release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: KP40-SixAxis-Diagnostic-V7-calibration-candidate
+          path: artifacts/KP40-SixAxis-Diagnostic-V7.exe
+          retention-days: 7
+          if-no-files-found: error

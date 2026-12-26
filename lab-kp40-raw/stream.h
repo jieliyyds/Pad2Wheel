@@ -28,6 +28,8 @@ struct Sample {double ms{},responseMs{};Raw raw{};int lt{},rt{};uint32_t packet{
 struct Block{
  std::vector<Sample> s;
  double windowStart{-1},windowEnd{-1},cueDelayMs{};bool windowCompleted{};
+ double frontDelay{-1},tailAge{-1};unsigned crossingSamples{},warmupSamples{};
+ Vec warmupG{},warmupA{};bool guideChecked{},guideStable{};unsigned extraAllowedMs{};
  bool Add(Sample sample){if(!std::isfinite(sample.ms)||!std::isfinite(sample.responseMs)||sample.responseMs<0||sample.lt<0||sample.lt>255||sample.rt<0||sample.rt>255||(!s.empty()&&sample.ms<=s.back().ms))return false;s.push_back(sample);return true;}
  double Coverage()const{return s.size()>=2?s.back().ms-s.front().ms:0;}
  std::vector<double> Gaps()const{std::vector<double> g;for(size_t i=1;i<s.size();++i)g.push_back(s[i].ms-s[i-1].ms);return g;}
@@ -236,14 +238,14 @@ inline OldCheck CheckOld(const std::vector<Leg>& legs,const Calibration& c){
   if(std::abs(cross(basis(l.to),basis(l.from))[2])>.5){++o.zLegs;if(OldShort(l,c))++o.zPassed;}}
  o.valid=o.staticBlocks==16&&o.staticPassed==16&&o.zLegs==2&&o.zPassed==2;return o;
 }
-struct PedalResult{bool valid{};int ltMin{255},rtMin{255},ltMax{},rtMax{},ltMiddle{},rtMiddle{},overlap{},overlapLongest{},maxRelease{},initialRelease{},changes{};double overlapLongestMs{};};
+struct PedalResult{bool valid{},overlapQualified{};int ltMin{255},rtMin{255},ltMax{},rtMax{},ltMiddle{},rtMiddle{},overlap{},overlapLongest{},maxRelease{},initialRelease{},changes{};double overlapLongestMs{};};
 inline PedalResult Pedal(const Block& block,int phase){
  PedalResult p;if(block.s.empty()||phase<0||phase>2)return p;
  std::array<bool,256> l{},r{};unsigned streak=0;double first=-1;for(const auto& s:block.s){
   p.ltMin=std::min(p.ltMin,s.lt);p.rtMin=std::min(p.rtMin,s.rt);p.ltMax=std::max(p.ltMax,s.lt);p.rtMax=std::max(p.rtMax,s.rt);
   if(s.lt>=16&&s.lt<=239)l[s.lt]=true;
   if(s.rt>=16&&s.rt<=239)r[s.rt]=true;
-  if(s.lt>=220&&s.rt>=220){++p.overlap;if(!streak)first=s.ms;++streak;p.overlapLongest=std::max(p.overlapLongest,(int)streak);p.overlapLongestMs=std::max(p.overlapLongestMs,s.ms-first);}else{streak=0;first=-1;}
+  if(s.lt>=220&&s.rt>=220){++p.overlap;if(!streak)first=s.ms;++streak;p.overlapLongest=std::max(p.overlapLongest,(int)streak);p.overlapLongestMs=std::max(p.overlapLongestMs,s.ms-first);if(streak>=4&&s.ms-first>=75)p.overlapQualified=true;}else{streak=0;first=-1;}
   if(s.ms-block.s.front().ms<=200)p.initialRelease=std::max({p.initialRelease,s.lt,s.rt});
   if(block.s.back().ms-s.ms<=300)p.maxRelease=std::max({p.maxRelease,s.lt,s.rt});
  }
@@ -253,7 +255,7 @@ inline PedalResult Pedal(const Block& block,int phase){
  if(!block.Continuous(90,2800)||p.maxRelease>3||p.initialRelease>3)return p;
  if(phase==0)p.valid=p.ltMax>=220&&p.ltMiddle>=3&&p.rtMax<=3;
  if(phase==1)p.valid=p.rtMax>=220&&p.rtMiddle>=3&&p.ltMax<=3;
- if(phase==2)p.valid=p.ltMax>=220&&p.rtMax>=220&&p.overlapLongest>=4&&p.overlapLongestMs>=75&&p.ltMiddle>=3&&p.rtMiddle>=3&&p.changes>=12;
+ if(phase==2)p.valid=p.ltMax>=220&&p.rtMax>=220&&p.overlapQualified&&p.ltMiddle>=3&&p.rtMiddle>=3&&p.changes>=12;
  return p;
 }
 }

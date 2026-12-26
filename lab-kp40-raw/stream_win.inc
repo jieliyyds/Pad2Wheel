@@ -43,6 +43,14 @@ static void LogBlock(const wchar_t* label,const kp40_v5::Block& b,std::wostrings
       metrics(L"上次完整写退役至本次逻辑起点",[](auto& x,size_t){return x.timing.sinceLastWriteComplete;},1);
       metrics(L"逻辑请求起点至主机响应",[](auto& x,size_t){return x.responseMs;});log<<L"。\r\n";
     }
+    if(b.frontDelay>=0||b.tailAge>=0)
+       log<<L"  时间边缘：首样本距真实主机窗起点ms="<<b.frontDelay<<L"；末样本至结束核验ms="<<b.tailAge<<L"；跨沉降边界按收到时刻归组="<<b.crossingSamples<<L"。\r\n";
+    if(b.guideChecked){
+       log<<L"  原始相对静稳引导="<<(b.guideStable?L"稳定候选":L"未证，仍保留全流程由原物理门槛判定")
+          <<L"；额外允许时长ms="<<b.extraAllowedMs<<L"；入窗前样本数="<<b.warmupSamples
+          <<L"；入窗前GYR跨度="<<b.warmupG[0]<<L","<<b.warmupG[1]<<L","<<b.warmupG[2]
+          <<L"；入窗前ACC跨度="<<b.warmupA[0]<<L","<<b.warmupA[1]<<L","<<b.warmupA[2]<<L"。\r\n";
+    }
     auto g=b.Span(true),a=b.Span(false);
     log<<L"  GYR差分跨度="<<g[0]<<L","<<g[1]<<L","<<g[2]<<L"；ACC差分跨度="<<a[0]<<L","<<a[1]<<L","<<a[2]<<L"。\r\n";
 }
@@ -51,6 +59,8 @@ class NativeStream {
     HANDLE h;
     QuietTimer timer;
     kp40_v5::QueryCost cost{};
+    kp40_v7::Plan capturePlan{};
+    kp40_v7::QuietReference quietReference{};
     double lastWriteRetiredMs{-1};
     ULONGLONG wallFirst{};
     bool wallStarted{};
@@ -183,47 +193,140 @@ public:
                 coverageOnlyStop=index+1==Ramps.size()&&kp40_v6::FinalCoverageOnly(block,r);
                 return Halt(L"RampQualityInsufficient_NoNextLevel");
             }
+            if(index+1==Ramps.size()){
+                quietReference.Establish(block);
+                log<<L"静稳引导基线（非物理量纲）：本轮平放GYR/ACC相对跨度引导上界="<<quietReference.gyroLimit<<L"/"<<quietReference.accLimit<<L"。\r\n";
+            }
         }
         return true;
     }
-    bool Capture(const std::wstring& cue,unsigned ms,kp40_v5::Block& block,kp40_v5::Block* previous=nullptr,bool settle=false){
+    bool AckCapture(bool transition,unsigned long serial,double begin,double& ack){
+        if(transition&&ack<0&&stagePresented.load()==serial)ack=stagePaintMs.load();
+        double now=QpcMs();
+        if(!std::isfinite(begin)||begin<0||!std::isfinite(now)||now<begin||!std::isfinite(ack)||
+           (ack>=0&&ack-begin>100))return Halt(L"CaptureCueLate_NotCommunicationFault");
+        if(ack<0&&now-begin>=100)return Halt(L"CaptureCueLate_NotCommunicationFault");
+        return true;
+    }
+    static void Edges(kp40_v5::Block& b,double now){
+        if(!b.s.empty()){b.frontDelay=b.s.front().ms-b.windowStart;b.tailAge=now-b.s.back().ms;}
+    }
+    bool Capture(const std::wstring& cue,unsigned ms,kp40_v5::Block& block,kp40_v5::Block* previous=nullptr,bool settle=false,
+                 bool previewCenter=false,kp40_v7::CandidateWheel* wheel=nullptr,const kp40_v5::Calibration* calibration=nullptr){
         using namespace kp40_v5;
-        // No potentially multi-second UI wait in an already continuous leg.
-        // At a transition, keep reading at the same bounded cadence while the
-        // acknowledged cue becomes visible. A delayed cue is a distinct fault;
-        // settling samples belong to the preceding motion, not the static block.
-        const bool transition=previous!=nullptr;
+        using namespace kp40_v7;
+        // No separate visual-session queries. Preview uses the existing native
+        // pedal motion samples only and shuts off on any exit.
+        struct StopPreview{CandidateWheel* wheel;~StopPreview(){if(wheel)PreviewOff();}} stopPreview{wheel};
+        const bool transition=previous!=nullptr;const unsigned settleMs=settle?200u:0u;
         unsigned long serial=0;
         if(transition){serial=OfferStage(cue);if(!serial)return Halt(L"CaptureCueNotQueued");}
         else if(!StageVisible(cue))return Halt(L"CaptureCueNotPresented");
-        const double begin=QpcMs();const unsigned settleMs=settle?200u:0u;
-        const double stopAt=begin+ms+settleMs;block.windowStart=begin+settleMs;block.windowEnd=stopAt;
-        const unsigned maxCount=(ms+settleMs+MinPeriodMs-1)/MinPeriodMs+1;
+        const unsigned standard=ms+settleMs;
+        const auto allow=capturePlan.Take(standard,previewCenter?650u:0u,budget.attempts,wallStarted?GetTickCount64()-wallFirst:0);
+        if(!allow.valid)return Halt(L"CaptureBudgetPlan");
+        const unsigned appliedExtra=previewCenter&&allow.extraMs>=650?650:0;
+        block.extraAllowedMs=appliedExtra;
+        const double begin=QpcMs(),activeBegin=begin+settleMs;
+        const double stopAt=activeBegin+ms+appliedExtra;block.windowStart=activeBegin;block.windowEnd=stopAt;
+        const unsigned maxCount=appliedExtra?allow.maxCount:allow.baseCount;
         double actualAck=transition?-1:begin;unsigned count=0;
         while(QpcMs()<stopAt&&count<maxCount){
            double now=QpcMs();
-           if(transition&&actualAck<0&&stagePresented.load()==serial)actualAck=stagePaintMs.load();
-           if(actualAck<0&&now-begin>=100)return Halt(L"CaptureCueLate_NotCommunicationFault");
-           Block* target=settle&&now<begin+settleMs?previous:&block;
-           const Sample* previousSample=!target->s.empty()?&target->s.back():
-               (!block.s.empty()?&block.s.back():(previous&&!previous->s.empty()?&previous->s.back():nullptr));
-           double latest=previousSample?previousSample->ms+MaxGapMs:begin+MaxGapMs;
+           if(!AckCapture(transition,serial,begin,actualAck))return false;
+           const bool predictedSettle=settle&&Settlement(now,activeBegin);
+           // The latest real accepted timestamp is independent of the block
+           // receiving the next response. No duplicate or invented bridging.
+           const Sample* last=!block.s.empty()?&block.s.back():(previous&&!previous->s.empty()?&previous->s.back():nullptr);
+           const double latest=last?last->ms+MaxGapMs:begin+MaxGapMs;
            Sample sample{};if(!Query(MinPeriodMs,55,sample,latest))return false;++count;
-           if(transition&&actualAck<0&&stagePresented.load()==serial)actualAck=stagePaintMs.load();
-           if(actualAck<0&&QpcMs()-begin>=100)return Halt(L"CaptureCueLate_NotCommunicationFault");
-           if(actualAck>=0&&actualAck-begin>100)return Halt(L"CaptureCueLate_NotCommunicationFault");
-           if(!target->Add(sample))return Halt(L"CaptureClockOrValueError");
+           if(last&&sample.ms<=last->ms)return Halt(L"CaptureClockOrValueError");
+           if(!AckCapture(transition,serial,begin,actualAck))return false;
+           const bool settling=settle&&Settlement(sample.ms,activeBegin);
+           if(predictedSettle!=settling)++block.crossingSamples;
+           Block* target=settling?previous:&block;
+           if(!target||!target->Add(sample))return Halt(L"CaptureClockOrValueError");
+           if(wheel&&calibration&&wheel->valid){
+               if(wheel->Update(sample,*calibration))PreviewPublish(wheel->angle,sample.ms);else PreviewOff();
+           }
         }
-        const double activeBegin=begin+settleMs;
-        block.cueDelayMs=std::max(0.0,actualAck-begin);
+        const double observed=QpcMs();
+        block.cueDelayMs=std::max(0.0,actualAck-begin);Edges(block,observed);
         if(actualAck<0)return Halt(L"CaptureCueNotPresented");
-        if(block.s.empty()||block.s.front().ms-activeBegin>MaxGapMs||QpcMs()-block.s.back().ms>MaxGapMs||
-           !block.Continuous(ms==MoveMs?30:ms==StillMs?30:8,ms==StillMs?700:ms==MoveMs?700:200))
-            return Halt(L"CaptureCountOrTimeGap");
-        block.windowCompleted=QpcMs()>=stopAt;
-        return true;
+        const auto issue=CheckWindow(block,activeBegin,stopAt,observed,ms==MoveMs?30:ms==StillMs?30:8,ms==StillMs?700:ms==MoveMs?700:200);
+        if(issue!=WindowIssue::None)return Halt(L"CaptureWindow_"+WidenAscii(WindowReason(issue)));
+        block.windowCompleted=true;return true;
+    }
+    bool CaptureStable(const std::wstring& cue,kp40_v5::Block& block,kp40_v5::Block* previous=nullptr){
+        using namespace kp40_v5;using namespace kp40_v7;
+        const bool transition=previous!=nullptr;const unsigned settleMs=transition?200u:0u;
+        unsigned long serial=0;
+        if(transition){serial=OfferStage(cue);if(!serial)return Halt(L"CaptureCueNotQueued");}
+        else if(!StageVisible(cue))return Halt(L"CaptureCueNotPresented");
+        const auto allow=capturePlan.Take(StillMs+settleMs,1300,budget.attempts,wallStarted?GetTickCount64()-wallFirst:0);
+        if(!allow.valid)return Halt(L"CaptureBudgetPlan");
+        const double begin=QpcMs(),activeBegin=begin+settleMs,deadline=activeBegin+StillMs+allow.extraMs;
+        double ack=transition?-1:begin;unsigned count=0,crossings=0;
+        Block received;
+        auto keep=[&](Block chosen,bool guidePassed,bool complete){
+            Block warmup;
+            for(const auto& s:received.s)if(s.ms<chosen.windowStart){
+                if(!warmup.Add(s))return Halt(L"CaptureClockOrValueError");
+                if(previous&&!previous->Add(s))return Halt(L"CaptureClockOrValueError");
+            }
+            chosen.warmupSamples=(unsigned)warmup.s.size();chosen.warmupG=warmup.Span(true);chosen.warmupA=warmup.Span(false);
+            chosen.cueDelayMs=std::max(0.,ack-begin);chosen.crossingSamples=crossings;
+            chosen.guideChecked=true;chosen.guideStable=guidePassed;chosen.extraAllowedMs=allow.extraMs;
+            const double observed=QpcMs();Edges(chosen,observed);
+            const auto issue=complete?CheckWindow(chosen,chosen.windowStart,chosen.windowEnd,observed,30,700):WindowIssue::None;
+            chosen.windowCompleted=complete&&issue==WindowIssue::None;block=std::move(chosen);
+            if(issue!=WindowIssue::None)return Halt(L"CaptureStableWindow_"+WidenAscii(WindowReason(issue)));
+            return true;
+        };
+        auto partial=[&](){
+            Block part;part.windowStart=activeBegin;part.windowEnd=activeBegin+StillMs;
+            for(const auto& s:received.s)if(s.ms>=activeBegin)part.Add(s);
+            keep(std::move(part),false,false);
+            return false;
+        };
+        bool crossed=false;
+        while(QpcMs()<deadline&&count<allow.maxCount){
+            if(!AckCapture(transition,serial,begin,ack))return partial();
+            const bool before=Settlement(QpcMs(),activeBegin);
+            const Sample* last=!received.s.empty()?&received.s.back():(previous&&!previous->s.empty()?&previous->s.back():nullptr);
+            const double latest=last?last->ms+MaxGapMs:begin+MaxGapMs;
+            Sample sample{};if(!Query(MinPeriodMs,55,sample,latest))return partial();++count;
+            if((last&&sample.ms<=last->ms)||!received.Add(sample)){Halt(L"CaptureClockOrValueError");return partial();}
+            if(before!=Settlement(sample.ms,activeBegin))++crossings;
+            if(!crossed&&sample.ms>=activeBegin){
+                crossed=true;if(sample.ms-activeBegin>MaxGapMs){Halt(L"CaptureWindow_front_edge");return partial();}
+            }
+            if(sample.lt>3||sample.rt>3){Halt(L"UnexpectedTriggerDuringCalibration");return partial();}
+            if(!AckCapture(transition,serial,begin,ack))return partial();
+            const double now=QpcMs();
+            if(now>=activeBegin+StillMs){
+                auto newest=LatestStillWindow(received,activeBegin,now);
+                if(newest.windowCompleted&&quietReference.Stable(newest))
+                    return keep(std::move(newest),true,true);
+            }
+        }
+        const double observed=QpcMs();
+        if(ack<0){Halt(L"CaptureCueNotPresented");return partial();}
+        auto newest=LatestStillWindow(received,activeBegin,observed);
+        if(!crossed||!newest.windowCompleted){
+            auto issue=CheckWindow(newest,newest.windowStart,newest.windowEnd,observed,30,700);
+            Halt(L"CaptureStableWindow_"+WidenAscii(issue==WindowIssue::None?"fixed_window":WindowReason(issue)));
+            return partial();
+        }
+        // No post-hoc best window. If guidance did not converge before the
+        // bounded deadline, retain the most recent full timed window and let
+        // the original physical fitting thresholds decide. Earlier samples
+        // are not discarded from motion integration/reporting.
+        const bool guided=quietReference.Stable(newest);
+        return keep(std::move(newest),guided,true);
     }
     bool BeginPhase(const std::wstring& cue){
+        if(!capturePlan.Prepare())return Halt(L"CaptureBudgetPlan");
         if(!FullGuard()||!StageVisible(cue))return Halt(lastGate.empty()?L"PhaseCueNotPresented":lastGate);
         // This interval is passive. It prevents request bursts from merging
         // and lets the player settle before the next timed phase.
@@ -262,11 +365,11 @@ static bool CollectCalibration(NativeStream& stream,std::vector<kp40_v5::Leg>& l
       Leg l{};l.from=PoseOrder[k];l.to=PoseOrder[k+1];const std::wstring prefix=L"体感 "+std::to_wstring(k+1)+L"/8：";
       auto partial=[&](){LogBlock(L"起始静置",l.before,log);LogBlock(L"翻转动作",l.move,log);LogBlock(L"结束静置",l.after,log);};
       if(!stream.BeginPhase(prefix+L"准备：保持"+PoseName(l.from)+L"。下一个动作将翻到"+PoseName(l.to)+L"；等开始提示。"))return false;
-      if(!stream.Capture(prefix+L"保持"+PoseName(l.from)+L"，不动，等待翻转提示。",StillMs,l.before)){partial();return false;}
+      if(!stream.CaptureStable(prefix+L"保持"+PoseName(l.from)+L"，完全不动；等待稳定确认。",l.before)){partial();return false;}
       if(!QuietDuring(l.before)){partial();return stream.Halt(L"UnexpectedTriggerDuringCalibration");}
-      if(!stream.Capture(prefix+L"现在缓慢翻到："+PoseName(l.to)+L"，翻完就保持，不要拧其他方向。",MoveMs,l.move,&l.before)){partial();return false;}
+      if(!stream.Capture(prefix+L"现在约1秒翻到："+PoseName(l.to)+L"，翻到就停稳，不要拧其他方向。",MoveMs,l.move,&l.before)){partial();return false;}
       if(!QuietDuring(l.move)){partial();return stream.Halt(L"UnexpectedTriggerDuringCalibration");}
-      if(!stream.Capture(prefix+L"保持"+PoseName(l.to)+L"，完全不动。",StillMs,l.after,&l.move,true)){partial();return false;}
+      if(!stream.CaptureStable(prefix+L"保持"+PoseName(l.to)+L"，完全不动，等稳定确认。",l.after,&l.move)){partial();return false;}
       if(!QuietDuring(l.after)){partial();return stream.Halt(L"UnexpectedTriggerDuringCalibration");}
       if(!stream.FullGuard()||!stream.IdleUntil(QpcMs()+200)){partial();return false;}
       if(!LegTiming(l)){partial();return stream.Halt(L"PhysicalLegContinuousTimingFailed");}
@@ -282,27 +385,47 @@ static bool CollectCalibration(NativeStream& stream,std::vector<kp40_v5::Leg>& l
     }
     return true;
 }
-static bool CollectPedals(NativeStream& stream,const kp40_v5::Calibration& cal,const std::vector<kp40_v5::Leg>& legs,bool& pedalsOk,std::wostringstream& log){
+static bool CollectPedals(NativeStream& stream,const kp40_v5::Calibration& cal,const kp40_v5::OldCheck& old,const std::vector<kp40_v5::Leg>& legs,bool& pedalsOk,std::wostringstream& log){
     using namespace kp40_v5;pedalsOk=true;
     const wchar_t* names[]={L"只按左扳机",L"只按右扳机",L"同时按两扳机"};
     const wchar_t* move[]={L"只把 LT 从松开慢慢压到最底，RT 不动。",L"只把 RT 从松开慢慢压到最底，LT 不动。",L"同时慢慢压满 LT+RT，保持两只扳机，再轻轻左右转动手柄。"};
     for(int k=0;k<3;++k){
       std::wstring prefix=L"油刹 "+std::to_wstring(k+1)+L"/3：";
-      if(!stream.BeginPhase(prefix+L"摆正，松开两扳机。下一动作："+names[k]+L"；等开始提示。"))return false;
+      const bool physicalReady=k==2&&cal.valid&&old.valid&&pedalsOk;
+      const bool proposePreview=physicalReady&&previewUiReady.load();
+      if(!stream.BeginPhase(prefix+(proposePreview?L"双手竖握，顶边朝天、按键面向自己；松开两扳机。下一动作：":L"摆正，松开两扳机。下一动作：")+names[k]+L"；等开始提示。"))return false;
       Block start{},motion{},release{},combined{};
       auto partial=[&](){LogBlock(L"扳机起始",start,log);LogBlock(L"扳机动作",motion,log);LogBlock(L"扳机释放",release,log);};
-      if(!stream.Capture(prefix+L"先保持松开两扳机，等待提示。",650,start)){partial();return false;}
-      if(!stream.Capture(prefix+move[k],k==2?4000:2800,motion,&start)){partial();return false;}
+      if(!stream.Capture(prefix+(proposePreview?L"顶边朝天、按键面向自己，保持回中和松开双扳机。":L"先保持松开两扳机，等待提示。"),650,start,nullptr,false,proposePreview)){partial();return false;}
+      kp40_v7::CandidateWheel wheel;
+      const bool canShow=proposePreview&&start.extraAllowedMs>=650&&wheel.Arm(cal,old,start,pedalsOk);
+      if(k==2&&!canShow)log<<L"候选实时角度未显示："<<(physicalReady&&!previewUiReady.load()?L"显示控件或刷新定时器不可用，仅运行原油刹流程":
+          proposePreview?(start.extraAllowedMs<650?L"剩余预算不足以做完整回中":WidenAscii(wheel.why)):L"完整物理或先前原生油刹未达标")<<L"。\r\n";
+      const std::wstring motionCue=canShow?L"同时压满双扳机、竖握左右转再回中；候选角度，油刹并行仍在验证。":move[k];
+      if(canShow){PreviewOff();previewPaints=0;}
+      if(!stream.Capture(prefix+motionCue,k==2?4000:2800,motion,&start,false,false,canShow?&wheel:nullptr,canShow?&cal:nullptr)){
+          if(canShow)log<<L"候选实时角度因本段通信/门禁失败已隐藏；有效更新数="<<wheel.updates<<L"。\r\n";
+          partial();return false;
+      }
+      if(canShow)log<<L"候选实时角度预览（显示期间油刹并行仍在验证，不输出vJoy）：有效更新="<<wheel.updates<<L"；实际UI绘制次数="<<previewPaints.load()
+                    <<L"；候选角度UI="<<(previewPaints.load()?(previewUiReady.load()?L"已有实际绘制（不能证明人已看到）":L"曾绘制，后来UI不可用"):L"未显示")
+                    <<L"；结束判定="<<WidenAscii(wheel.why)
+                    <<L"；候选角度左右范围°="<<wheel.minimumAngle<<L"/"<<wheel.maximumAngle
+                    <<L"；左转≥15°="<<(wheel.minimumAngle<=-15?L"是":L"未证")<<L"；右转≥15°="<<(wheel.maximumAngle>=15?L"是":L"未证")
+                    <<L"；左右后回中至±10°="<<(wheel.returnedAfterBoth?L"是":L"未证")
+                    <<L"；重力投影与GYR积分最大差°="<<wheel.maxAgreement<<L"；非量纲独立验证或正式兼容。\r\n";
+
       if(!stream.Capture(prefix+L"松开两扳机，手柄回正、停住。",1000,release,&motion,true)){partial();return false;}
       if(!AppendBlock(combined,start)||!AppendBlock(combined,motion)||!AppendBlock(combined,release)||!stream.FullGuard()||!stream.IdleUntil(QpcMs()+200)){partial();return stream.Halt(lastGate.empty()?L"PedalCombinedClock":lastGate);}
-      auto p=Pedal(combined,k);unsigned overlapMotion=0,motionStreak=0,longestMotionStreak=0;double motionFirst=-1,longestMotionMs=0;
+      auto p=Pedal(combined,k);unsigned overlapMotion=0,motionStreak=0,longestMotionStreak=0;double motionFirst=-1,longestMotionMs=0;bool sameMotionStreak=false;
       if(k==2&&cal.valid&&!legs.empty()){
        auto bias=legs.back().after.Mean(true);
-       for(const auto& sample:motion.s){if(sample.lt>=220&&sample.rt>=220&&norm(sub(gyro(sample.raw),bias))/cal.countsPerDps>=15){++overlapMotion;if(!motionStreak)motionFirst=sample.ms;++motionStreak;longestMotionStreak=std::max(longestMotionStreak,motionStreak);longestMotionMs=std::max(longestMotionMs,sample.ms-motionFirst);}else{motionStreak=0;motionFirst=-1;}}
+       for(const auto& sample:motion.s){if(sample.lt>=220&&sample.rt>=220&&norm(sub(gyro(sample.raw),bias))/cal.countsPerDps>=15){++overlapMotion;if(!motionStreak)motionFirst=sample.ms;++motionStreak;longestMotionStreak=std::max(longestMotionStreak,motionStreak);longestMotionMs=std::max(longestMotionMs,sample.ms-motionFirst);if(motionStreak>=4&&sample.ms-motionFirst>=75)sameMotionStreak=true;}else{motionStreak=0;motionFirst=-1;}}
       }
-      bool concurrent=k==2&&cal.valid&&longestMotionStreak>=4&&longestMotionMs>=75;
+      bool concurrent=k==2&&cal.valid&&sameMotionStreak;
       bool ok=p.valid&&(k!=2||concurrent);
       pedalsOk&=ok;LogBlock(names[k],combined,log);
+      if(k==2)log<<L"原生油刹并行最终判定（与候选角度显示分开）："<<(ok?L"短时动作证据达标":L"未达标；候选预览已结束，不输出也不保存设备配置")<<L"。\r\n";
       log<<L"  LT/RT峰值="<<p.ltMax<<L"/"<<p.rtMax<<L"；不同中间值个数="<<p.ltMiddle<<L"/"<<p.rtMiddle
          <<L"；起始/末段未释放峰值="<<p.initialRelease<<L"/"<<p.maxRelease<<L"；双扳机同时≥220帧数="<<p.overlap
          <<L"；双满最长连续帧数/ms="<<p.overlapLongest<<L"/"<<p.overlapLongestMs
