@@ -6,7 +6,7 @@ internal sealed record OnboardingProgress(
     bool DriverReady, bool InputReady, bool CenterReady, bool Live,
     bool Whitelist, bool NeedsDiagnostics, bool Running, bool GameForeground)
 {
-    private static bool InputReadyNow(Telemetry input,bool cleanupUnconfirmed) =>
+    internal static bool InputReadyNow(Telemetry input,bool cleanupUnconfirmed) =>
         input.Running && input.Fresh && !input.Ambiguous && input.ExternalIssue == null && !cleanupUnconfirmed;
     private static bool CenterAfterInput(Telemetry input,bool inputReady) =>
         inputReady && input.Stage == 4 && !input.Recenter && !input.ResumePending;

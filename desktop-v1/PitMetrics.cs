@@ -37,6 +37,7 @@ internal sealed class RoadMotion
     internal double Phase { get; private set; }
     internal double Intensity { get; private set; }
     internal bool Trails { get; private set; }
+    internal int Direction { get; private set; }
     private double? previous;
     private long lastDraw;
     internal bool Sample(double? angle, bool live, bool animate, long now, long frequency)
@@ -46,7 +47,7 @@ internal sealed class RoadMotion
         {
             bool changed = Intensity != 0;
             previous = null;
-            Trails = false;
+            Trails = false;Direction=0;
             Phase = Bend = Intensity = 0;
             return changed;
         }
@@ -59,7 +60,12 @@ internal sealed class RoadMotion
         // stationary tail in place briefly rather than flashing it on alternate frames.
         if (!mode && !motion && (!Trails || now - lastDraw < frequency / 20)) return false;
         if (!mode && motion && now - lastDraw < frequency / 30) return false;
-        if (motion && !mode) Phase = (Phase + Math.Min(8, distance) / 34) % 1;
+        if (motion && !mode)
+        {
+            Direction=Math.Sign(current-previous.GetValueOrDefault());
+            Phase = (Phase + Math.Min(8, distance) / 34) % 1;
+        }
+        else Direction=0;
         lastDraw = now;
         Intensity = strength;
         Trails = motion && !mode;

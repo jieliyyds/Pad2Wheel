@@ -62,7 +62,7 @@ public sealed class MotionInk : FrameworkElement
         if (effect is Scene.None or Scene.Hint || brush is not SolidColorBrush solid) return;
         Clear();
         scene=effect; hue=solid.Color;
-        Start(effect switch { Scene.Scan => 1000, Scene.Link=>680,Scene.Center=>620,Scene.Live=>740,Scene.Receipt=>650,_=>620 });
+        Start(effect switch { Scene.Scan => 1400, Scene.Link=>680,Scene.Center=>620,Scene.Live=>740,Scene.Receipt=>650,_=>620 });
     }
 
     private void Start(int ms)
@@ -214,8 +214,13 @@ public sealed class MotionInk : FrameworkElement
         if(scene==Scene.Scan)
         {
             // Quiet, short search glints. They indicate waiting, not progress.
-            Wave(dc,center,r,top-swing,1.16,fill,alpha,unit);
-            Wave(dc,center,r,top+swing,1.16,fill,alpha,unit,true);
+            Wave(dc,center,r,top-swing,1.42,fill,alpha,unit);
+            Wave(dc,center,r,top+swing,1.42,fill,alpha,unit,true);
+            // One opposing inner echo, no spinner, percentage or false angle.
+            // It shares this bounded real waiting-edge clock.
+            double echo=Math.Clamp((p-.13)/.78,0,1);
+            Wave(dc,center,r-24*unit,top-swing,1.29,echo,alpha*.47,unit);
+            Wave(dc,center,r-24*unit,top+swing,1.29,echo,alpha*.47,unit,true);
             return;
         }
         if(scene==Scene.Link)

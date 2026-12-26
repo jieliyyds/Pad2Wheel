@@ -164,6 +164,8 @@ internal static partial class Verification
             win.UpdateLayout();
             win.Dispatcher.Invoke(()=>{},DispatcherPriority.ApplicationIdle);
             var first=win.VerifyMotionElements();
+            var firstRoad=Walk(win.Content as DependencyObject).OfType<PitRoad>().Single();
+            Require(!firstRoad.CueActive&&!firstRoad.TrailActive&&firstRoad.CueStarts==0,"no fabricated side motion on first launch");
             Require(ReferenceEquals(first.Cue,first.Guide)&&first.Ceremony.CurrentScene==MotionInk.Scene.None,
                 "first launch calls out guide, no false online burst");
             Require(first.Guide.HintInk is {IsHitTestVisible:false,Focusable:false}&&
@@ -181,9 +183,10 @@ internal static partial class Verification
             Mid(first.Ceremony,MotionInk.Scene.Scan,"real waiting-data spectral glints");Shot("04-waiting-scan");
             win.VerifyCockpitFrame(fresh);
             Mid(first.Ceremony,MotionInk.Scene.Link,"actual input ready edge");Shot("05-connected");
-            int once=first.Ceremony.Starts;
+            int once=first.Ceremony.Starts,sideOnce=firstRoad.CueStarts;
+            Require(sideOnce==1,"side flow uses same actual link edge");
             for(int i=0;i<12;i++)win.VerifyCockpitFrame(fresh);
-            Require(first.Ceremony.Starts==once,"same link state not celebrated repeatedly");
+            Require(first.Ceremony.Starts==once&&firstRoad.CueStarts==sideOnce,"same link state not celebrated repeatedly");
             // A short loss/return in uncalibrated waiting must not start another
             // scan repeatedly. The physical state itself still updates now.
             win.VerifyCockpitFrame(waiting);
@@ -218,7 +221,8 @@ internal static partial class Verification
             var lost=live with{Fresh=false,Live=false,MotionReady=false,PadReady=false,ResumePending=true};
             var afterLoss=win.VerifyCockpitFrame(lost);
             Require(first.Ceremony.CurrentScene==MotionInk.Scene.None&&afterLoss.Angle=="—"&&afterLoss.Gas.Value==0
-                &&afterLoss.Brake.Value==0&&!afterLoss.Wheel.SignalLive,"disconnect immediately cancels effects and exact displayed safety state");
+                &&afterLoss.Brake.Value==0&&!afterLoss.Wheel.SignalLive&&!firstRoad.CueActive&&!firstRoad.TrailActive,
+                "disconnect immediately cancels effects, side flow and exact displayed safety state");
             Shot("09-disconnected");
             win.VerifyPage("home",live);
             Require(win.VerifyMotionElements().Ceremony.CurrentScene==MotionInk.Scene.None,

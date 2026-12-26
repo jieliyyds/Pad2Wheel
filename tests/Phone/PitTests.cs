@@ -64,10 +64,10 @@ internal static partial class Verification
         var motion = new RoadMotion();
         Require(motion.Sample(0, false, true, 0, 1000) && !motion.Trails && motion.Intensity < .5, "dim initial preview");
         Require(!motion.Sample(11, false, true, 10, 1000), "no fast background rerender");
-        Require(motion.Sample(24, false, true, 34, 1000) && motion.Trails && motion.Bend > 0, "sweep");
+        Require(motion.Sample(24, false, true, 34, 1000) && motion.Trails && motion.Bend > 0 && motion.Direction==1, "measured sweep direction");
         var phase = motion.Phase;
         Require(!motion.Sample(24, false, true, 42, 1000) && motion.Trails && motion.Phase==phase,"duplicate presentation must not flicker");
-        Require(motion.Sample(24, false, true, 90, 1000) && !motion.Trails && motion.Phase == phase && motion.Bend == .5, "static arc");
+        Require(motion.Sample(24, false, true, 90, 1000) && !motion.Trails && motion.Phase == phase && motion.Bend == .5 && motion.Direction==0, "static arc");
         Require(!motion.Sample(24, false, true, 99000, 1000), "no idle pulse");
         Require(motion.Sample(-360, true, true, 99010, 1000) && motion.Bend == -1 && motion.Intensity == 1, "live left clamp");
         Require(motion.Sample(null, false, true, 99011, 1000) && motion.Bend == 0 && motion.Intensity == 0 && !motion.Trails, "loss cancels now");

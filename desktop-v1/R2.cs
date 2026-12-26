@@ -127,10 +127,11 @@ internal sealed class Gauge : FrameworkElement
     internal double EntityAngle=>entityPose.Angle;
     internal Point EntityPoint(Point point)=>entityTransform.Transform(point);
     private readonly RotateTransform markerPose=new(0,304,304);
-    private readonly DrawingGroup telemetryArc=new(),movementDetail=new();
-    private readonly GeometryDrawing arcBroad,arcCore,motionTrail,motionGlow,motionEcho,motionDiffusion;
-    private readonly Pen pointerHalo;
-    private DrawingGroup dial,spectrumWord;
+    private readonly DrawingGroup telemetryArc=new(),wheelArc=new(),movementDetail=new();
+    private readonly GeometryDrawing arcBroad,arcCore,wheelArcBroad,wheelArcCore,motionTrail,motionGlow,motionEcho,motionDiffusion;
+    private readonly Pen pointerHalo,wheelPointerHalo;
+    private DrawingGroup dialSpectrum,dialLinked,dialWheel,spectrumWord;
+    private bool inputLinked,spectrumMotion;
     private double spectrumWordDpi;
     private bool dialHighContrast,arcAvailable,arcLive;
     private int arcStep;
@@ -183,13 +184,17 @@ internal sealed class Gauge : FrameworkElement
         gradient.GradientStops.Insert(1,new GradientStop(CockpitPolish.Mix(accent,ink,.18),.56));
         gradient.Freeze();
         arcBroad=new GeometryDrawing(null,Stroke(colors.Accent,20,28),Geometry.Empty);
-        arcCore=new GeometryDrawing(null,Stroke(gradient,7.0),Geometry.Empty);
-        pointerHalo=Stroke(colors.Accent,2,135);
+        arcCore=new GeometryDrawing(null,Stroke(gradient,5.0),Geometry.Empty);
+        wheelArcBroad=new GeometryDrawing(null,Stroke(colors.Accent,7,18),Geometry.Empty);
+        wheelArcCore=new GeometryDrawing(null,Stroke(gradient,3.0),Geometry.Empty);
+        pointerHalo=Stroke(colors.Accent,1.8,135);
+        wheelPointerHalo=Stroke(colors.Accent,1.35,120);
         motionGlow=new GeometryDrawing(null,Stroke(colors.Accent,15,65),Geometry.Empty);
         motionTrail=new GeometryDrawing(null,Stroke(gradient,5.2),Geometry.Empty);
         motionEcho=new GeometryDrawing(null,Stroke(colors.Ready,2.4,145),Geometry.Empty);
         motionDiffusion=new GeometryDrawing(null,Stroke(colors.Accent,13,38),Geometry.Empty);
         telemetryArc.Children.Add(arcBroad);telemetryArc.Children.Add(arcCore);telemetryArc.Opacity=0;
+        wheelArc.Children.Add(wheelArcBroad);wheelArc.Children.Add(wheelArcCore);wheelArc.Opacity=0;
         // Fixed-size optical bloom follows the EXACT existing cursor transform,
         // not another animated or extrapolated marker. All materials are cached.
         var optical=new RadialGradientBrush(Color.FromArgb(158,accent.R,accent.G,accent.B),
@@ -267,20 +272,31 @@ internal sealed class Gauge : FrameworkElement
         FinishWheelReveal();
         if(wheelPresented)SetValue(RevealPhaseProperty,Math.Clamp(p,0,1));
     }
+    // Read-only trusted link predicate, not a second source of angle or a
+    // completion signal. A connected calibration step cannot reveal the wheel.
+    internal void PresentInput(bool linked,bool decorate)
+    {
+        if(inputLinked==linked&&spectrumMotion==decorate)return;
+        inputLinked=linked;spectrumMotion=decorate;InvalidateVisual();
+    }
+    internal bool InstrumentLinked=>inputLinked;
     internal void Signal(bool available,bool live)
     {
         bool actual=available&&live;
         if(!available)ClearMotionDetail();
         if(arcAvailable==available&&arcLive==actual)return;
         arcAvailable=available;arcLive=actual;
-        telemetryArc.Opacity=available&&!SystemParameters.HighContrast?(actual?1:.52):0;
-        UpdateArc();
+        telemetryArc.Opacity=available&&!SystemParameters.HighContrast?(actual?1:.70):0;
+        wheelArc.Opacity=available&&!SystemParameters.HighContrast?(actual ? .87 : .58):0;
+        UpdateArc();InvalidateVisual();
     }
     private void UpdateArc()
     {
         int step=arcAvailable&&double.IsFinite(markerPose.Angle)?(int)Math.Round(markerPose.Angle*2):0;
         if(step==arcStep)return;
-        arcStep=step;arcBroad.Geometry=arcCore.Geometry=step==0?Geometry.Empty:Arc(273,0,step/2d);
+        arcStep=step;
+        var actual=step==0?Geometry.Empty:Arc(273,0,step/2d);
+        arcBroad.Geometry=arcCore.Geometry=wheelArcBroad.Geometry=wheelArcCore.Geometry=actual;
     }
     internal void ClearMotionDetail()
     {
@@ -349,45 +365,93 @@ internal sealed class Gauge : FrameworkElement
         }
         g.Freeze();return g;
     }
-    private DrawingGroup DialFace(bool highContrast)
+    private DrawingGroup DialFace(bool highContrast,bool presented)
     {
-        if(dial!=null&&dialHighContrast==highContrast)return dial;
-        dialHighContrast=highContrast;
+        if(dialHighContrast!=highContrast)
+        {
+            dialHighContrast=highContrast;dialSpectrum=dialLinked=dialWheel=null;
+        }
+        var cached=presented?dialWheel:inputLinked?dialLinked:dialSpectrum;
+        if(cached!=null)return cached;
         var face=new DrawingGroup();
         using(var d=face.Open())
         {
-            // Quiet, unlit machined scale like the accepted original. Leave
-            // the wheel's transparent aperture open to the actual panel;
-            // all themed light comes only from measured/finite events.
-            if(!highContrast)
+            if(presented)
             {
-                d.DrawGeometry(null,Stroke(colors.Recess,15,213),Arc(273,-120,120));
-                d.DrawGeometry(null,Stroke(colors.Edge,1.25,170),Arc(280,-120,120));
-                d.DrawGeometry(null,Stroke(colors.Muted,1,61),Arc(PitMetrics.DialOuterRadius,-120,120));
+                // The original wheel is the hero after actual calibration.
+                // One thin, quiet reference rail and fewer smaller graduations;
+                // no deeply recessed band, inner rings or filled aperture.
+                d.DrawGeometry(null,Stroke(colors.Muted,highContrast?1.8:1.05,highContrast?(byte)255:(byte)54),Arc(280,-120,120));
+                for(int a=-120;a<=120;a+=8)
+                {
+                    bool major=a%40==0||Math.Abs(a)==72;
+                    double inner=a==0?266:major?270:275;
+                    var tick=Stroke(a==0?colors.Ink:colors.Muted,a==0?1.7:major?1.25:.85,
+                        highContrast?(byte)255:a==0?(byte)155:major?(byte)120:(byte)69);
+                    d.DrawLine(tick,PointAt(inner,a),PointAt(280,a));
+                }
             }
-            else d.DrawGeometry(null,Stroke(colors.Edge,2),Arc(280,-120,120));
-            for(int a=-120;a<=120;a+=4)
+            else
             {
-                bool major=a%20==0;
-                double inner=a==0?260:major?264:272;
-                var tick=Stroke(a==0?colors.Ink:colors.Muted,a==0?2.5:major?2:1.25,
-                    highContrast?(byte)255:major?(byte)204:(byte)138);
-                d.DrawLine(tick,PointAt(inner,a),PointAt(280,a));
+                // Instrument aperture, not an unconnected physical wheel.
+                // Broken neutral rings have an intentional hierarchy around
+                // the actual number/—; only valid source data lights the datum.
+                if(!highContrast)
+                {
+                    var ink=((SolidColorBrush)colors.Ink).Color;
+                    var space=new RadialGradientBrush
+                    {
+                        Center=new Point(.5,.5),GradientOrigin=new Point(.5,.49),RadiusX=.5,RadiusY=.5
+                    };
+                    space.GradientStops.Add(new GradientStop(Color.FromArgb(colors.Light?(byte)7:(byte)15,ink.R,ink.G,ink.B),0));
+                    space.GradientStops.Add(new GradientStop(Color.FromArgb(colors.Light?(byte)3:(byte)7,ink.R,ink.G,ink.B),.62));
+                    space.GradientStops.Add(new GradientStop(Color.FromArgb(0,ink.R,ink.G,ink.B),1));
+                    space.Freeze();d.DrawEllipse(space,null,new Point(304,304),255,255);
+                    d.DrawGeometry(null,Stroke(colors.Muted,1.55,89),Arc(281,-120,-18));
+                    d.DrawGeometry(null,Stroke(colors.Muted,1.55,89),Arc(281,18,120));
+                    d.DrawGeometry(null,Stroke(colors.Muted,.95,48),Arc(263,-115,115));
+                    foreach(var (from,to) in new[]{(-147d,-32d),(32d,147d),(162d,198d)})
+                        d.DrawGeometry(null,Stroke(colors.Muted,1,57),Arc(221,from,to));
+                    // Small layered "receiver" bridges, only a real link can
+                    // change these from neutral to the livery's restrained hue.
+                    var bridge=inputLinked?colors.Accent:colors.Ready;
+                    byte tone=inputLinked?(byte)139:(byte)53;
+                    d.DrawGeometry(null,Stroke(bridge,2.25,tone),Arc(249,-20,20));
+                    d.DrawGeometry(null,Stroke(bridge,1.55,tone),Arc(249,160,200));
+                    d.DrawGeometry(null,Stroke(bridge,.9,inputLinked?(byte)92:(byte)38),Arc(234,-12,12));
+                    d.DrawGeometry(null,Stroke(bridge,.9,inputLinked?(byte)92:(byte)38),Arc(234,168,192));
+                }
+                else d.DrawGeometry(null,Stroke(colors.Edge,1.8),Arc(280,-120,120));
+                for(int a=-120;a<=120;a+=12)
+                {
+                    bool major=a%60==0;
+                    var tick=Stroke(a==0?colors.Ink:colors.Muted,major?1.8:1,
+                        highContrast?(byte)255:major?(byte)140:(byte)71);
+                    d.DrawLine(tick,PointAt(major?262:270,a),PointAt(280,a));
+                }
             }
         }
-        face.Freeze();return dial=face;
+        face.Freeze();
+        if(presented)return dialWheel=face;
+        if(inputLinked)return dialLinked=face;
+        return dialSpectrum=face;
     }
     protected override void OnRender(DrawingContext d)
     {
         if(ActualWidth<=0||ActualHeight<=0)return;
         d.PushTransform(new ScaleTransform(ActualWidth/608,ActualHeight/608));
         bool hc=SystemParameters.HighContrast;
-        d.DrawDrawing(DialFace(hc));
-        // Before actual calibration preserve the existing optical spectrum.
-        // Afterwards draw the original wheel at the exact raw true angle.
         if(wheelPresented)
         {
             double phase=RevealPhase;
+            // Same accepted-calibration 880ms clock; the aperture quietly
+            // recedes as the existing original wheel assembles. No other clock.
+            if(!hc&&phase<.64)
+            {
+                d.PushOpacity(.88*(1-phase/.64));
+                d.DrawDrawing(DialFace(false,false));d.Pop();
+            }
+            d.DrawDrawing(DialFace(hc,true));
             double alpha=phase>=1?1:.10+.90*Math.Clamp((phase-.17)/.68,0,1);
             d.PushOpacity(alpha);d.DrawDrawing(entityDrawing);d.Pop();
             if(phase<1&&!hc)
@@ -395,19 +459,34 @@ internal sealed class Gauge : FrameworkElement
                 d.PushTransform(entityTransform);WheelArtwork.Reveal(d,colors.Palette,phase);d.Pop();
             }
         }
-        else if(!hc)
+        else
         {
-            d.PushTransform(wheelPose);d.DrawDrawing(WheelArtwork.OrbitFor(colors.Palette));d.Pop();
+            d.DrawDrawing(DialFace(hc,false));
+            if(!hc&&arcAvailable&&inputLinked&&spectrumMotion)
+            {
+                d.PushTransform(wheelPose);d.DrawDrawing(WheelArtwork.OrbitFor(colors.Palette));d.Pop();
+            }
+            d.DrawDrawing(SpectrumWord());
         }
-        if(!wheelPresented)d.DrawDrawing(SpectrumWord());
-        d.DrawDrawing(telemetryArc);
-        if(!hc)d.DrawDrawing(movementDetail);
-        d.PushTransform(markerPose);
-        d.DrawEllipse(null,pointerHalo,new Point(304,31),10,10);
-        d.DrawEllipse(colors.Accent,null,new Point(304,31),6,6);
-        d.Pop();
+        d.DrawDrawing(wheelPresented?wheelArc:telemetryArc);
+        if(!hc)
+        {
+            d.PushOpacity(wheelPresented ? .40 : 1);d.DrawDrawing(movementDetail);d.Pop();
+        }
+        // No red dot presented as an angle when there is no current sample.
+        // The fixed neutral zero graduation remains in both faces.
+        if(arcAvailable)
+        {
+            d.PushTransform(markerPose);
+            double halo=wheelPresented?6:9,tip=wheelPresented?3.4:5.0;
+            var point=new Point(304,31);
+            d.DrawEllipse(null,wheelPresented?wheelPointerHalo:pointerHalo,point,halo,halo);
+            d.DrawEllipse(colors.Accent,null,point,tip,tip);
+            d.Pop();
+        }
+        var labels=wheelPresented&&!hc?CockpitPolish.Tint(colors.Muted,colors.Light?(byte)232:(byte)191):colors.Muted;
         foreach(int factor in new[]{-5,-3,3,5})
-            TextAt(d,(Range*factor/10).ToString("+0;-0")+"°",16,colors.Muted,PointAt(300,factor*24),"Bahnschrift");
+            TextAt(d,(Range*factor/10).ToString("+0;-0")+"°",16,labels,PointAt(300,factor*24),"Bahnschrift");
         d.Pop();
     }
     private DrawingGroup SpectrumWord()

@@ -49,7 +49,7 @@ internal static partial class Verification
             Gauge CheckLive(Telemetry input, string numeric)
             {
                 var frame = win.VerifyCockpitFrame(input);
-                Require(frame.Wheel.SignalAvailable && frame.Wheel.SignalLive &&
+                Require(frame.Wheel.SignalAvailable && frame.Wheel.SignalLive && frame.Wheel.InstrumentLinked &&
                     frame.Wheel.Angle == input.Angle && frame.Wheel.WheelPresented &&
                     frame.Wheel.EntityAngle == input.Angle && frame.Angle == numeric &&
                     frame.Caption == "当前角度", "exact live dial " + numeric);
@@ -121,6 +121,69 @@ internal static partial class Verification
                     else Require(numberGap*realBounds.Width/dial.Width>=5,"minimum actual client window keeps the readout clear: "+geometry);
                 }
             }
+            // Actual full-size WPF stage evidence (synthetic telemetry,
+            // no physical game/driver). Before a valid center show a signal
+            // aperture; once centered let the original wheel own the panel.
+            static Canvas SignalStage(Canvas page)=>page.Children.OfType<CutPanel>().Select(p=>(Canvas)p.Child)
+                .Single(p=>p.Children.OfType<Gauge>().Any());
+            void SignalShot(string key)
+            {
+                var v=(FrameworkElement)win.Content;
+                v.Measure(new Size(1600,900));v.Arrange(new Rect(0,0,1600,900));v.UpdateLayout();
+                var bitmap=new RenderTargetBitmap(1600,900,96,96,PixelFormats.Pbgra32);bitmap.Render(v);
+                var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                using var f=File.Create(Path.Combine(folder,"game-entry-cockpit-signal-"+key+".png"));encoder.Save(f);
+            }
+            var stage=SignalStage((Canvas)win.VerifyPage("home",stopped));
+            var idleFrame=win.VerifyCockpitFrame(stopped);
+            Require(!idleFrame.Wheel.WheelPresented&&!idleFrame.Wheel.InstrumentLinked&&!idleFrame.Wheel.SignalAvailable&&
+                idleFrame.Angle=="—"&&idleFrame.Caption=="等待连接 · 未输出","inactive aperture has no online angle or wheel");
+            SignalShot("01-standby-synthetic");
+            var input=ready with {Stage=0,Angle=0};
+            var inFrame=win.VerifyCockpitFrame(input);
+            Require(inFrame.Wheel.InstrumentLinked&&!inFrame.Wheel.WheelPresented&&!inFrame.Wheel.SignalAvailable&&
+                inFrame.Angle=="—"&&inFrame.Caption=="等待校准 · 未输出","linked aperture, still without an angle or calibrated wheel");
+            var wings=stage.Children.OfType<PitRoad>().Single();
+            var signalCeremony=stage.Children.OfType<MotionInk>().Single();
+            long stamp=Stopwatch.GetTimestamp(),hz=Stopwatch.Frequency;
+            wings.PlayCue(MotionInk.Scene.Link,false,stamp);
+            Require(!wings.CueActive&&wings.CueStarts==0,"no fabricated link pulse");
+            wings.PlayCue(MotionInk.Scene.Link,true,stamp);
+            wings.PlayCue(MotionInk.Scene.Link,true,stamp);
+            wings.Sample(null,false,true,true,stamp+(long)(hz*.32));
+            Require(wings.CueActive&&wings.CueStarts==1&&!wings.TrailActive,"bounded actual link, no fake motion before angle");
+            signalCeremony.VerificationFrame(MotionInk.Scene.Link,new Colorset(store.Settings).Accent,.55);
+            SignalShot("02-link-pulse-synthetic");
+            wings.ClearMotion();signalCeremony.Clear();
+            var turn=ready with{Stage=3,Preview=-18.5,Recenter=true};
+            var turnFrame=win.VerifyCockpitFrame(turn);
+            Require(turnFrame.Wheel.InstrumentLinked&&!turnFrame.Wheel.WheelPresented&&turnFrame.Wheel.SignalAvailable&&turnFrame.Angle=="-18.5°",
+                "actual preview uses a real angle without revealing the wheel");
+            SignalShot("03-calibrating-synthetic");
+            var accepted=win.VerifyCockpitFrame(ready with{Angle=13.8});
+            Require(accepted.Wheel.WheelPresented&&accepted.Wheel.EntityAngle==13.8,"accepted center makes the original wheel the hero");
+            wings.ClearMotion();SignalShot("04-calibrated-synthetic");
+            // The same production side path consumes actual differing fixture
+            // angles. Repeated samples fade, no background/clock-only motion.
+            wings.Sample(0,false,true,true,stamp+hz);
+            wings.Sample(17.5,false,true,true,stamp+hz+(long)(hz*.04));
+            Require(wings.TrailActive&&!wings.CueActive,"measured delta creates one directional flow");
+            SignalShot("05-measured-flow-synthetic");
+            wings.Sample(17.5,false,true,true,stamp+hz+(long)(hz*.08));
+            Require(wings.TrailActive,"tail decays on a real repeated sample");
+            wings.Sample(17.5,false,true,true,stamp+hz+(long)(hz*.25));
+            Require(!wings.TrailActive&&!wings.CueActive,"stationary flow fully settles");
+            wings.PlayCue(MotionInk.Scene.Center,true,stamp+2*hz);
+            wings.Sample(17.5,false,true,true,stamp+2*hz+(long)(hz*.1));
+            wings.Sample(null,false,true,false,stamp+2*hz+(long)(hz*.12));
+            Require(!wings.CueActive&&!wings.TrailActive,"loss immediately clears all side motion");
+            wings.PlayCue(MotionInk.Scene.Center,true,stamp+3*hz);
+            wings.Sample(17.5,false,false,true,stamp+3*hz+(long)(hz*.1));
+            Require(!wings.CueActive&&!wings.TrailActive,"reduced/off cancellation clears side motion with valid real link");
+            var protection=win.VerifyCockpitFrame(ready with{Fresh=false,MotionReady=false,PadReady=false,ResumePending=true});
+            Require(!protection.Wheel.WheelPresented&&!protection.Wheel.InstrumentLinked&&
+                !protection.Wheel.SignalAvailable&&!wings.CueActive&&!wings.TrailActive,"loss returns to dormant aperture without a live cursor");
+            SignalShot("06-protection-synthetic");
             // Full application shell, all existing six palettes, no mockup renderer.
             foreach (var p in PitPalette.Choices)
             {
@@ -146,7 +209,7 @@ internal static partial class Verification
             // Last wheel pose intentionally remains dim, but NOT an active arc or a zero reading.
             var stale = negative with {Live=false, Fresh=false, MotionReady=false, PadReady=false, ResumePending=true};
             var pause = win.VerifyCockpitFrame(stale);
-            Require(ReferenceEquals(wheel,pause.Wheel) && !wheel.SignalAvailable && !wheel.SignalLive &&
+            Require(ReferenceEquals(wheel,pause.Wheel) && !wheel.SignalAvailable && !wheel.SignalLive && !wheel.InstrumentLinked &&
                 wheel.SignalArcStep == 0 && !wheel.WheelPresented && wheel.Angle == negative.Angle && wheel.Opacity < 1 &&
                 pause.Angle == "—" && pause.Caption == "角度不可用 · 不输出" &&
                 pause.Gas.Value == 0 && pause.Brake.Value == 0 && pause.GasText == "—" && pause.BrakeText == "—",

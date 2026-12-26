@@ -48,7 +48,13 @@ internal sealed partial class MainWindow
         bool unavailable = s.Running && !visible;
         bool movingDisplay = MotionLook.Key(store.Settings.Motion)==MotionLook.Full && SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast && !detailsOpen && !pairingOpen &&
             (verifying || (IsVisible && IsActive && WindowState!=WindowState.Minimized));
-        if (road != null) road.Sample(visible && s.Fresh ? degrees : null,s.Live,movingDisplay);
+        // The existing onboarding predicate is also the authorization for the
+        // instrument's connected accent and finite signal wings, even before
+        // there is a valid preview angle. It is not a new control gate.
+        bool linked=OnboardingProgress.InputReadyNow(s,RoutingCleanupUnconfirmed);
+        bool visualMotion=movingDisplay||(verifying&&motionFixture&&MotionLook.Key(store.Settings.Motion)==MotionLook.Full&&!detailsOpen&&!pairingOpen);
+        gauge.PresentInput(linked,visualMotion);
+        if (road != null) road.Sample(visible && s.Fresh ? degrees : null,s.Live,visualMotion,linked);
         if (effects != null)
         {
             if (!movingDisplay) effects.Clear();
@@ -69,9 +75,10 @@ internal sealed partial class MainWindow
             mayQueue=canReveal=true;
         gauge.ShowWheel(s,OnboardingProgress.CenterReadyNow(s,RoutingCleanupUnconfirmed),canReveal,mayQueue,now);
         PositionWheelReadout(gauge.WheelPresented);
-        double opacity = unavailable ? 0.35 : 1;
+        double opacity = unavailable && !linked ? 0.35 : 1;
         if (gauge.Opacity != opacity) gauge.Opacity = opacity;
-        Set(angleCaption, unavailable ? "角度不可用 · 不输出" : preview ? "输入预览  /  尚未回中" : visible && !s.Live ? "输入预览  /  未输出" : "当前角度");
+        Set(angleCaption, !s.Running ? "等待连接 · 未输出" : unavailable && linked && s.Stage<4 ? "等待校准 · 未输出" :
+            unavailable ? "角度不可用 · 不输出" : preview ? "输入预览  /  尚未回中" : visible && !s.Live ? "输入预览  /  未输出" : "当前角度");
         Set(angle, visible ? degrees.ToString("+0.0;-0.0;0.0", CultureInfo.InvariantCulture) + "°" : "—");
     }
 
