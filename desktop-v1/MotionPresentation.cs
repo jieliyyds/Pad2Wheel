@@ -55,6 +55,24 @@ internal sealed partial class MainWindow
         current?.SetHint(mode,ink);
     }
 
+    // UI recommendation only: browsing the four numbered pages never means
+    // a prerequisite was completed. Do not animate an advance button instead
+    // of an actual unmet action (or while the action is blocked).
+    internal enum GuideCue { None, Action, Diagnostic, Advance }
+    internal static GuideCue OnboardingCue(int step,OnboardingProgress progress,bool checking,bool driverBusy)
+    {
+        if(checking)return GuideCue.None;
+        return step switch
+        {
+            0=>progress.DriverReady?GuideCue.Advance:driverBusy?GuideCue.None:GuideCue.Action,
+            1=>progress.InputReady?GuideCue.Advance:progress.NeedsDiagnostics?GuideCue.Diagnostic:
+                progress.Running?GuideCue.None:GuideCue.Action,
+            2=>!progress.InputReady?GuideCue.None:progress.CenterReady?GuideCue.Advance:GuideCue.Action,
+            3=>progress.Live?GuideCue.Advance:!progress.Whitelist?GuideCue.Action:GuideCue.None,
+            _=>GuideCue.None
+        };
+    }
+
     private void RefreshHomeMotion(Telemetry input,OnboardingProgress progress)
     {
         string mode=InterfaceCueMode(this);

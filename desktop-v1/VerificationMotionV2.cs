@@ -135,6 +135,30 @@ internal static partial class Verification
         }
         try
         {
+            var unmet=new OnboardingProgress(false,false,false,false,false,false,false,false);
+            var cue=MainWindow.GuideCue.Action;
+            Require(MainWindow.OnboardingCue(0,unmet,false,false)==cue&&
+                MainWindow.OnboardingCue(0,unmet,false,true)==MainWindow.GuideCue.None&&
+                MainWindow.OnboardingCue(0,unmet,true,false)==MainWindow.GuideCue.None&&
+                MainWindow.OnboardingCue(0,unmet with{DriverReady=true},false,false)==MainWindow.GuideCue.Advance,
+                "driver step points to actionable unmet work, never falsely advances");
+            Require(MainWindow.OnboardingCue(1,unmet with{Running=true},false,false)==MainWindow.GuideCue.None&&
+                MainWindow.OnboardingCue(1,unmet with{NeedsDiagnostics=true},false,false)==MainWindow.GuideCue.Diagnostic&&
+                MainWindow.OnboardingCue(2,unmet,false,false)==MainWindow.GuideCue.None&&
+                MainWindow.OnboardingCue(2,unmet with{InputReady=true},false,false)==cue&&
+                MainWindow.OnboardingCue(3,unmet,false,false)==cue&&
+                MainWindow.OnboardingCue(3,unmet with{Whitelist=true},false,false)==MainWindow.GuideCue.None&&
+                MainWindow.OnboardingCue(3,unmet with{Live=true},false,false)==MainWindow.GuideCue.Advance,
+                "next/finish highlighting follows real prerequisites; manual navigation unchanged");
+            var rotation=new RotateTransform();
+            MainWindow.SetGuideDemo(rotation,true);
+            Wait(()=>rotation.Angle>4,"instruction demo real rotation");
+            MainWindow.SetGuideDemo(rotation,false);
+            Require(rotation.Angle==0&&!DependencyPropertyHelper.GetValueSource(rotation,RotateTransform.AngleProperty).IsAnimated,
+                "deactivation/reduced demonstration is static");
+            MainWindow.SetGuideDemo(rotation,true);
+            Wait(()=>rotation.Angle>4,"instruction demo restarts on activation");
+            MainWindow.SetGuideDemo(rotation,false);
             win.VerifyEnableInterfaceMotion();win.ShowInTaskbar=false;win.ShowActivated=true;win.Show();
             win.VerifyPage("home",stopped);
             win.UpdateLayout();

@@ -87,7 +87,7 @@ internal sealed partial class MainWindow
         StackPanel driverStage = null;
         TextBlock observedText = null;
         var progressBars = new List<Border>();
-        Button back = null, next = null, guideFollow=null;
+        Button back = null, next = null, guideFollow=null, guideDiagnostic=null;
         CockpitButton guideCue=null;
         OnboardingProgress Evidence() => OnboardingProgress.Read(Snapshot,inputReport.Current,Current,
             joy?.Tone == GuideDrivers.State.Ready,RoutingCleanupUnconfirmed);
@@ -100,19 +100,21 @@ internal sealed partial class MainWindow
                 progressBars[i].Background=i==step?colors.Accent:done?colors.Good:colors.Edge;
             }
             if(observedText!=null)Set(observedText,state.Detail(step));
-            Button target=step==state.NextStep && guideFollow?.IsEnabled==true?guideFollow:next;
-            PointCue(ref guideCue,configuringVJoy||checking?null:target,InterfaceCueMode(dialog),
-                target?.Foreground??colors.Accent);
+            Button target=OnboardingCue(step,state,checking||configuringVJoy,SetupBusy()) switch
+            {
+                GuideCue.Action=>guideFollow,GuideCue.Diagnostic=>guideDiagnostic,GuideCue.Advance=>next,_=>null
+            };
+            PointCue(ref guideCue,target,InterfaceCueMode(dialog),target==next?target?.Foreground??colors.Accent:colors.Accent);
         }
 
-        void Follow(string label, Action perform)
+        Button Follow(string label, Action perform)
         {
-            if (verifying) return;
+            if (verifying) return null;
             var button = Button(label, () => { follow = perform; dialog.Close(); });
             button.HorizontalAlignment = HorizontalAlignment.Left;
             button.Margin = new Thickness(0,0,0,9);
             content.Children.Add(button);
-            guideFollow??=button;
+            return button;
         }
 
         void BrowseOfficial(string url)
@@ -176,11 +178,13 @@ internal sealed partial class MainWindow
                 var go = Button("打开官方下载  ↗",()=>BrowseOfficial(url));
                 go.Margin = new Thickness(0,0,6,4);
                 buttons.Children.Add(go);
+                if(title=="vJoy"&&state.Tone!=GuideDrivers.State.Ready)guideFollow=go;
             }
             var help = Button("设置方法",()=>ShowDriverHelp(title));
             AutomationProperties.SetName(help,title + " 设置方法");
             help.Margin = new Thickness(0,0,0,4);
             buttons.Children.Add(help);
+            if(title=="vJoy"&&state?.Tone!=GuideDrivers.State.Ready)guideFollow??=help;
             col.Children.Add(buttons);
             return Card(col,new Thickness(14,12,14,12));
         }
@@ -250,6 +254,8 @@ internal sealed partial class MainWindow
         void ShowDrivers()
         {
             if (step != 0 || driverStage is null) return;
+            PointCue(ref guideCue,null,MotionLook.Off,null);
+            guideFollow=null;
             driverStage.Children.Clear();
             var cards = new Grid();
             var joyCard = Driver("vJoy","给游戏提供方向盘 · 必需","wheel",joy,VJoyRelease);
@@ -276,6 +282,7 @@ internal sealed partial class MainWindow
                 AutomationProperties.SetName(init,"自动创建缺失的 vJoy 设备 1");
                 init.Margin=new Thickness(0,10,0,0); init.HorizontalAlignment=HorizontalAlignment.Left;
                 driverStage.Children.Add(init);
+                guideFollow=init;
                 var scope=Text("仅当原驱动没有任何已配置设备时可用；创建 X/Y/Z、16 键、1 个 POV 与虚拟力反馈能力（非物理力反馈）。需要管理员授权。",12,colors.Muted);
                 scope.Margin=new Thickness(0,5,0,0);driverStage.Children.Add(scope);
             }
@@ -314,8 +321,8 @@ internal sealed partial class MainWindow
         {
             PointCue(ref guideCue,null,MotionLook.Off,null);
             CockpitPolish.CancelEntrance(content);
-            guideFollow=null;
-            rotation.BeginAnimation(RotateTransform.AngleProperty,null);
+            guideFollow=guideDiagnostic=null;
+            SetGuideDemo(rotation,false);
             progress.Children.Clear();
             progressBars.Clear();
             content.Children.Clear();
@@ -356,8 +363,8 @@ internal sealed partial class MainWindow
                     Row("02","手柄 + 手机仪表","保留手柄分配；手机选仪表。同一局域网内扫「连接手机仪表」。","phone");
                     Row("03","手机转向 + 手柄油刹","手机选转向，也可兼任仪表。手柄继续管油刹和按键。","link");
                     content.Children.Add(Text("XInput 通道可用按键和扳机，不代表体感受支持。未识别到时，保持设备连接、手柄开机，直接导出诊断；不用另跑 BAT。",12,colors.Muted));
-                    if (!engine.Busy) Follow("连接设备  ›",()=>{Navigate("home");OpenHomeConnections();});
-                    Follow("查看并导出诊断",ShowInputReport);
+                    if (!engine.Busy) guideFollow=Follow("连接设备  ›",()=>{Navigate("home");OpenHomeConnections();});
+                    guideDiagnostic=Follow("查看并导出诊断",ShowInputReport);
                     break;
                 case 2:
                     var tabs = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0,0,0,12) };
@@ -394,9 +401,9 @@ internal sealed partial class MainWindow
                         Row("02","只用仪表就不用校准","仪表只显示画面。如果手柄负责转向，按对应的校准提示操作。","wheel");
                     }
                     if (engine.Busy && Map.Steering == Source.G7)
-                        Follow("打开 60° 手持快速校准  ›",()=>{Navigate("home");Calibrate();});
+                        guideFollow=Follow("打开 60° 手持快速校准  ›",()=>{Navigate("home");Calibrate();});
                     if (engine.Busy && Map.Steering == Source.Phone && Snapshot.Fresh && Snapshot.Stage >= 3)
-                        Follow("返回首页回中  ›",()=>Navigate("home"));
+                        guideFollow=Follow("返回首页回中  ›",()=>Navigate("home"));
                     break;
                 case 3:
                     Row("01","游戏里先选 vJoy","创建或选择自定义方向盘。手动绑定 X 转向、Y 油门、Z 刹车；不要选陀螺仪本体。","wheel");
@@ -410,6 +417,7 @@ internal sealed partial class MainWindow
                         open.Margin = new Thickness(0,10,0,0);
                         open.HorizontalAlignment = HorizontalAlignment.Left;
                         guide.Children.Add(open);
+                        guideFollow=open;
                     }
                     else
                     {
@@ -428,6 +436,7 @@ internal sealed partial class MainWindow
             AutomationProperties.SetName(next,(string)next.Content);
             RefreshEvidence();
             CockpitPolish.Stagger(content,content.Children.OfType<FrameworkElement>(),CanAnimateInterface(dialog));
+            UpdateGuideDemo();
             scroller.ScrollToTop();
         }
 
@@ -513,14 +522,15 @@ internal sealed partial class MainWindow
         dialog.SourceInitialized += (_,_)=>ApplyFrame(dialog,colors.Light);
         var evidenceTimer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(500)};
         evidenceTimer.Tick+=(_,_)=>RefreshEvidence();
-        dialog.Loaded += (_,_)=>{Arrange();CockpitPolish.Stagger(content,content.Children.OfType<FrameworkElement>(),CanAnimateInterface(dialog));_ = Check();evidenceTimer.Start();};
-        dialog.Activated+=(_,_)=>RefreshEvidence();
-        dialog.Deactivated+=(_,_)=>{PointCue(ref guideCue,null,MotionLook.Off,null);CockpitPolish.CancelEntrance(content);rotation.BeginAnimation(RotateTransform.AngleProperty,null);};
+        void UpdateGuideDemo()=>SetGuideDemo(rotation,step==2&&variant==0&&CanAnimateInterface(dialog));
+        dialog.Loaded += (_,_)=>{Arrange();CockpitPolish.Stagger(content,content.Children.OfType<FrameworkElement>(),CanAnimateInterface(dialog));UpdateGuideDemo();_ = Check();evidenceTimer.Start();};
+        dialog.Activated+=(_,_)=>{RefreshEvidence();UpdateGuideDemo();};
+        dialog.Deactivated+=(_,_)=>{PointCue(ref guideCue,null,MotionLook.Off,null);CockpitPolish.CancelEntrance(content);SetGuideDemo(rotation,false);};
         dialog.ContentRendered += (_,_)=>Arrange();
         dialog.DpiChanged += (_,_)=>dialog.Dispatcher.InvokeAsync(Arrange,DispatcherPriority.Loaded);
         dialog.PreviewKeyDown += (_,args)=>{if(args.Key==Key.Escape){args.Handled=true;dialog.Close();}};
         dialog.Closing += (_,args)=>{if(configuringVJoy)args.Cancel=true;};
-        dialog.Closed += (_,_)=>{alive=false;evidenceTimer.Stop();rotation.BeginAnimation(RotateTransform.AngleProperty,null);if(first)store.DismissSetupGuide();};
+        dialog.Closed += (_,_)=>{alive=false;evidenceTimer.Stop();SetGuideDemo(rotation,false);if(first)store.DismissSetupGuide();};
         ShowStep();
         ShowOwnedDimmed(dialog);
         if (follow != null) follow();
@@ -599,14 +609,25 @@ internal sealed partial class MainWindow
         var label = Text("0°  →  60°  →  0°",12,colors.Muted,digits:true,align:TextAlignment.Center);
         label.VerticalAlignment = VerticalAlignment.Bottom; label.Margin = new Thickness(0,0,0,5);
         stage.Children.Add(label);
-        if(MotionLook.Key(store.Settings.Motion)==MotionLook.Full && SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast)
-        {
-            var motion=new DoubleAnimationUsingKeyFrames { Duration=TimeSpan.FromSeconds(5),RepeatBehavior=RepeatBehavior.Forever };
-            foreach(var p in new[]{(0d,0d),(1d,0d),(2.1,60d),(3.1,60d),(4.2,0d),(5d,0d)})
-                motion.KeyFrames.Add(new EasingDoubleKeyFrame(p.Item2,KeyTime.FromTimeSpan(TimeSpan.FromSeconds(p.Item1)),
-                    new SineEase{EasingMode=EasingMode.EaseInOut}));
-            rotation.BeginAnimation(RotateTransform.AngleProperty,motion);
-        }
         return new Border { Child=stage, BorderBrush=colors.Edge, BorderThickness=new Thickness(1),CornerRadius = new CornerRadius(12) };
+    }
+
+    // Preserve the existing instructional 0→60→0 example. Restart on actual
+    // activation in this guide step only; keep motion-off static and remove the
+    // clock immediately when the guide is left or deactivated.
+    internal static void SetGuideDemo(RotateTransform rotation,bool allowed)
+    {
+        if(!allowed)
+        {
+            rotation.BeginAnimation(RotateTransform.AngleProperty,null);
+            rotation.Angle=0;
+            return;
+        }
+        if(DependencyPropertyHelper.GetValueSource(rotation,RotateTransform.AngleProperty).IsAnimated)return;
+        var motion=new DoubleAnimationUsingKeyFrames { Duration=TimeSpan.FromSeconds(5),RepeatBehavior=RepeatBehavior.Forever };
+        foreach(var p in new[]{(0d,0d),(1d,0d),(2.1,60d),(3.1,60d),(4.2,0d),(5d,0d)})
+            motion.KeyFrames.Add(new EasingDoubleKeyFrame(p.Item2,KeyTime.FromTimeSpan(TimeSpan.FromSeconds(p.Item1)),
+                new SineEase{EasingMode=EasingMode.EaseInOut}));
+        rotation.BeginAnimation(RotateTransform.AngleProperty,motion);
     }
 }
