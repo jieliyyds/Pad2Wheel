@@ -180,6 +180,7 @@ internal static partial class Verification
             Render((FrameworkElement)window.Content,folder,"game-entry-06-platform-light-selected.png");
             TestGameWelcome(scratch,folder);
             TestCockpitPolish(scratch,folder);
+            TestInterfaceMotionV2(scratch,folder);
             string isolationScratch=Path.Combine(scratch,"isolation-fixtures");
             Directory.CreateDirectory(isolationScratch);
             var isolationChecks=new List<string>();

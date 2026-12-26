@@ -129,7 +129,7 @@ internal sealed partial class MainWindow
     private TextBlock brand;
     private Border headerStatusPlate,headerStatusGlow;
     private string lastHeaderVisualState,selectedTab;
-    private bool CanAnimateCockpit()=>CockpitPolish.MotionAllowed(IsVisible&&IsActive&&WindowState!=WindowState.Minimized,verifying);
+    private bool CanAnimateCockpit()=>CanAnimateInterface(this);
     private void ClearCockpitPulses()
     {
         CockpitPolish.Pulse(headerStatusGlow,false);

@@ -20,7 +20,7 @@ internal sealed partial class MainWindow
         var clock = new Stopwatch();
         var tick = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(50) };
 
-        bool CanPlay() => dial.IsActive && dial.IsVisible && SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast;
+        bool CanPlay() => CanAnimateInterface(dial);
         void Stop()
         {
             tick.Stop();

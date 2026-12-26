@@ -89,6 +89,7 @@ internal sealed partial class MainWindow
 
     private void Home()
     {
+        ResetHomeMotion();
         PitTitle("01", "驾驶前检查", "");
         homeGuide = PitAction(canvas, "使用指引  ›", () =>
         {
@@ -163,7 +164,7 @@ internal sealed partial class MainWindow
         else PitAction(inputs, "＋ 添加设备", () => Navigate("devices"), 26, 548, 191);
         if (Map.Hardware.Ports.Length > 0) PitAction(inputs, "外设连接与校准", ProbePorts, 229, 548, 198);
         if (Map.Steering == Source.G7)
-            PitAction(inputs, "60° 手持快速校准", Calibrate, 229, Map.Hardware.Ports.Length > 0 ? 606 : 548, 198);
+            homeCalibrate = PitAction(inputs, "60° 手持快速校准", Calibrate, 229, Map.Hardware.Ports.Length > 0 ? 606 : 548, 198);
         if (Map.UsesPad)
             Add(inputs, Text("驾驶油门 / 按键可用同一只手柄", 14, colors.Muted), 26, 620, 386, 32);
 
@@ -193,12 +194,17 @@ internal sealed partial class MainWindow
         }
         gauge = new Gauge(colors) { Range = Current.Range };
         Add(stage, gauge, 324.5, 147, 396, 396);
+        cockpitCeremony=new MotionInk();
+        Add(stage,cockpitCeremony,264.5,115,516,460);
         reflow += extra =>
         {
             double size = PitMetrics.Diameter(extra);
             gauge.Width = gauge.Height = size;
             Canvas.SetLeft(gauge, (1045 - size) * .5);
             Canvas.SetTop(gauge, (690 + extra - size) * .5);
+            cockpitCeremony.Width=size+120;cockpitCeremony.Height=size+64;
+            Canvas.SetLeft(cockpitCeremony,(1045-size-120)*.5);
+            Canvas.SetTop(cockpitCeremony,(690+extra-size)*.5-32);
         };
         angleCaption = Text("", 15, colors.Muted, align: TextAlignment.Center);
         Add(stage, angleCaption, 312.5, 88, 420, 23);
@@ -311,6 +317,7 @@ internal sealed partial class MainWindow
             homeStart.Background = s.Running ? colors.Panel : colors.Solid;
             homeStart.Foreground = s.Running ? colors.Ink : colors.SelectedInk;
         }
+        RefreshHomeMotion(s,guidance);
         foreach (var (role, label) in pitLabels)
         {
             var state = RoutingDraft.State(Map, role, s, showSample && s.MotionReady || phoneHost?.Connected == true, phoneHost?.HasPaired == true, phoneHost != null);

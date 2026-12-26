@@ -45,7 +45,7 @@ internal sealed partial class MainWindow
         double degrees = s.DisplayAngle;
         bool visible = preview || s.Stage == 4 && (s.Fresh || s.MotionReady);
         bool unavailable = s.Running && !visible;
-        bool movingDisplay = SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast && !detailsOpen && !pairingOpen &&
+        bool movingDisplay = MotionLook.Key(store.Settings.Motion)==MotionLook.Full && SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast && !detailsOpen && !pairingOpen &&
             (verifying || (IsVisible && IsActive && WindowState!=WindowState.Minimized));
         if (road != null) road.Sample(visible && s.Fresh ? degrees : null,s.Live,movingDisplay);
         if (effects != null)

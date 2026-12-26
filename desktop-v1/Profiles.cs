@@ -191,7 +191,7 @@ internal static class GameCatalog
 
 internal sealed record Preferences(bool Light = false, bool Freeze = true, bool AutoSwitch = true,
     string Hotkey = "C", string Selected = "fh4", bool GripFeedback = true, string Livery = PitPalette.Red, string Effect = EffectLook.Classic,
-    bool SkipGameWelcome = false, string LastViewedGame = null);
+    bool SkipGameWelcome = false, string LastViewedGame = null, string Motion = MotionLook.Full);
 
 internal sealed class Profiles
 {
@@ -428,7 +428,7 @@ internal sealed class Profiles
             {
                 var entry = JsonSerializer.Deserialize<StoredSettings>(Read(path));
                 if (entry?.Schema == Schema && entry.Preferences is { } prefs && ValidKey(prefs.Hotkey))
-                    Settings = prefs with { Livery = PitPalette.Normalize(prefs.Livery), Effect = EffectLook.Key(prefs.Effect) };
+                    Settings = prefs with { Livery = PitPalette.Normalize(prefs.Livery), Effect = EffectLook.Key(prefs.Effect), Motion = MotionLook.Key(prefs.Motion) };
                 else Skipped++;
             }
         }
@@ -549,7 +549,7 @@ internal sealed class Profiles
 
     internal void Save(Preferences settings)
     {
-        settings = settings with { Livery = PitPalette.Normalize(settings.Livery), Effect = EffectLook.Key(settings.Effect) };
+        settings = settings with { Livery = PitPalette.Normalize(settings.Livery), Effect = EffectLook.Key(settings.Effect), Motion = MotionLook.Key(settings.Motion) };
         if (!ValidKey(settings.Hotkey)) throw new InvalidOperationException("回中快捷键请填写 A 至 Z 中的一个字母。");
         Write(Path.Combine(root, "settings.json"), JsonSerializer.Serialize(new StoredSettings(Schema, settings), Format));
         Settings = settings;

@@ -1,6 +1,15 @@
 namespace G7Pro;
 
 // Display-only. The shared sequence fixtures also run against the browser adapter.
+// Old profiles (without a field) retain the default; invalid values are normalized.
+internal static class MotionLook
+{
+    internal const string Full="full", Reduced="reduced", Off="off";
+    internal static string Key(string value)=>value is Reduced or Off ? value : Full;
+    internal static string Name(string value)=>Key(value) switch
+    { Reduced=>"简洁", Off=>"关闭", _=>"炫酷" };
+}
+
 internal static class EffectLook
 {
     internal const string Classic = "classic", Warp = "warp", Off = "off";

@@ -15,7 +15,7 @@ internal static class CockpitPolish
     private static readonly ConcurrentDictionary<Color, Brush> finishes = new();
     private static readonly ConcurrentDictionary<Color, Brush> rims = new();
     private static readonly ConcurrentDictionary<Color, Brush> pedals = new();
-    private static readonly ConditionalWeakTable<FrameworkElement, object> entrances = new();
+    private static readonly ConditionalWeakTable<FrameworkElement, List<FrameworkElement>> entrances = new();
     internal static bool MotionAllowed(bool active, bool verifying) =>
         active && !verifying && SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast;
 
@@ -74,17 +74,59 @@ internal static class CockpitPolish
     {
         if (root is null) return;
         CancelEntrance(root);
-        if (!allow || DependencyPropertyHelper.GetValueSource(root, UIElement.OpacityProperty).IsAnimated) return;
-        // Geometry is never animated on a page or dialog: even the first visible frame
-        // must have the final text and exact pointer/keyboard target coordinates.
-        double opacity = root.Opacity;
-        entrances.GetOrCreateValue(root);
-        root.BeginAnimation(UIElement.OpacityProperty, Ease(opacity * (live ? .94 : .84), opacity, live ? 140 : 185),
-            HandoffBehavior.SnapshotAndReplace);
+        if (!allow) return;
+        // Motion Primitives-style stagger: animate only the existing panel group,
+        // no copies, layout transforms, blur effects or delayed input targets.
+        // Keep live instruments completely legible during a page return.
+        var group = !live && root is Canvas canvas
+            ? canvas.Children.OfType<CutPanel>().OrderBy(Canvas.GetTop).ThenBy(Canvas.GetLeft)
+                .Cast<FrameworkElement>().Take(6).ToArray()
+            : Array.Empty<FrameworkElement>();
+        if(group.Length>0) Stagger(root,group,allow);
+        else AnimateEntrance(root,[root],live);
+    }
+
+    internal static void Stagger(FrameworkElement root,IEnumerable<FrameworkElement> elements,bool allow)
+    {
+        CancelEntrance(root);
+        if(!allow)return;
+        AnimateEntrance(root,elements.Take(8).ToArray(),false);
+    }
+
+    private static void AnimateEntrance(FrameworkElement root,IReadOnlyList<FrameworkElement> elements,bool live)
+    {
+        var animated = entrances.GetOrCreateValue(root);
+        int i=0;
+        foreach(var element in elements)
+        {
+            if(DependencyPropertyHelper.GetValueSource(element,UIElement.OpacityProperty).IsAnimated)continue;
+            double opacity=element.Opacity;
+            int delay=live?0:Math.Min(120,i++*30);
+            int duration=live?145:280;
+            var fade=new DoubleAnimationUsingKeyFrames
+            {
+                Duration=TimeSpan.FromMilliseconds(delay+duration),FillBehavior=FillBehavior.Stop
+            };
+            fade.KeyFrames.Add(new DiscreteDoubleKeyFrame(opacity*(live ? .92 : .59),KeyTime.FromTimeSpan(TimeSpan.Zero)));
+            if(delay>0)fade.KeyFrames.Add(new DiscreteDoubleKeyFrame(opacity*.59,KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(delay))));
+            fade.KeyFrames.Add(new EasingDoubleKeyFrame(opacity,KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(delay+duration)),
+                new CubicEase{EasingMode=EasingMode.EaseOut}));
+            animated.Add(element);
+            fade.Completed+=(_,_) =>
+            {
+                if(!entrances.TryGetValue(root,out var current)||!ReferenceEquals(animated,current))return;
+                element.BeginAnimation(UIElement.OpacityProperty,null);
+                animated.Remove(element);
+                if(animated.Count==0)entrances.Remove(root);
+            };
+            element.BeginAnimation(UIElement.OpacityProperty,fade,HandoffBehavior.SnapshotAndReplace);
+        }
     }
     internal static void CancelEntrance(FrameworkElement root)
     {
-        if (root != null && entrances.Remove(root)) root.BeginAnimation(UIElement.OpacityProperty,null);
+        if(root==null||!entrances.TryGetValue(root,out var animated))return;
+        foreach(var element in animated)element.BeginAnimation(UIElement.OpacityProperty,null);
+        entrances.Remove(root);
     }
     internal static void SelectMark(Border mark,bool selected,bool animate,bool fromRight)
     {
@@ -131,21 +173,63 @@ internal sealed class CockpitButton : Button
 {
     internal bool PolishEnabled { get; init; }
     private FrameworkElement sheen;
+    private MotionInk hintInk,tapInk;
+    private string hintMode=MotionLook.Off;
+    private Brush hintBrush;
     internal FrameworkElement Sheen => sheen;
+    internal MotionInk HintInk => hintInk;
+    internal MotionInk TapInk => tapInk;
+    public CockpitButton()
+    {
+        Loaded+=(_,_)=>ApplyCue();
+        Unloaded+=(_,_)=>{hintInk?.Clear();tapInk?.Clear();};
+    }
+
     public override void OnApplyTemplate()
     {
+        hintInk?.Clear();tapInk?.Clear();
         base.OnApplyTemplate();
         sheen=GetTemplateChild("MotionSheen") as FrameworkElement;
+        hintInk=GetTemplateChild("MotionHint") as MotionInk;
+        tapInk=GetTemplateChild("MotionTap") as MotionInk;
+        ApplyCue();
+    }
+    internal void SetHint(string mode,Brush brush)
+    {
+        hintMode=mode; hintBrush=brush;
+        ApplyCue();
+    }
+    internal void PlayTap(Point? origin=null)
+    {
+        if(IsEnabled)tapInk?.Play(MotionInk.Scene.Tap,Foreground,origin);
+    }
+    private void ApplyCue()
+    {
+        if(IsEnabled)hintInk?.Hint(hintMode,hintBrush);
+        else hintInk?.Clear();
     }
     protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
     {
         base.OnPropertyChanged(e);
+        if(e.Property==IsEnabledProperty) {ApplyCue();if(!IsEnabled)tapInk?.Clear();}
         if (!PolishEnabled || sheen is null || !IsLoaded ||
             (e.Property != IsPressedProperty && e.Property != IsMouseOverProperty &&
              e.Property != IsKeyboardFocusedProperty && e.Property != IsEnabledProperty)) return;
         var host=Window.GetWindow(this);
         bool active=IsEnabled && host?.IsActive==true && host.WindowState!=WindowState.Minimized;
+        bool motion=CockpitPolish.MotionAllowed(active,false);
         double level=IsPressed ? 1 : IsMouseOver ? .72 : IsKeyboardFocused ? .47 : 0;
-        CockpitPolish.SetSheen(sheen,CockpitPolish.MotionAllowed(active,false),level,IsPressed ? 80 : 155);
+        CockpitPolish.SetSheen(sheen,motion,level,IsPressed ? 80 : 155);
+        if(e.Property==IsPressedProperty && IsPressed && motion)
+        {
+            Point origin=new(.5,.5);
+            if(IsMouseOver && System.Windows.Input.Mouse.LeftButton==System.Windows.Input.MouseButtonState.Pressed && ActualWidth>0&&ActualHeight>0)
+            {
+                var position=System.Windows.Input.Mouse.GetPosition(this);
+                origin=new Point(position.X/ActualWidth,position.Y/ActualHeight);
+            }
+            PlayTap(origin);
+        }
+        if(!motion)tapInk?.Clear();
     }
 }

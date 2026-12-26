@@ -322,7 +322,18 @@ internal sealed partial class MainWindow
             Rebuild();
             historyCue = "设备分配已保存";
             RefreshDevices(Snapshot);
-            if(!enable) CockpitPolish.Pulse(draftReceiptGlow,CanAnimateCockpit(),520,.82);
+            if(!enable)
+            {
+                var receipt=draftReceiptInk;
+                _=Dispatcher.InvokeAsync(()=>
+                {
+                    if(ReferenceEquals(receipt,draftReceiptInk)&&historyCue=="设备分配已保存"&&CanAnimateCockpit())
+                    {
+                        CockpitPolish.Pulse(draftReceiptGlow,true,520,.82);
+                        receipt?.Play(MotionInk.Scene.Receipt,colors.Good);
+                    }
+                },System.Windows.Threading.DispatcherPriority.Loaded);
+            }
             if(enable) { hasCustomLaunch=true; Navigate("home"); _=Dispatcher.InvokeAsync(()=>OpenHomeConnections()); }
         }, 552, 464, 181, 44, true);
         Identify(confirm, "confirm-save");
@@ -366,6 +377,8 @@ internal sealed partial class MainWindow
         draftReceiptGlow = new Border { IsHitTestVisible=false, Opacity=0, CornerRadius=new CornerRadius(4),
             Background=CockpitPolish.Tint(colors.Good,24), BorderBrush=colors.Good, BorderThickness=new Thickness(2,0,0,0) };
         Add(bar,draftReceiptGlow,13,15,532,42);
+        draftReceiptInk=new MotionInk();
+        Add(bar,draftReceiptInk,13,15,532,42);
         draftNote = Text("", 15, colors.Muted);
         draftNote.TextWrapping = TextWrapping.NoWrap;
         Add(bar, draftNote, 24, 24, 932, 28);

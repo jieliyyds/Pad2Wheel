@@ -70,10 +70,10 @@ internal sealed partial class MainWindow : Window
         WindowChrome.SetWindowChrome(this, new WindowChrome { CaptionHeight = 58, ResizeBorderThickness = new Thickness(5), GlassFrameThickness = new Thickness(1), UseAeroCaptionButtons = false, CornerRadius = new CornerRadius(0) });
         FontFamily = new FontFamily("Microsoft YaHei UI");
         Icon = new System.Windows.Media.Imaging.BitmapImage(new Uri("pack://application:,,,/Assets/G7Pro.ico"));
-        StateChanged += (_,_)=>SyncChrome();
+        StateChanged += (_,_)=>{SyncChrome();if(WindowState==WindowState.Minimized)ClearInterfaceMotion();};
         SourceInitialized += (_,_)=>ApplyFrame(this,colors.Light);
         PreviewKeyDown += PitKeyDown;
-        Deactivated += (_,_) => { CancelPointer(); StopCues(); CockpitPolish.CancelEntrance(canvas); ClearCockpitPulses(); effects?.Clear(); };
+        Deactivated += (_,_) => { CancelPointer(); StopCues(); CockpitPolish.CancelEntrance(canvas); ClearCockpitPulses(); ClearInterfaceMotion(); effects?.Clear(); };
         Rebuild();
         Route();
         timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(33) };
@@ -108,6 +108,7 @@ internal sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             timer.Stop();
+            ClearInterfaceMotion();
             SubscribeRendering(false);
             if (hook is not null)
             {
@@ -152,6 +153,8 @@ internal sealed partial class MainWindow : Window
         StopCues();
         CockpitPolish.CancelEntrance(canvas);
         ClearCockpitPulses();
+        ClearInterfaceMotion();
+        cockpitCeremony=draftReceiptInk=null;
         SubscribeRendering(false);
         if (page != "home") pairingOpen = false;
         else if (pairingOpen) detailsOpen=false;
@@ -537,6 +540,8 @@ internal sealed partial class MainWindow : Window
 
         Canvas appearance = Panel(canvas, 808, 112, 750, 150);
         Add(appearance, Text("外观", 22, strong: true), 23, 16, 210);
+        Identify(PitAction(appearance, "界面动效 · " + MotionLook.Name(store.Settings.Motion) + "  ›", ChooseInterfaceMotion,
+            238, 14, 210, 36), "interface-motion-settings");
         Identify(PitAction(appearance, "底座动效 · " + EffectLook.Name(store.Settings.Effect) + "  ›", ChooseEffects,
             462, 14, 265, 36), "effect-settings");
         AppearanceOptions(appearance, 59, ApplyAppearance);
@@ -599,7 +604,7 @@ internal sealed partial class MainWindow : Window
     {
         Window dialog = Dialog("恢复全局默认设置", 492, 210);
         Canvas body = (Canvas)dialog.Content;
-        Add(body, Text("恢复主题、白名单总开关、省电、快捷键和全局握把反馈。各游戏的单独设置不变。", 15), 24, 70, 441, 58);
+        Add(body, Text("恢复主题、界面动效、白名单总开关、省电、快捷键和全局握把反馈。各游戏的单独设置不变。", 15), 24, 70, 441, 58);
         Add(body, Action("取消", dialog.Close), 255, 153, 90, 37);
         Add(body, Action("恢复", () =>
         {
@@ -615,9 +620,8 @@ internal sealed partial class MainWindow : Window
         if (!engine.Busy) { Banner("请先启动体感服务，等到手柄送来数据。"); return; }
         Window dialog = Dialog("60° 手持快速校准", 596, 338);
         Canvas body = (Canvas)dialog.Content;
-        Add(body, Text("1   竖握手柄，正中稳住一秒，松开扳机", 16), 26, 66, 525);
-        Add(body, Text("2   向右转约 60°，在右边停稳", 16), 26, 109, 525);
-        Add(body, Text("3   转回正中并松开扳机，再点回中", 16), 26, 152, 525);
+        var stepMotion=AddCalibrationSteps(body);
+        CockpitButton calibrationCue=null;
         var message = Text("", 14, colors.Accent);
         Add(body, message, 26, 199, 536, 56);
         bool sawCalibration = false;
@@ -650,8 +654,12 @@ internal sealed partial class MainWindow : Window
             }
             center.IsEnabled = s.Stage == 3 && s.Fresh;
             start.IsEnabled = s.Running && s.Stage is not (1 or 2);
+            PaintCalibrationMotion(stepMotion,shown,dialog);
+            PointCue(ref calibrationCue,center.IsEnabled?center:shown==0&&start.IsEnabled?start:null,
+                InterfaceCueMode(dialog),colors.Accent);
             if (sawCalibration && s.Stage == 4) dialog.Close();
         };
+        dialog.Deactivated+=(_,_)=>{foreach(var ink in stepMotion)ink.Clear();PointCue(ref calibrationCue,null,MotionLook.Off,null);};
         dialog.Closed += (_, _) => { updates.Stop(); engine.Request("cancel"); };
         dialog.Loaded += (_, _) => { message.Text = engine.State.Message; updates.Start(); };
         dialog.ShowDialog();
@@ -996,7 +1004,8 @@ internal sealed partial class MainWindow : Window
         host.PreviewKeyDown += (_, args) => { if (args.Key == Key.Escape) host.Close(); };
         if(!verifying)
         {
-            host.Loaded+=(_,_)=>CockpitPolish.Enter(body,CockpitPolish.MotionAllowed(host.IsActive,false));
+            host.Loaded+=(_,_)=>CockpitPolish.Enter(body,CanAnimateInterface(host));
+            host.Deactivated+=(_,_)=>CockpitPolish.CancelEntrance(body);
             host.Closed+=(_,_)=>CockpitPolish.CancelEntrance(body);
         }
         return host;
@@ -1033,7 +1042,7 @@ internal sealed partial class MainWindow : Window
     {
         var button = new CockpitButton
         {
-            PolishEnabled = !verifying && !chrome && !nav,
+            PolishEnabled = MotionLook.Key(store.Settings.Motion)==MotionLook.Full && (!verifying || motionFixture) && !chrome && !nav,
             Content = title,
             FontFamily = FontFamily, FontWeight = primary ? FontWeights.Bold : FontWeights.SemiBold, FontSize = nav ? 15 : 13,
             Background = primary ? colors.Solid : nav || chrome ? Brushes.Transparent : colors.Panel,

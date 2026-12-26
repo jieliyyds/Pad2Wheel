@@ -1,5 +1,6 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="clr-namespace:G7Pro">
     <ControlTemplate x:Key="ViewerTemplate" TargetType="ScrollViewer">
           <Grid Background="{TemplateBinding Background}">
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -71,6 +72,8 @@
                 <GradientStop Color="#10FFFFFF" Offset="1"/>
               </LinearGradientBrush></Border.Background>
             </Border>
+            <local:MotionInk x:Name="MotionHint" IsHitTestVisible="False"/>
+            <local:MotionInk x:Name="MotionTap" IsHitTestVisible="False"/>
             <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
           </Grid>
           <ControlTemplate.Triggers>

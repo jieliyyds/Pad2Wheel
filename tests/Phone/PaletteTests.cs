@@ -58,6 +58,15 @@ internal static partial class Verification
                 Require(after.Effect == id && after.Livery == PitPalette.Mono &&
                     (after with { Effect = original.Effect, Livery = original.Livery }) == original, "effect theme isolation");
             }
+            foreach(string mode in new[]{MotionLook.Full,MotionLook.Reduced,MotionLook.Off})
+            {
+                store.Save(original with {Motion=mode});
+                var after=new Profiles(temp).Settings;
+                Require(after.Motion==mode&&(after with{Motion=original.Motion})==original,"motion preference isolated round trip");
+            }
+            string invalid=old.Replace("\"Light\":","\"Motion\":\"unrecognized\",\"Light\":");
+            File.WriteAllText(path,invalid);
+            Require(new Profiles(temp).Settings==original&&File.ReadAllText(path)==invalid,"unknown motion mode falls back on read without rewriting");
             foreach (var retired in new[] { "pulse", "road", "wind", "rain" })
             {
                 var data = old.Replace("\"Light\":", "\"Effect\":\"" + retired + "\",\"Light\":");

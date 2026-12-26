@@ -87,6 +87,8 @@ internal sealed partial class MainWindow
         StackPanel driverStage = null;
         TextBlock observedText = null;
         var progressBars = new List<Border>();
+        Button back = null, next = null, guideFollow=null;
+        CockpitButton guideCue=null;
         OnboardingProgress Evidence() => OnboardingProgress.Read(Snapshot,inputReport.Current,Current,
             joy?.Tone == GuideDrivers.State.Ready,RoutingCleanupUnconfirmed);
         void RefreshEvidence()
@@ -98,6 +100,9 @@ internal sealed partial class MainWindow
                 progressBars[i].Background=i==step?colors.Accent:done?colors.Good:colors.Edge;
             }
             if(observedText!=null)Set(observedText,state.Detail(step));
+            Button target=step==state.NextStep && guideFollow?.IsEnabled==true?guideFollow:next;
+            PointCue(ref guideCue,configuringVJoy||checking?null:target,InterfaceCueMode(dialog),
+                target?.Foreground??colors.Accent);
         }
 
         void Follow(string label, Action perform)
@@ -107,6 +112,7 @@ internal sealed partial class MainWindow
             button.HorizontalAlignment = HorizontalAlignment.Left;
             button.Margin = new Thickness(0,0,0,9);
             content.Children.Add(button);
+            guideFollow??=button;
         }
 
         void BrowseOfficial(string url)
@@ -124,7 +130,6 @@ internal sealed partial class MainWindow
             return element;
         }
 
-        Button back = null, next = null;
         TextBlock hint = null;
         back = Button("‹  上一步",()=>{if(!configuringVJoy && step>0){step--;ShowStep();}},false,102);
         next = Button("下一步  ›",()=>{if(configuringVJoy)return;if(step==3)dialog.Close();else{step++;ShowStep();}},true,116);
@@ -307,6 +312,9 @@ internal sealed partial class MainWindow
 
         void ShowStep()
         {
+            PointCue(ref guideCue,null,MotionLook.Off,null);
+            CockpitPolish.CancelEntrance(content);
+            guideFollow=null;
             rotation.BeginAnimation(RotateTransform.AngleProperty,null);
             progress.Children.Clear();
             progressBars.Clear();
@@ -419,6 +427,7 @@ internal sealed partial class MainWindow
             next.Content = step==3 ? "完成指引" : "下一步  ›";
             AutomationProperties.SetName(next,(string)next.Content);
             RefreshEvidence();
+            CockpitPolish.Stagger(content,content.Children.OfType<FrameworkElement>(),CanAnimateInterface(dialog));
             scroller.ScrollToTop();
         }
 
@@ -504,7 +513,9 @@ internal sealed partial class MainWindow
         dialog.SourceInitialized += (_,_)=>ApplyFrame(dialog,colors.Light);
         var evidenceTimer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(500)};
         evidenceTimer.Tick+=(_,_)=>RefreshEvidence();
-        dialog.Loaded += (_,_)=>{Arrange();_ = Check();evidenceTimer.Start();};
+        dialog.Loaded += (_,_)=>{Arrange();CockpitPolish.Stagger(content,content.Children.OfType<FrameworkElement>(),CanAnimateInterface(dialog));_ = Check();evidenceTimer.Start();};
+        dialog.Activated+=(_,_)=>RefreshEvidence();
+        dialog.Deactivated+=(_,_)=>{PointCue(ref guideCue,null,MotionLook.Off,null);CockpitPolish.CancelEntrance(content);rotation.BeginAnimation(RotateTransform.AngleProperty,null);};
         dialog.ContentRendered += (_,_)=>Arrange();
         dialog.DpiChanged += (_,_)=>dialog.Dispatcher.InvokeAsync(Arrange,DispatcherPriority.Loaded);
         dialog.PreviewKeyDown += (_,args)=>{if(args.Key==Key.Escape){args.Handled=true;dialog.Close();}};
@@ -588,7 +599,7 @@ internal sealed partial class MainWindow
         var label = Text("0°  →  60°  →  0°",12,colors.Muted,digits:true,align:TextAlignment.Center);
         label.VerticalAlignment = VerticalAlignment.Bottom; label.Margin = new Thickness(0,0,0,5);
         stage.Children.Add(label);
-        if(SystemParameters.ClientAreaAnimation)
+        if(MotionLook.Key(store.Settings.Motion)==MotionLook.Full && SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast)
         {
             var motion=new DoubleAnimationUsingKeyFrames { Duration=TimeSpan.FromSeconds(5),RepeatBehavior=RepeatBehavior.Forever };
             foreach(var p in new[]{(0d,0d),(1d,0d),(2.1,60d),(3.1,60d),(4.2,0d),(5d,0d)})
