@@ -15,7 +15,31 @@ namespace G7Pro
     // Never call Windows hardware or modify a real installation in these tests.
 
     internal static class ServiceAccess { internal static void Run(params string[] args) => throw new NotSupportedException(); }
-    internal static class Diagnostics { internal static string Root => throw new NotSupportedException(); internal static void Write(string text, Exception error = null, string root = null) { } }
+    internal static class Diagnostics
+    {
+        internal static readonly string Root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "Pad2Wheel-haptic-test-"+Guid.NewGuid().ToString("N"));
+        static Diagnostics()
+        {
+            AppDomain.CurrentDomain.ProcessExit += (_,_) => { try { if (System.IO.Directory.Exists(Root)) System.IO.Directory.Delete(Root,true); } catch { } };
+        }
+        // Actual dedicated diagnostic file (read concurrently without blocking
+        // its independent background writer), never the user's real files.
+        internal static string[] HapticLines
+        {
+            get
+            {
+                try
+                {
+                    using var file = new System.IO.FileStream(System.IO.Path.Combine(Root,PhoneHapticTrace.FileName),
+                        System.IO.FileMode.Open,System.IO.FileAccess.Read,System.IO.FileShare.ReadWrite);
+                    using var reader = new System.IO.StreamReader(file);
+                    return reader.ReadToEnd().Split(Environment.NewLine,StringSplitOptions.RemoveEmptyEntries);
+                }
+                catch { return []; }
+            }
+        }
+        internal static void Write(string text, Exception error = null, string root = null) { }
+    }
 
     internal static partial class Verification
     {

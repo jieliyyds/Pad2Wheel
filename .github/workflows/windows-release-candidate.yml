@@ -121,13 +121,13 @@ jobs:
           dotnet run --project tests/Phone/PhoneTests.csproj -c Release --no-build -- --phone-wss-race
           if ($LASTEXITCODE -ne 0) { throw 'Phone WSS race regression failed' }
           dotnet run --project tests/Phone/PhoneTests.csproj -c Release --no-build -- --phone-haptics
-          if ($LASTEXITCODE -ne 0) { throw 'Android opt-in haptics / actual FH4 and WSS regression failed' }
+          if ($LASTEXITCODE -ne 0) { throw 'Android opt-in haptics / actual FH4, owned diagnostics and WSS regression failed' }
           dotnet run --project tests/Phone/PhoneTests.csproj -c Release --no-build -- --phone-full-controls
           if ($LASTEXITCODE -ne 0) { throw 'Full phone control WSS regression failed' }
           dotnet run --project tests/Phone/PhoneTests.csproj -c Release --no-build -- --phone-steering-only
           if ($LASTEXITCODE -ne 0) { throw 'Legacy steering-only WSS regression failed' }
       - name: Verify the phone full-control browser contract (candidate only)
-        if: github.ref == 'refs/heads/release/v1.3.4-phone-full-control-candidate' || github.ref == 'refs/heads/release/v1.3.4-phone-v4-unified-candidate' || github.ref == 'refs/heads/release/v1.3.4-website-first-update-candidate' || github.ref == 'refs/heads/release/v1.3.4-modern-unified-candidate' || github.ref == 'refs/heads/release/v1.3.4-original-wheel-unified-candidate'
+        if: github.ref == 'refs/heads/release/v1.3.4-phone-full-control-candidate' || github.ref == 'refs/heads/release/v1.3.4-phone-v4-unified-candidate' || github.ref == 'refs/heads/release/v1.3.4-website-first-update-candidate' || github.ref == 'refs/heads/release/v1.3.4-modern-unified-candidate' || github.ref == 'refs/heads/release/v1.3.4-original-wheel-unified-candidate' || github.ref == 'refs/heads/release/v1.3.4-phone-haptic-feedback-diagnostics-candidate'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -154,7 +154,7 @@ jobs:
           node tests/Phone/modern-hud-browser.test.cjs
           if ($LASTEXITCODE -ne 0) { throw 'Modern phone HUD six themes / 8 viewports / actual dynamic driving failed' }
           node tests/Phone/haptics-browser.test.cjs
-          if ($LASTEXITCODE -ne 0) { throw 'Phone actual Chromium opt-in haptics / 16 layouts failed' }
+          if ($LASTEXITCODE -ne 0) { throw 'Phone actual Chromium opt-in haptics, hard pre-center trial, current-scope diagnostics / 16 layouts failed' }
           $env:PHONE_GLOW_SHOTS = $env:PHONE_TOUCH_SHOTS
           node tests/Phone/heading-glow-browser.test.cjs
           if ($LASTEXITCODE -ne 0) { throw 'Feathered heading-light visual masks and six-theme layout geometry failed' }
@@ -170,9 +170,9 @@ jobs:
           node tests/Phone/theme-loopback.test.cjs
           if ($LASTEXITCODE -ne 0) { throw 'Actual browser six-theme WSS and held touch regression failed' }
           node tests/Phone/haptic-recovery-loopback.test.cjs
-          if ($LASTEXITCODE -ne 0) { throw 'Actual browser, WSS and FH4 UDP opt-in/recovery regression failed' }
+          if ($LASTEXITCODE -ne 0) { throw 'Actual browser, WSS and FH4 UDP opt-in/recovery/pre-center trial regression failed' }
           $manifest = Get-Content -LiteralPath artifacts/source-identity.json -Raw | ConvertFrom-Json
-          $manifest.automatic_tests += @('Phone full-control C# source and real loopback WSS','Phone full-control real Chromium synthetic input / touch contracts / landscape layout','WPF actual desktop theme selections through authenticated loopback status','Actual embedded browser same-WSS six-theme and held touch','Android opt-in haptics via FH4 telemetry and native browser API spy (no physical motor)','Modern abstract HUD six themes, eight viewports, real animated steering/touch and dashboard reconnect/canvas/geometry','Feathered heading-light masks across six themes / no layout authority','Real WSS + FH4-format UDP haptic recovery/queued opt-out, synthetic motor')
+          $manifest.automatic_tests += @('Phone full-control C# source and real loopback WSS','Phone full-control real Chromium synthetic input / touch contracts / landscape layout','WPF actual desktop theme selections through authenticated loopback status','Actual embedded browser same-WSS six-theme and held touch','Android opt-in haptics via FH4 telemetry, bounded 50/70ms pulses, hard pre-center 90ms test and native browser API spy (no physical motor)','Modern abstract HUD six themes, eight viewports, real animated steering/touch and dashboard reconnect/canvas/geometry','Feathered heading-light masks across six themes / no layout authority','Real WSS + FH4-format UDP haptic recovery/queued opt-out, actual isolated anonymous diagnostic file and pre-center test, synthetic motor')
           $manifest | ConvertTo-Json | Set-Content -LiteralPath artifacts/source-identity.json -Encoding utf8
       - name: Upload exact tested Windows ZIP (not public release)
         uses: actions/upload-artifact@v4

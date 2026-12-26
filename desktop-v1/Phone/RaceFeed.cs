@@ -4,11 +4,70 @@ using System.Runtime.InteropServices;
 using G7Probe;
 using System.Net;
 using System.Net.Sockets;
+using System.IO;
+using System.Text;
 
 namespace G7Pro;
 
 // One worker owns FH4 Data Out. The control loop and the phone never wait on it.
 internal sealed record RaceStatus(string State, int? Kmh = null, int? Rpm = null, int? Limit = null, int? Gear = null);
+// A dedicated background writer, three bounded overwrite-free slots, no
+// Diagnostics.Write/Sync or ThreadPool work. Only anonymous fixed-size
+// summary lines can be queued; a slow disk may discard a summary, never
+// stall the control trace, UDP receiver or either WSS loop.
+internal static class PhoneHapticTrace
+{
+    internal const string FileName = "phone-haptics-summary.txt";
+    private const int MaxBytes = 128 * 1024;
+    private static readonly string[] Pending = new string[3];
+    private static readonly AutoResetEvent Wake = new(false);
+    private static int started;
+    internal static void Write(int lane, string text)
+    {
+        if (text == null || text.Length > 384 || text.Contains('\r') || text.Contains('\n') ||
+            Interlocked.CompareExchange(ref Pending[lane], text, null) != null) return;
+        if (Interlocked.CompareExchange(ref started, 1, 0) == 0)
+        {
+            try
+            {
+                var worker = new Thread(Work) { IsBackground = true, Name = "Pad2Wheel phone haptic summary" };
+                worker.Start();
+            }
+            catch
+            {
+                Volatile.Write(ref started, 0);
+                Interlocked.Exchange(ref Pending[lane], null);
+                return;
+            }
+        }
+        Wake.Set();
+    }
+    private static void Work()
+    {
+        while (true)
+        {
+            Wake.WaitOne();
+            for (int lane = 0; lane < Pending.Length; lane++)
+            {
+                var text = Interlocked.Exchange(ref Pending[lane], null);
+                if (text == null) continue;
+                try
+                {
+                    // Same local directory, separate file and independent I/O.
+                    string folder = Diagnostics.Root;
+                    Directory.CreateDirectory(folder);
+                    string path = Path.Combine(folder, FileName);
+                    string line = $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss.fff zzz} PID={Environment.ProcessId} {text}" + Environment.NewLine;
+                    if (File.Exists(path) && new FileInfo(path).Length + Encoding.UTF8.GetByteCount(line) > MaxBytes)
+                        File.Move(path, path + ".previous", overwrite: true);
+                    File.AppendAllText(path, line);
+                }
+                catch { } // diagnostics are optional, never part of control
+            }
+        }
+    }
+}
+
 internal readonly record struct RacePacket(uint Timestamp, RaceStatus Status, float Speed = 0, float Slip = 0)
 {
     internal static bool TryRead(ReadOnlySpan<byte> data, out RacePacket value)
@@ -53,6 +112,13 @@ internal sealed class RaceFeed(int port = RaceFeed.Port) : IDisposable
     private long receivedAt, lastPoll, retryAfter;
     private uint? timestamp;
     internal long Epoch { get; private set; }
+    // Diagnostic totals only; never store a packet, vehicle identity or address.
+    internal long Received { get; private set; }
+    internal long Accepted { get; private set; }
+    internal long Paused { get; private set; }
+    internal long Rejected { get; private set; }
+    internal long Duplicate { get; private set; }
+    internal long Overflow { get; private set; }
     internal RacePacket? Latest { get; private set; }
     internal IPEndPoint Endpoint => receiver?.LocalEndPoint as IPEndPoint;
     // Only the existing UDP worker calls this; stale/replayed packets never
@@ -88,11 +154,13 @@ internal sealed class RaceFeed(int port = RaceFeed.Port) : IDisposable
             int count = 0;
             while (receiver.Poll(0, SelectMode.SelectRead))
             {
-                if (++count > 24) { Dispose(); return new("stale"); }
+                if (++count > 24) { Overflow++; Dispose(); return new("stale"); }
                 int size = receiver.Receive(buffer);
-                if (!RacePacket.TryRead(buffer.AsSpan(0, size), out var packet)) continue;
+                Received++;
+                if (!RacePacket.TryRead(buffer.AsSpan(0, size), out var packet)) { Rejected++; continue; }
                 if (packet.Status.State == "paused")
                 {
+                    Paused++;
                     if (Latest.HasValue) Epoch++;
                     Latest = null;
                     current = packet.Status;
@@ -101,7 +169,8 @@ internal sealed class RaceFeed(int port = RaceFeed.Port) : IDisposable
                     continue;
                 }
                 // A replay does not extend freshness. Signed deltas allow uint wrap.
-                if (timestamp is { } prior && unchecked((int)(packet.Timestamp - prior)) <= 0) continue;
+                if (timestamp is { } prior && unchecked((int)(packet.Timestamp - prior)) <= 0) { Duplicate++; continue; }
+                Accepted++;
                 Latest = packet;
                 current = packet.Status;
                 timestamp = packet.Timestamp;
@@ -145,6 +214,7 @@ internal sealed class RumbleEffects
     private int previousGear;
     internal int Shifts { get; private set; }
     internal int Slips { get; private set; }
+    internal long Suppressed { get; private set; }
 
     internal RumbleEffects(Action<double, double> send, Action<string> eventRaised = null)
     { this.send = send; this.eventRaised = eventRaised; }
@@ -174,7 +244,8 @@ internal sealed class RumbleEffects
         previousGear = frame.Status.Gear.Value;
         latest = now;
         hadData = true;
-        if (frame.Speed < 3) { StopPulse(); slipping = false; return; }
+        bool slipCandidate = !slipping && frame.Slip > 1.15f;
+        if (frame.Speed < 3) { if (shift || slipCandidate) Suppressed++; StopPulse(); slipping = false; return; }
 
         if (frame.Slip < 0.95f) slipping = false;
         if (shift && now >= nextShift)
@@ -192,6 +263,7 @@ internal sealed class RumbleEffects
             Slips++;
             eventRaised?.Invoke("slip");
         }
+        else if (shift || slipCandidate) Suppressed++;
     }
 
     internal void Tick(long now)
@@ -225,6 +297,7 @@ internal sealed class RumbleEffects
 // One latest, ephemeral event. Sequence and subscription generation never
 // belong to the IMU/touch input protocol. No queue or replay.
 internal sealed record PhoneHapticEvent(long Generation, long Sequence, string Kind, long At);
+internal sealed record PhoneHapticReportScope(long Request, long Owner, long Generation);
 internal readonly record struct PhoneHapticStatus(bool Ready, PhoneHapticEvent Event, int AgeMs, bool Revoked = false, bool Resumable = false);
 
 // The physical target must match the slot already bound by the input mixer.
@@ -247,7 +320,7 @@ internal sealed class RaceHub(int port = RaceFeed.Port, Func<int> soleSlot = nul
         lock (hapticClaimGate)
         {
             if (owner < hapticNewestOwner) return 0;
-            hapticNewestOwner = owner;
+            Volatile.Write(ref hapticNewestOwner, owner);
             var gen = ++hapticGenerationCounter;
             Volatile.Write(ref hapticGeneration, gen);
             return gen;
@@ -261,6 +334,16 @@ internal sealed class RaceHub(int port = RaceFeed.Port, Func<int> soleSlot = nul
                 Volatile.Write(ref hapticGeneration, 0);
         }
     }
+    // Immutable scope handed across threads; no read of mutable Demand
+    // from the receive loop, and no acceptance based on its last status alone.
+    internal bool IsCurrentReportScope(PhoneHapticReportScope scope)
+    {
+        if (scope == null || scope.Generation == 0) return false;
+        long current = Volatile.Read(ref hapticGeneration);
+        return scope.Generation == current && scope.Owner == Volatile.Read(ref hapticNewestOwner) &&
+            current != Volatile.Read(ref hapticRevokedGeneration) &&
+            current == Volatile.Read(ref hapticGeneration);
+    }
     private volatile PhoneHapticEvent latestHaptic;
     internal bool Armed => slot >= 0;
     private string Identify(int index) => (identify ?? GripTarget.Signature)(index);
@@ -271,6 +354,7 @@ internal sealed class RaceHub(int port = RaceFeed.Port, Func<int> soleSlot = nul
         private readonly long owner = Interlocked.Increment(ref hub.hapticOwnerCounter);
         private bool subscribed, haptics;
         private long request, generation;
+        private PhoneHapticReportScope reportScope;
         internal RaceStatus Read(bool enabled, bool phoneHaptics = false, long hapticRequest = 0)
         {
             bool demand = enabled || phoneHaptics;
@@ -285,12 +369,17 @@ internal sealed class RaceHub(int port = RaceFeed.Port, Func<int> soleSlot = nul
                     Interlocked.Add(ref hub.hapticSubscribers, phoneHaptics ? 1 : -1);
                 request = hapticRequest;
                 haptics = phoneHaptics;
-                if (phoneHaptics) generation = hub.ClaimHaptic(owner);
-                else { hub.ReleaseHaptic(owner, generation); generation = 0; }
+                if (phoneHaptics)
+                {
+                    generation = hub.ClaimHaptic(owner);
+                    reportScope = generation == 0 ? null : new(request, owner, generation);
+                }
+                else { hub.ReleaseHaptic(owner, generation); generation = 0; reportScope = null; }
             }
             return enabled ? hub.status : null;
         }
         internal string HapticSource => haptics ? hub.status.State : "off";
+        internal PhoneHapticReportScope HapticReport => hub.IsCurrentReportScope(reportScope) ? reportScope : null;
         internal PhoneHapticStatus Haptics(Telemetry view, long now)
         {
             if (!haptics) return default;
@@ -386,6 +475,7 @@ internal sealed class RaceHub(int port = RaceFeed.Port, Func<int> soleSlot = nul
             latestHaptic = null;
             Volatile.Write(ref hapticReadyGeneration, 0);
         }
+        long hapticLogAt = 0;
         try
         {
             while (!token.IsCancellationRequested)
@@ -435,6 +525,14 @@ internal sealed class RaceHub(int port = RaceFeed.Port, Func<int> soleSlot = nul
                             phoneEffects.Feed(phonePacket, phoneLastAt);
                             phoneObserved = phonePacket.Timestamp;
                         }
+                    }
+                    if (Volatile.Read(ref hapticSubscribers) > 0 &&
+                        (hapticLogAt == 0 || Frame.Seconds(now, hapticLogAt) >= 5))
+                    {
+                        hapticLogAt = now;
+                        PhoneHapticTrace.Write(0, $"FH4 phone haptics udp received={receiver.Received} accepted={receiver.Accepted} paused={receiver.Paused} " +
+                            $"rejected={receiver.Rejected} duplicate={receiver.Duplicate} overflow={receiver.Overflow} " +
+                            $"shift={phoneEffects.Shifts} slip={phoneEffects.Slips} suppressedSamples={phoneEffects.Suppressed}");
                     }
                     if (port == 0) endpoint = receiver.Endpoint;
                     if (active >= 0 && Safe(view, now) && receiver.Latest is { } packet)

@@ -533,11 +533,71 @@ let hapticFeature=false,hapticOn=false,hapticReady=false,hapticRequested=false,h
 let hapticScope=null,hapticIntentScope=null,hapticRetryAfter=0,hapticDisablePending=false,hapticDisableAfter=0,hapticWait='等待FH4';
 let hapticLastPulse=-Infinity,hapticHistory=[],hapticHint='',hapticEchoBase=null,hapticLatestEcho=0;
 const HAPTIC_MIN_INTERVAL=350,HAPTIC_WINDOW=4000,HAPTIC_BUDGET=120,HAPTIC_TTL=150;
-const HAPTIC_PULSES={shift:24,slip:40};
+// Two distinguishable pulses share the original 120ms/4s budget.
+const HAPTIC_PULSES={shift:50,slip:70},HAPTIC_TEST=90;
+let hapticTrialAllowed=false,hapticQuietSince=null,hapticQuietAt=null,hapticQuietSample=null,hapticTestUntil=0,hapticOffLabel='';
+let hapticDiagSeq=0,hapticDiagAfter=0,hapticDiagLastEvent=0,hapticDiag=[0,0,0,0,0,0,0]; // events,suppressed,calls,accepted,rejected,trialCalls,trialAccepted
+function hapticTrialSafe(){
+  const now=performance.now();
+  if(!hapticFeature||!hapticSupported||!hapticTrialAllowed||!hapticFreshTransport()||
+    now-lastStatus>=100||now-lastMotion>=100||hapticQuietSince==null||hapticQuietAt==null||now-hapticQuietAt>=100||now-hapticQuietSince<300||pending)return false;
+  if(!touch)return true;
+  const v=touchValues();
+  return !touchWasLive&&!touchQueueReleased&&touchInitialSent&&touchLastSent!=null&&now-touchLastSent<150&&
+    touchLayoutStable()&&!touchGeometryChanged()&&touchContacts.size===0&&touchPulses.size===0&&
+    !v.gas&&!v.brake&&!v.keys;
+}
+function hapticCancelTrial(){
+  if(hapticTestUntil>performance.now())try{navigator.vibrate(0)}catch{}
+  hapticTestUntil=0;
+}
+function hapticMotionBreak(){
+  hapticQuietSince=hapticQuietAt=hapticQuietSample=null;
+  hapticCancelTrial();
+}
+function hapticObserveMotion(x,y,z,g,t,now,age){
+  if(!hapticFeature)return;
+  const quiet=Math.hypot(x,y,z)<5&&Math.hypot(g.x,g.y,g.z)>=8.4&&Math.hypot(g.x,g.y,g.z)<=11.3&&
+    Math.hypot(g.x,g.y)>5.5&&age>=0&&age<100;
+  if(!quiet||(hapticQuietAt!=null&&(now-hapticQuietAt>=100||t-hapticQuietSample>=100)))hapticMotionBreak();
+  if(!quiet)return;
+  if(hapticQuietSince==null)hapticQuietSince=now;
+  hapticQuietAt=now;hapticQuietSample=t;
+}
+function hapticBudget(duration){
+  const now=performance.now();
+  hapticHistory=hapticHistory.filter(x=>now-(x.at+x.duration)<HAPTIC_WINDOW);
+  return now-hapticLastPulse>=HAPTIC_MIN_INTERVAL&&
+    hapticHistory.reduce((sum,x)=>sum+x.duration,0)+duration<=HAPTIC_BUDGET;
+}
+function hapticPulse(duration,trial=false){
+  if(!hapticBudget(duration))return 'limited';
+  const now=performance.now();
+  // Even an API refusal consumes this attempt's conservative budget.
+  hapticLastPulse=now;hapticHistory.push({at:now,duration});
+  if(trial)hapticDiag[5]++;else {hapticDiag[1]--;hapticDiag[2]++}
+  let accepted=false;
+  try{accepted=navigator.vibrate(duration)===true}catch{}
+  if(trial){if(accepted){hapticDiag[6]++;hapticTestUntil=now+duration}}
+  else if(accepted)hapticDiag[3]++;else hapticDiag[4]++;
+  return accepted?'accepted':'rejected';
+}
+function hapticReport(m,terminal=false){
+  const now=performance.now(),h=m?.haptics;
+  if(!hapticOn||!hapticRequested||!hapticFeature||h?.request!==hapticRequest||
+    h.enabled!==true||h.revoked===true||(!terminal&&now<hapticDiagAfter))return;
+  // No retry queue: each 5s slot is simply dropped if input/transport is busy.
+  hapticDiagAfter=now+5000;
+  if(!hapticFreshTransport()||pending||!Number.isFinite(ws.bufferedAmount)||ws.bufferedAmount<0||ws.bufferedAmount>64||
+    (touch&&(!touchInitialSent||touchQueueReleased||touchLastSent==null||now-touchLastSent>=150))||
+    hapticDiag.some(n=>!Number.isSafeInteger(n)||n<0||n>1000000))return;
+  const id=hapticDiagSeq+1;if(!Number.isSafeInteger(id))return;
+  try{if(send([echo,3,hapticRequest,2,id,...hapticDiag,terminal?1:0]))hapticDiagSeq=id}catch{}
+}
 function hapticPaint(){
-  const label=!hapticSupported?'震动不可用':hapticOn?(hapticReady?'震动开':hapticWait):'震动关';
+  const label=!hapticSupported?'震动不可用':hapticOn?(hapticReady?'震动开':hapticWait):(hapticOffLabel||(hapticTrialSafe()?'试震开启':'震动关'));
   const title=!hapticSupported?'此浏览器不支持安卓网页震动；iPhone 网页震动不可用。':
-    hapticHint||'仅 FH4 有效游戏遥测的短震；可能干扰手机陀螺仪，可随时关闭。';
+    hapticHint||(label==='试震开启'?'当前尚未回中且手机已停稳：点击立即本地试震最多90毫秒并开启；不代表游戏事件。':'仅 FH4 真实换挡与打滑的短震；刹车和撞击暂不触发。');
   for(const b of hapticButtons){
     if(b.hidden===hapticFeature)b.hidden=!hapticFeature;
     if(b.disabled===hapticSupported)b.disabled=!hapticSupported;
@@ -574,6 +634,7 @@ function hapticTryDisable(){
 }
 function hapticPause(notify=false,hint='已暂停；等待当前驾驶与 FH4 数据恢复。',label='震动暂停'){
   const wasRequested=hapticRequested,wasReady=hapticReady;
+  hapticCancelTrial();hapticTrialAllowed=false;
   if(hapticSupported&&(wasRequested||wasReady))try{navigator.vibrate(0)}catch{}
   hapticRequested=false;hapticReady=false;hapticLastEvent=0;
   if(wasRequested||wasReady){
@@ -597,6 +658,7 @@ function hapticLocalReady(m){
 function hapticStop(notify=false,hint=''){
   hapticPause(notify);
   hapticOn=false;hapticIntentScope=null;hapticWait='等待FH4';hapticHint=hint;
+  if(hint.includes('系统')||hint.includes('不可用'))hapticOffLabel='震动受限';
   hapticPaint();
 }
 function hapticSession(allowed,scope=null,preserve=false){
@@ -607,7 +669,8 @@ function hapticSession(allowed,scope=null,preserve=false){
   hapticFeature=allowed===true;hapticScope=scope;
   hapticOn=!!hapticIntentScope&&hapticSupported;
   hapticRequest=0;hapticRequested=false;hapticRemotePossible=false;hapticDisablePending=false;hapticDisableAfter=0;hapticReady=false;hapticLastEvent=0;
-  hapticEchoBase=null;hapticLatestEcho=0;
+  hapticEchoBase=null;hapticLatestEcho=0;hapticTrialAllowed=false;hapticQuietSince=hapticQuietAt=hapticQuietSample=null;hapticOffLabel='';
+  hapticDiagSeq=hapticDiagAfter=hapticDiagLastEvent=0;hapticDiag=[0,0,0,0,0,0,0];
   if(hapticOn){hapticWait='震动暂停';hapticHint='已启用；重新回中并等待 FH4 实时驾驶数据。'}
   hapticPaint();
 }
@@ -618,7 +681,7 @@ function hapticRequestEnable(){
     hapticRetryAfter=performance.now()+HAPTIC_MIN_INTERVAL;
     hapticWait='震动暂停';hapticHint='网络忙；等待安全恢复。';hapticPaint();return false;
   }
-  hapticRequested=true;hapticReady=false;hapticLastEvent=0;
+  hapticRequested=true;hapticReady=false;hapticLastEvent=0;hapticDiagLastEvent=0;
   hapticWait='等待FH4';hapticHint='已启用 · 等待 FH4 实时数据及有效转向。';hapticPaint();
   return true;
 }
@@ -626,13 +689,23 @@ function hapticClick(event){
   // A DOM-dispatched click is never consent/default-on.
   if(!event.isTrusted||!hapticFeature||!hapticSupported||!hapticScope||
     navigator.userActivation?.hasBeenActive===false)return;
-  if(hapticOn){hapticStop(true,'已关闭；可手动开启。');return}
+  if(hapticOn){hapticOffLabel='';hapticStop(true,'已关闭；可手动开启。');return}
+  const shown=event.currentTarget?.textContent;
+  const askedTrial=['试震开启','稍后试震','未停稳'].includes(shown)||(shown==='震动受限'&&hapticTrialSafe());hapticOffLabel='';
+  if(askedTrial&&!hapticTrialSafe()){
+    hapticOffLabel='未停稳';hapticHint='驾驶输出或运动状态变化，未执行试震。停稳后可重试。';hapticPaint();return;
+  }
   if(!hapticFreshTransport()){hapticHint='请先建立当前手机转向连接。';hapticPaint();return}
   try{
     if(!navigator.vibrate(0)){hapticStop(false,'浏览器或系统暂不允许震动。');return}
   }catch{hapticStop(false,'浏览器或系统暂不允许震动。');return}
+  if(askedTrial){
+    const result=hapticPulse(HAPTIC_TEST,true);
+    if(result==='limited'){hapticOffLabel='稍后试震';hapticHint='当前短震预算已用完，请稍后手动点击；没有排队。';hapticPaint();return}
+    if(result==='rejected'){hapticStop(false,'浏览器或系统拒绝本地试震。');return}
+  }
   hapticOn=true;hapticIntentScope=hapticScope;hapticWait='等待FH4';
-  hapticHint='已启用 · 等待 FH4 实时数据及有效转向。';hapticPaint();
+  hapticHint=askedTrial?'本地试震请求已提交；是否真实震动以触感为准。等待 FH4 游戏事件。':'已启用 · 等待 FH4 实时数据及有效转向。';hapticPaint();
   // Allow the first explicit request to start the existing UDP demand even
   // before the game begins. No pulse is eligible until the real live gate.
   hapticRequestEnable();
@@ -652,13 +725,28 @@ function hapticStatus(m){
   hapticEchoBase=hapticEchoBase===null?offset:Math.min(hapticEchoBase,offset);
   const excess=Math.max(0,offset-hapticEchoBase);
   const h=m?.haptics;
+  hapticTrialAllowed=h?.testAllowed===true&&excess<50&&Number.isFinite(m.ping)&&m.ping>=0&&m.ping+excess<100&&
+    hapticFreshTransport()&&m.live!==true&&(m.stage===undefined?m.steeringState!=="centered":m.stage===3&&m.ready===false);
+  if(hapticTestUntil>arrival&&!hapticTrialSafe())hapticCancelTrial();
+  // Temporary trial errors cannot trap the ordinary OFF control after the
+  // user explicitly centers. This changes presentation only, never intent.
+  if(!hapticOn&&(hapticOffLabel==='未停稳'||hapticOffLabel==='稍后试震')){
+    const normalStage=m.stage===4||m.live===true||['centered','paused','stopped'].includes(m.steeringState);
+    if(normalStage||(hapticTrialSafe()&&(hapticOffLabel==='未停稳'||hapticBudget(HAPTIC_TEST)))){
+      hapticOffLabel='';hapticHint='';
+    }
+  }
+  // Count one distinct current-request event. By default it is suppressed;
+  // a real API attempt reclassifies it exactly once. No raw data recorded.
+  const freshEvent=hapticOn&&hapticRequested&&h?.request===hapticRequest&&Number.isSafeInteger(h.seq)&&h.seq>hapticDiagLastEvent&&h.seq>0;
+  if(freshEvent){hapticDiagLastEvent=h.seq;hapticDiag[0]++;hapticDiag[1]++}
   if(hapticOn&&hapticRemotePossible&&h?.request===hapticRequest&&h.revoked===true&&h.resumable!==true){
     hapticStop(false,'震动会话归属已改变；请手动重新开启。');
   }
   // Also service a failed OFF while the local preference is already off.
   // Status runs after the current touch/center state has processed its zero.
   hapticTryDisable();
-  if(!hapticOn)return;
+  if(!hapticOn){hapticPaint();return}
   if(!hapticFreshTransport()||pending||(touch&&(touchQueueReleased||!touchLayoutStable()||touchGeometryChanged()))){hapticPause(false);return}
   const localReady=hapticLocalReady(m);
   if(!h||typeof h.eligible!=='boolean'){hapticStop(false,'电脑未确认震动权限；请手动重新开启。');return}
@@ -689,19 +777,13 @@ function hapticStatus(m){
     return;
   }
   if(!hapticReady){hapticReady=true;hapticHint='已收到 FH4 实时数据 · 换挡/打滑短震；可随时关闭。';hapticPaint()}
-  if(!Number.isSafeInteger(h.seq)||h.seq<=0||h.seq<=hapticLastEvent)return;
+  if(!freshEvent||h.seq<=hapticLastEvent)return;
   hapticLastEvent=h.seq;
   const duration=Object.prototype.hasOwnProperty.call(HAPTIC_PULSES,h.kind)?HAPTIC_PULSES[h.kind]:0;
   if(!duration||!Number.isFinite(h.ageMs)||h.ageMs<0||h.ageMs>=100||
     !Number.isFinite(m.ping)||m.ping<0||h.ageMs+m.ping+excess>=HAPTIC_TTL)return;
-  const now=performance.now();
-  hapticHistory=hapticHistory.filter(x=>now-(x.at+x.duration)<HAPTIC_WINDOW);
-  if(now-hapticLastPulse<HAPTIC_MIN_INTERVAL||
-    hapticHistory.reduce((sum,x)=>sum+x.duration,0)+duration>HAPTIC_BUDGET)return;
-  try{
-    if(!navigator.vibrate(duration)){hapticStop(true,'系统未确认震动；请手动重新开启。');return}
-  }catch{hapticStop(true,'震动不可用；请手动重新开启。');return}
-  hapticLastPulse=now;hapticHistory.push({at:now,duration});
+  const outcome=hapticPulse(duration,false);
+  if(outcome==='rejected'){hapticReport(m,true);hapticStop(true,'系统未确认震动；请手动重新开启。');}
 }
 window.addEventListener('blur',()=>hapticPause(!touch,'失去焦点；等待安全恢复。'));
 window.addEventListener('orientationchange',()=>hapticPause(!touch,'屏幕方向变化；等待安全恢复。'));
@@ -1231,6 +1313,7 @@ function touchDown(e,kind,target,mask=0){
   if(!Number.isInteger(e.pointerId)||touchContacts.has(e.pointerId))return;
   if(Array.from(touchContacts.values()).some(p=>p.target===target))return;
   if(kind==='key'&&touchPulses.has(mask))return;
+  hapticCancelTrial();
   e.preventDefault();
   const p={id:e.pointerId,kind,target,mask,start:performance.now(),value:0};
   if(kind!=='key')p.value=touchPedalValue(e,p);
@@ -1345,15 +1428,16 @@ function send(a){
 }
 function measure(e){
   const r=e.rotationRate,g=e.accelerationIncludingGravity;
-  if(!r || !g || ![r.alpha,r.beta,r.gamma,g.x,g.y,g.z].every(Number.isFinite))return;
+  if(!r || !g || ![r.alpha,r.beta,r.gamma,g.x,g.y,g.z].every(Number.isFinite)){if(hapticFeature)hapticMotionBreak();return}
   const t=e.timeStamp;
-  if(!Number.isFinite(t) || t<0 || (last && t<=last))return;
+  if(!Number.isFinite(t) || t<0 || (last && t<=last)){if(hapticFeature)hapticMotionBreak();return}
   // Pure handheld driving begins in acknowledged landscape. While the
   // initial portrait view waits, observe sensor health but do not offer an
   // IMU frame that could allow the desktop to center an upright phone.
   // After motion has begun, entering portrait invalidates that stream.
   // Other phone arrangements retain their original IMU behavior.
   if(touchHandheldRange===180&&(!touchLandscape()||touchOrientationChanged())){
+    if(hapticFeature)hapticMotionBreak();
     if(last&&(!touchLandscape()||touchLayoutCentered||touchLayoutReady||touchContacts.size||touchPulses.size)){
       reset('屏幕方向变化，请横持手机、重新连接并回中。',4210,touchOrientationChanged()?'screen-orientation':'layout-unusable');return;
     }
@@ -1370,6 +1454,7 @@ function measure(e){
   // Browser dispatch age only, never mix the handset and PC clocks.
   const age=lastMotion-t;
   if(age>=250){reset('运动事件积压，请保持网页在前台并重新连接。',4206);return}
+  hapticObserveMotion(x,y,z,g,t,lastMotion,age);
   send([echo,++seq,t,angle,x,y,z,g.x,g.y,g.z,age<0?-1:age])
 }
 function updatePedal(name,value,available){
@@ -1433,6 +1518,7 @@ function notifyPress(code){
 }
 $('center').onclick=()=>{
   if(pending || $('center').disabled || (!dashboard&&!touch))return;
+  hapticCancelTrial();
   const id=++centerSeq;
   if(!send([echo,1,id])){notifyPress('busy');return}
   pending=id;sentAt=performance.now();notice='';hapticLocalFault();
@@ -1512,7 +1598,7 @@ $('connect').onclick=async()=>{
     if(awaitingProbe)return;
     syncSince=0;
     if(!dashboard&&!touch){
-      hapticStatus(m);
+      hapticStatus(m);hapticReport(m);
       // No wheel, pedals, game telemetry or remote button when assigned only to steering.
       const caption=steeringCaptions[m.steeringState] || '手机转向已连接 · 状态见电脑';
       $('msg').textContent=m.running?caption:'已连接 · 请在电脑首页启动';return
@@ -1534,7 +1620,7 @@ $('connect').onclick=async()=>{
     $('stats').textContent=m.hz+' Hz  ·  往返 '+(m.ping<0?'—':m.ping)+' ms';
     if(pose!=null){poseAngle=pose;updateLevel()}
     if(touch){touchStatus(m);if(active&&touch)updateTouchDisplay(m,pose)}
-    if(active)hapticStatus(m);
+    if(active){hapticStatus(m);hapticReport(m)}
   }
 };
 document.addEventListener('visibilitychange',()=>{if(document.hidden && ws)reset('页面已切到后台，请重新连接并回中。',4201)});

@@ -60,7 +60,7 @@ internal static partial class Verification
                 Volatile.Write(ref snapshot, new Telemetry("fixture", drive.Stage, true,
                     drive.MaySend(fresh, pad) && (!haptics || gameLive), fresh, drive.Angle, pad.Throttle, pad.Brake, FrameAt: drive.Latest.At, Preview: drive.Preview,
                     Game: haptics ? "fh4" : null, Foreground: haptics && gameLive ? "ForzaHorizon4.exe" : null, PadReady: haptics,
-                    CenterHint: drive.CenterGate(fresh, pad), CenterEpoch: drive.CenterEpoch));
+                    CenterHint: drive.CenterGate(fresh, pad), CenterEpoch: drive.CenterEpoch, Recenter: haptics && drive.Recenter, ResumePending: haptics && drive.ResumePending));
                 if (haptics && dataEnabled && raceHub.Endpoint is { } endpoint &&
                     Frame.Seconds(now, packetAt) >= .033)
                 {

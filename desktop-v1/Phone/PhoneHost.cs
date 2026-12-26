@@ -196,6 +196,7 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
         internal void SetHaptic(long id, bool enabled) => haptic = new(id, enabled);
         internal void StopHaptic() => haptic = new(haptic.Id, false);
         internal long SentMs, HoldAt, ResumeAfter, ProbeMs;
+        internal PhoneHapticReportScope HapticReportScope;
         internal long LastSent => Volatile.Read(ref SentMs);
         internal long Hold => Volatile.Read(ref HoldAt);
         internal long Gate => Volatile.Read(ref ResumeAfter);
@@ -315,7 +316,7 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
             send = SendDashboard(socket, producerStop.Token, feedback, () => Volatile.Read(ref press));
             long lastSeq = 0, lastControlSeq = 0;
             double lastTime = -1, lastAngle = 0;
-            long lastCenter = 0, lastEcho = 0, lastId = 0, lastHapticId = 0, lastHapticEnable = 0;
+            long lastCenter = 0, lastEcho = 0, lastId = 0, lastHapticId = 0, lastHapticEnable = 0, lastHapticReport = 0, lastHapticReportAt = 0, lastTerminalHapticRequest = 0, lastTerminalReportAt = 0;
             while (socket.State == WebSocketState.Open)
             {
                 token.Token.ThrowIfCancellationRequested();
@@ -360,6 +361,32 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
                 // An 11-field IMU packet may legitimately have sequence 3.
                 if (packet[1] == 3 && packet.Length != 11)
                 {
+                    // Optional bounded diagnostic totals, never an input or
+                    // keepalive. Invalid diagnostics do not change haptics.
+                    if (packet.Length >= 4 && packet[3] == 2)
+                    {
+                        var hr = feedback.Haptic;
+                        var reportScope = Volatile.Read(ref feedback.HapticReportScope);
+                        if (steering && raceHub != null && hr.Enabled &&
+                            packet.Length == 13 && Integer(packet[0], 1, 9007199254740991L) && Integer(packet[2], 1, 9007199254740991L) && packet[2] == hr.Id &&
+                            hr.Id == reportScope?.Request &&
+                            Integer(packet[4], 1, 9007199254740991L) && packet[4] > lastHapticReport &&
+                            Enumerable.Range(5, 7).All(i => Integer(packet[i], 0, 1000000)) &&
+                            packet[5] == packet[6] + packet[7] && packet[7] == packet[8] + packet[9] && packet[11] <= packet[10] && Integer(packet[12], 0, 1) &&
+                            feedback.Hold == 0 && echo > 0 && echo >= lastEcho && ahead >= -1 && ahead < 250 && echo <= feedback.LastSent &&
+                            (packet[12] == 0
+                                ? lastHapticReportAt == 0 || Frame.Seconds(now, lastHapticReportAt) >= 4.5
+                                : packet[9] > 0 && hr.Id != lastTerminalHapticRequest &&
+                                  (lastTerminalReportAt == 0 || Frame.Seconds(now, lastTerminalReportAt) >= .35)) &&
+                            raceHub.IsCurrentReportScope(reportScope))
+                        {
+                            lastHapticReport = (long)packet[4]; lastHapticReportAt = now;
+                            if (packet[12] == 1) { lastTerminalHapticRequest = hr.Id; lastTerminalReportAt = now; }
+                            PhoneHapticTrace.Write(1, $"FH4 phone haptics browser events={(long)packet[5]} suppressed={(long)packet[6]} calls={(long)packet[7]} " +
+                                $"apiAccepted={(long)packet[8]} apiRejected={(long)packet[9]} trialCalls={(long)packet[10]} trialApiAccepted={(long)packet[11]}");
+                        }
+                        continue;
+                    }
                     if (!steering || raceHub == null || packet.Length != 4 ||
                         !Integer(packet[2], 1, 9007199254740991L) || !Integer(packet[3], 0, 1))
                     { feedback.StopHaptic(); continue; }
@@ -554,6 +581,7 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
     {
         using var demand = raceHub?.Dashboard();
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(50));
+        long lastHapticSent = 0, hapticSentCount = 0, lastHapticTrace = 0;
         do
         {
             token.ThrowIfCancellationRequested();
@@ -572,10 +600,19 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
             bool phoneMotionFresh = phoneMotion is { } current && current.At >= feedback.Gate &&
                 Frame.Seconds(now, current.At) is >= 0 and < .20;
             bool phoneEligible = hold == 0 && phoneMotionFresh && RaceHub.PhoneHapticSafe(view, now);
+            // Stage 3/recenter is a hard output gate that only an explicit
+            // successful center can leave. A temporarily paused Stage 4 is
+            // NOT test-eligible. Browser adds continuous stillness/no contact.
+            bool testAllowed = hold == 0 && phoneMotionFresh && phoneMotion is { } rest && rest.Gyro.Length < 5 &&
+                rest.Gravity.Length is >= 8.4 and <= 11.3 && view.Running && view.Stage == 3 && view.Recenter &&
+                !view.ResumePending && !view.Live && view.Fresh && view.PadReady && view.CenterHint == "ready" &&
+                !view.Ambiguous && view.FrameAt > 0 && Frame.Seconds(now, view.FrameAt) is >= 0 and < .20 &&
+                view.Throttle == 0 && view.Brake == 0 && view.Buttons == 0;
+            Volatile.Write(ref feedback.HapticReportScope, wantsHaptic ? demand?.HapticReport : null);
             var phoneEffect = wantsHaptic && phoneMotionFresh ? demand?.Haptics(view, now) ?? default : default;
             var haptics = steering && raceHub != null ? new
             {
-                request = haptic.Id, enabled = wantsHaptic, eligible = phoneEligible, source = demand?.HapticSource ?? "off",
+                request = haptic.Id, enabled = wantsHaptic, eligible = phoneEligible, testAllowed, source = demand?.HapticSource ?? "off",
                 ready = phoneEligible && wantsHaptic && phoneEffect.Ready, revoked = phoneEffect.Revoked, resumable = phoneEffect.Resumable,
                 seq = phoneEffect.Event?.Sequence, kind = phoneEffect.Event?.Kind,
                 ageMs = phoneEffect.Event != null ? (int?)phoneEffect.AgeMs : null
@@ -604,6 +641,15 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
             // Cancelling a pending SendAsync also aborts the socket in .NET.
             // The owner bounds the drain and aborts only if it cannot finish.
             await socket.SendAsync(bytes, WebSocketMessageType.Text, true, CancellationToken.None);
+            if (wantsHaptic && phoneEligible && phoneEffect.Ready && phoneEffect.Event is { } sentEffect && sentEffect.Sequence > lastHapticSent)
+            {
+                lastHapticSent = sentEffect.Sequence; hapticSentCount++;
+            }
+            if (wantsHaptic && (lastHapticTrace == 0 || Frame.Seconds(now, lastHapticTrace) >= 5))
+            {
+                lastHapticTrace = now;
+                PhoneHapticTrace.Write(2, $"FH4 phone haptics WSS sentUnique={hapticSentCount} eligible={phoneEligible} ready={phoneEffect.Ready} source={demand?.HapticSource ?? "off"}");
+            }
         } while (await timer.WaitForNextTickAsync(token));
     }
 }

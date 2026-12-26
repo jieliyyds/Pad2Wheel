@@ -14,6 +14,15 @@ internal static partial class Verification
     // Synthetic packets on self-owned loopback. No hardware, game or motor.
     private static async Task TestPhoneHaptics()
     {
+        // The independent writer must roll its own bounded file; no shared
+        // Diagnostics.Write stub and no Windows/real user installation.
+        System.IO.Directory.CreateDirectory(Diagnostics.Root);
+        string summaryPath = System.IO.Path.Combine(Diagnostics.Root, PhoneHapticTrace.FileName);
+        System.IO.File.WriteAllText(summaryPath, new string('x',128*1024-5));
+        PhoneHapticTrace.Write(0,"FH4 phone haptics fixture bounded rollover");
+        Require(SpinWait.SpinUntil(()=>Diagnostics.HapticLines.Any(x=>x.Contains("fixture bounded rollover")),1000)&&
+            System.IO.File.Exists(summaryPath+".previous")&&new System.IO.FileInfo(summaryPath).Length<=128*1024,
+            "dedicated actual summary file rolls independently at 128KiB");
         var sample = new RacePacket(1,new RaceStatus("live",80,2000,6000,3),20,1.3f);
         var kinds = new List<string>();
         var effect = new RumbleEffects((_,_)=>{}, kind=>kinds.Add(kind));
@@ -130,11 +139,36 @@ internal static partial class Verification
             var shift=await Status(h=>On(h,1)&&EventId(h)>0);
             long eventId=EventId(shift);
             Require(shift.GetProperty("kind").GetString()=="shift"&&shift.GetProperty("ageMs").GetInt32()<100,"actual FH4 shift event, bounded age");
+            // Actual authenticated optional diagnostic branch. It must not
+            // renew either input lease, or be accepted from a different request.
+            Require(SpinWait.SpinUntil(()=>host.Input.Diagnostic?.Sequence==seq,1000),"drain already queued ordinary motion before diagnostic lease check");
+            long beforeDiag=host.Input.Diagnostic.Value.Sequence;
+            await Send($"[{echo},3,1,2,1,4,2,2,2,0,1,1,0]");
+            Require(SpinWait.SpinUntil(()=>Diagnostics.HapticLines.Any(x=>x.Contains("browser events=4 suppressed=2 calls=2 apiAccepted=2",StringComparison.Ordinal)),1000),
+                "authenticated current-generation anonymous counters reach existing trace sink");
+            Require(host.Input.Diagnostic.Value.Sequence==beforeDiag,"diagnostic report cannot renew IMU");
+            int reports=Diagnostics.HapticLines.Count(x=>x.Contains("browser events="));
+            await Send($"[{echo},3,2,2,2,4,0,4,4,0,0,0,0]"); // wrong request
+            await Send($"[{echo},3,1,2,3,4,2,2,2,2,0,0,0]"); // invalid totals
+            await Send($"[{echo},3,1,2,4,4,2,2,2,0,1,1,0]"); // rate limited
+            // A separately throttled terminal rejection can be recorded
+            // before the actual OFF even when the regular report just ran.
+            await Send($"[{echo},3,1,2,5,5,2,3,2,1,1,1,1]");
+            Require(SpinWait.SpinUntil(()=>Diagnostics.HapticLines.Any(x=>x.Contains("browser events=5 suppressed=2 calls=3 apiAccepted=2 apiRejected=1")),1000),
+                "terminal API rejection is distinct from ordinary accepted pulses");
+            Require(Diagnostics.HapticLines.Count(x=>x.Contains("browser events="))==reports+1,
+                "wrong generation, malformed and rate-excess report ignored");
             Packet(102,5,.8f); // duplicate game timestamp; cannot create event
             for(int i=0;i<2;i++){var h=await Status(x=>true);Require(EventId(h)==0||EventId(h)==eventId,"duplicate FH4 frame ignored");}
             Volatile.Write(ref current,valid with {Live=false});
             var lost=await Status(h=>h.GetProperty("revoked").GetBoolean());
             Require(!Ready(lost)&&EventId(lost)==0&&lost.GetProperty("resumable").GetBoolean()&&!lost.GetProperty("eligible").GetBoolean(),"loss revokes this generation; only same owner may safely request a replacement");
+            int beforeRevokedReport=Diagnostics.HapticLines.Count(x=>x.Contains("browser events="));
+            await Send($"[{echo},3,1,2,6,6,2,4,3,1,1,1,1]");
+            await Task.Delay(60,ct);
+            Require(Diagnostics.HapticLines.Count(x=>x.Contains("browser events="))==beforeRevokedReport,
+                "revoked generation cannot submit a diagnostic");
+
             Volatile.Write(ref current,valid);
             Packet(103,5,.8f);
             for(int i=0;i<2;i++){var h=await Status(x=>true);Require(!Ready(h)&&h.GetProperty("revoked").GetBoolean(),"no automatic revival");}
@@ -165,10 +199,11 @@ internal static partial class Verification
             await Motion();
             await Motion(true);
             Require(SpinWait.SpinUntil(()=>host.Input.ReadControls(Now()).Pad.Throttle==100,1000),"nonzero touch state before lease test");
+            await Send($"[{echo},3,3,2,6,5,2,3,2,1,1,1,1]");
+            await Task.Delay(280,ct);
+            Require(!host.Input.ReadControls(Now()).Connected&&host.Connected,"optional diagnostic report cannot extend touch lease");
             await Send($"[{echo},3,4,0]");
             Require(SpinWait.SpinUntil(()=>hub.Endpoint==null,1000),"accepted explicit off releases last FH4 UDP demand even while drive remains live");
-            await Task.Delay(280,ct);
-            Require(!host.Input.ReadControls(Now()).Connected&&host.Connected,"haptic packet cannot extend touch lease");
             Console.WriteLine("PASS: real authenticated WSS/loopback FH4, no default demand/motor, stale/duplicate/revoked events, opt-in generation and untouched motion/touch leases.");
         }
         finally
@@ -181,7 +216,12 @@ internal static partial class Verification
         using var older = hub.Dashboard();
         using var newer = hub.Dashboard();
         older.Read(false, true, 100);
+        var oldScope=older.HapticReport;
+        Require(oldScope!=null&&hub.IsCurrentReportScope(oldScope),"current immutable report scope is accepted");
         newer.Read(false, true, 200);
+        Require(!hub.IsCurrentReportScope(oldScope),"late cached old-owner report rejected immediately without status refresh");
+        var currentScope=newer.HapticReport;
+        Require(currentScope!=null&&hub.IsCurrentReportScope(currentScope),"new owner owns independent scope");
         older.Read(false);
         Require(SpinWait.SpinUntil(()=>hub.Endpoint!=null,1000),"overlap keeps current subscription");
         Packet(200,2,.8f);
@@ -191,6 +231,9 @@ internal static partial class Verification
         older.Read(false);
         Packet(201,3,.8f);
         Require(SpinWait.SpinUntil(()=>newer.Haptics(ReadView(),Now()).Event?.Kind=="shift",1000),"newer demand retains real event after late older cleanup");
-        Console.WriteLine("PASS: independently owned subscription generations reject late old producer cleanup/reclaim.");
+        Volatile.Write(ref current,valid with {Live=false});
+        Require(SpinWait.SpinUntil(()=>newer.Haptics(ReadView(),Now()).Revoked,1000),"worker revoked this generation");
+        Require(!hub.IsCurrentReportScope(currentScope),"cached same-owner diagnostic scope rejected immediately on revocation");
+        Console.WriteLine("PASS: independently owned subscription generations reject late old producer cleanup/reclaim and cached stale diagnostics.");
     }
 }
