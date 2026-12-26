@@ -17,7 +17,7 @@ internal sealed partial class MainWindow
     private int? lastMilestone;
     private bool? lastWaiting;
     private int pendingMilestone,lastPlayedMilestone;
-    private long pendingMotionAt,lastPlayedAt;
+    private long pendingMotionAt,lastPlayedAt,lastWaitingScanAt;
 
     private string InterfaceCueMode(Window host)
     {
@@ -42,7 +42,7 @@ internal sealed partial class MainWindow
     private void ResetHomeMotion()
     {
         lastMilestone=null; lastWaiting=null; pendingMilestone=lastPlayedMilestone=0;
-        pendingMotionAt=lastPlayedAt=0;
+        pendingMotionAt=lastPlayedAt=lastWaitingScanAt=0;
         homeCalibrate=null;
     }
 
@@ -103,8 +103,15 @@ internal sealed partial class MainWindow
         int milestone = progress.Live?3:progress.CenterReady?2:progress.InputReady?1:0;
         long now=Stopwatch.GetTimestamp();
         bool waiting=input.Running&&!progress.InputReady&&!progress.NeedsDiagnostics&&!input.Ambiguous&&!input.ResumePending;
-        if(lastWaiting==false&&waiting&&mode==MotionLook.Full)
+        if(!input.Running)lastWaitingScanAt=0;
+        // Intermittent weak input must not restart the visual scan on every
+        // transition. A later explicit restart may show it immediately.
+        if(lastWaiting==false&&waiting&&mode==MotionLook.Full&&
+            (lastWaitingScanAt==0||now-lastWaitingScanAt>=Stopwatch.Frequency*4))
+        {
+            lastWaitingScanAt=now;
             cockpitCeremony?.Play(MotionInk.Scene.Scan,colors.Accent);
+        }
         else if(!waiting&&cockpitCeremony?.CurrentScene==MotionInk.Scene.Scan)
             cockpitCeremony.Clear();
         lastWaiting=waiting;

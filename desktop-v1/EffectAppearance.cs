@@ -14,7 +14,10 @@ internal sealed partial class MainWindow
         var dial = Dialog("底座动效", 579, 286);
         if (verifying && IsVisible) dial.Owner = this;
         var body = (Canvas)dial.Content;
-        Add(body, Text("悬停或用 Tab 聚焦可播放模拟预览。点击选中，应用后生效。", 15, colors.Muted), 24, 67, 531, 27);
+        bool previewMotion=MotionLook.Key(store.Settings.Motion)==MotionLook.Full&&
+            SystemParameters.ClientAreaAnimation&&!SystemParameters.HighContrast;
+        Add(body, Text(previewMotion ? "悬停或用 Tab 聚焦可播放模拟预览。点击选中，应用后生效。" :
+            "界面动效已暂停模拟预览。仍可选择底座背景，应用后保留选择。", 15, colors.Muted), 24, 67, 531, 27);
         var tiles = new Dictionary<string, (Button Button, Action<double?> Render, TextBlock Mark)>();
         string selected = store.Settings.Effect, playing = null;
         var clock = new Stopwatch();
@@ -60,7 +63,8 @@ internal sealed partial class MainWindow
             string key = EffectLook.Choices[i];
             var tile = PitAction(body, "", () => Choose(key), 24 + 177 * i, 105, 167, 107);
             Identify(tile, "effect-" + key);
-            AutomationProperties.SetHelpText(tile, key == EffectLook.Off ? "关闭背景动效，保留仪表和提示。" : "鼠标悬停或键盘聚焦播放；空格选中，不会立即应用。");
+            AutomationProperties.SetHelpText(tile, key == EffectLook.Off ? "关闭背景动效，保留仪表和提示。" : previewMotion ?
+                "鼠标悬停或键盘聚焦播放；空格选中，不会立即应用。" : "当前界面动效暂停预览；空格选中，不会立即应用。");
             tile.Padding = new Thickness(0);
             var card = new Canvas { Width = 155, Height = 94, IsHitTestVisible = false };
             tile.Content = card;

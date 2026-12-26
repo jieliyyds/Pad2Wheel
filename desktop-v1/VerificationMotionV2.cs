@@ -186,6 +186,11 @@ internal static partial class Verification
             int once=first.Ceremony.Starts;
             for(int i=0;i<12;i++)win.VerifyCockpitFrame(fresh);
             Require(first.Ceremony.Starts==once,"same link state not celebrated repeatedly");
+            // A short loss/return in uncalibrated waiting must not start another
+            // scan repeatedly. The physical state itself still updates now.
+            win.VerifyCockpitFrame(waiting);
+            Require(first.Ceremony.CurrentScene!=MotionInk.Scene.Scan,"short weak-input flicker cannot restart scanning");
+            win.VerifyCockpitFrame(fresh);
             win.VerifyCockpitFrame(recenter);
             var needCenter=win.VerifyMotionElements();
             Require(ReferenceEquals(needCenter.Cue,needCenter.Center)&&needCenter.Center.IsEnabled,
