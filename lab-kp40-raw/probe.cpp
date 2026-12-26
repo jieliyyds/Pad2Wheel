@@ -34,6 +34,7 @@ extern "C" {
 #include "preflight_selftest.h"
 #include "stream.h"
 #include "stream_selftest.h"
+#include "deadline_wait.h"
 #include <iomanip>
 #if __has_include("build_identity.h")
 #include "build_identity.h"
@@ -588,7 +589,23 @@ static Io PoisonTransfer(std::unique_ptr<TransferStorage>& pending){
     (void)pending.release();ioPoisoned=true;queryAttempted=true;
     SetEvent(cancelEvent);return Io::Error;
 }
-static Io Transfer(HANDLE h,Report& bytes,bool write,DWORD timeout,DWORD& n){
+// Generic one-shot waiter owns no device state. Each idle probe starts
+// its deadline only after the read is pending; ordinary fallback must also
+// prove the monotone minimum duration. No timer alone proves an empty queue.
+class QuietTimer {
+    p2w_timing::DeadlineWait timer;
+public:
+    explicit QuietTimer(bool enabled=true):timer(enabled){}
+    bool Precise()const{return timer.Precise();}
+    DWORD Wait(HANDLE completion,double duration){
+        double begin=p2w_timing::ClockMs();
+        if(!std::isfinite(duration)||duration<1||duration>25)return WAIT_FAILED;
+        return timer.WaitUntil(cancelEvent,completion,begin,begin+duration);
+    }
+};
+struct QuietReadEvidence{double requestedCancel{-1},retirementMs{};};
+static Io Transfer(HANDLE h,Report& bytes,bool write,DWORD timeout,DWORD& n,QuietTimer* quiet=nullptr,
+                   double duration=0,QuietReadEvidence* proof=nullptr){
     n=0;if(Cancelled()||ioPoisoned)return Io::Interrupted;
     auto pending=std::make_unique<TransferStorage>();if(!pending->event)return Io::Error;
     if(write)pending->buffer=bytes;
@@ -597,7 +614,7 @@ static Io Transfer(HANDLE h,Report& bytes,bool write,DWORD timeout,DWORD& n){
     if(ok){if(!write)bytes=storage;return Io::Complete;}
     if(GetLastError()!=ERROR_IO_PENDING)return Io::Error;
     HANDLE choices[]={cancelEvent,pending->event.value};
-    DWORD w=WaitForMultipleObjects(2,choices,FALSE,timeout);
+    DWORD w=quiet&&!write?quiet->Wait(pending->event.value,duration):WaitForMultipleObjects(2,choices,FALSE,timeout);
     if(w==WAIT_OBJECT_0+1){
       const BOOL retired=GetOverlappedResult(h,&ov,&n,FALSE);
       if(!retired){DWORD error=GetLastError();if(error==ERROR_IO_INCOMPLETE||error==ERROR_INVALID_HANDLE||error==ERROR_INVALID_PARAMETER){CancelIoEx(h,&ov);return PoisonTransfer(pending);}}
@@ -606,14 +623,20 @@ static Io Transfer(HANDLE h,Report& bytes,bool write,DWORD timeout,DWORD& n){
     }
     // CancelIoEx requests cancellation, it does not wait. Never use TRUE or
     // wait indefinitely. A late completion after cancellation is classified.
+    const double cancelAt=proof?QpcMs():-1;
     CancelIoEx(h,&ov);
     if(WaitForSingleObject(pending->event.value,500)!=WAIT_OBJECT_0)return PoisonTransfer(pending);
     const BOOL retired=GetOverlappedResult(h,&ov,&n,FALSE);
     const DWORD retireError=retired?ERROR_SUCCESS:GetLastError();
     if(retireError==ERROR_IO_INCOMPLETE||retireError==ERROR_INVALID_HANDLE||retireError==ERROR_INVALID_PARAMETER)return PoisonTransfer(pending);
     if(Cancelled())return Io::Interrupted;
-    if(retired){if(!write)bytes=storage;return Io::Complete;}
-    if(w==WAIT_TIMEOUT&&retireError==ERROR_OPERATION_ABORTED)return Io::Timeout;
+    if(w!=WAIT_TIMEOUT)return Io::Error;
+    if(retired){if(!write)bytes=storage;return Io::Complete;} // data won the cancellation race
+    if(retireError==ERROR_OPERATION_ABORTED){
+      if(proof){double done=QpcMs();if(cancelAt<0||done<cancelAt||!std::isfinite(done))return Io::Error;
+                proof->requestedCancel=cancelAt;proof->retirementMs=done-cancelAt;}
+      return Io::Timeout;
+    }
     return Io::Error;
 }
 enum class QueryResult{Valid,Guard,MotionTimingGuard,EchoOrZero,Timeout,ReadFault,WriteFault,PriorResponse,BadStatus};

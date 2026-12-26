@@ -11,24 +11,62 @@ static void LogBlock(const wchar_t* label,const kp40_v5::Block& b,std::wostrings
     log<<label<<L"：帧数="<<b.s.size()<<L"；实际覆盖ms="<<b.Coverage()<<L"；间隔p50/p95/max="
        <<b.Percentile(.5)<<L"/"<<b.Percentile(.95)<<L"/"<<b.MaxGap()<<L"；请求至主机响应p50/p95="
        <<b.Percentile(.5,true)<<L"/"<<b.Percentile(.95,true)<<L"；六字段变化次数="<<b.Changes()
-       <<L"；GYR三元组自身变化次数="<<b.GyroChanges()<<L"；提示绘制确认延迟ms="<<b.cueDelayMs<<L"；最少1250ms窗口帧数="<<b.MinWindowCount(1250)<<L"；末450ms间隔数="<<b.TailIntervals(450)<<L"；XInput状态包变化次数="<<b.PacketChanges()<<L"。\r\n";
+       <<L"；GYR三元组自身变化次数="<<b.GyroChanges()<<L"；提示绘制确认延迟ms="<<b.cueDelayMs<<L"；XInput状态包变化次数="<<b.PacketChanges()<<L"。\r\n";
+    if(b.windowStart>=0&&b.windowEnd>=b.windowStart){
+       if(!b.windowCompleted)log<<L"  正式动作窗口未完成；固定窗口统计未计算。\r\n";
+       else{
+          log<<L"  正式窗口：最少1250ms帧数=";
+          if(b.windowEnd-b.windowStart>=1250)log<<b.MinWindowCount(1250);else log<<L"不适用";
+          log<<L"；末450ms间隔数=";
+          if(b.windowEnd-b.windowStart>=450)log<<b.TailIntervals(450);else log<<L"不适用";
+          log<<L"。\r\n";
+       }
+    }else if(b.Coverage()>=1250){
+        auto shadow=b;shadow.windowStart=b.s.front().ms;shadow.windowEnd=b.s.back().ms;
+        log<<L"  主机响应首尾影子窗口（仅描述，不作准入）：最少1250ms帧数="<<shadow.MinWindowCount(1250)
+           <<L"；末450ms间隔数="<<shadow.TailIntervals(450)<<L"。正式动作窗口未建立。\r\n";}
+    else log<<L"  正式动作窗口未建立；不足1250ms，不计算长期窗口帧数。\r\n";
+    if(!b.s.empty()){
+      auto metrics=[&](const wchar_t* title,auto select,size_t first=0){std::vector<double> vals;
+        for(size_t k=first;k<b.s.size();++k){const double v=select(b.s[k],k);if(v>=0&&std::isfinite(v))vals.push_back(v);}
+        log<<L" "<<title<<L"("<<vals.size()<<L"/"<<b.s.size()-first<<L")=";
+        if(vals.empty()){log<<L"未计算";return;}
+        std::sort(vals.begin(),vals.end());log<<vals[(size_t)(.5*(vals.size()-1))]
+           <<L"/"<<vals[(size_t)(.95*(vals.size()-1))]<<L"/"<<vals.back();};
+      log<<L"  已结构接受请求的主机耗时ms（有效数/适用数；p50/p95/max；分段可能重叠，并非可相加）：";
+      metrics(L"请求起点晚于计划",[](auto& x,size_t){return x.timing.overshoot;});
+      metrics(L"进程全扫描",[](auto& x,size_t){return x.timing.scan;});
+      metrics(L"全部四槽检查合计",[](auto& x,size_t){return x.timing.slots;});
+      metrics(L"静默读取消退役合计",[](auto& x,size_t){return x.timing.retire;});
+      metrics(L"相邻请求逻辑起点",[](auto& x,size_t){return x.timing.writeInterval;},1);
+      metrics(L"逻辑请求起点至主机响应",[](auto& x,size_t){return x.responseMs;});log<<L"。\r\n";
+    }
     auto g=b.Span(true),a=b.Span(false);
     log<<L"  GYR差分跨度="<<g[0]<<L","<<g[1]<<L","<<g[2]<<L"；ACC差分跨度="<<a[0]<<L","<<a[1]<<L","<<a[2]<<L"。\r\n";
 }
 class NativeStream {
     const Identity& id;
     HANDLE h;
+    QuietTimer timer;
+    kp40_v5::QueryCost cost{};
 public:
     kp40_v5::Budget budget{};
     unsigned priorOther{},responseOther{},priorUnexpected{},rejected{};double lastEmptyMs{-1};
-    explicit NativeStream(const Identity& i,HANDLE handle):id(i),h(handle){}
+    explicit NativeStream(const Identity& i,HANDLE handle,bool precise=true):id(i),h(handle),timer(precise){}
+    bool Precise()const{return timer.Precise();}
     bool Halt(const std::wstring& why){budget.Stop();return Fail(why);}
+    bool Measure(double begin,double& total){
+        double done=QpcMs();
+        if(!std::isfinite(begin)||!std::isfinite(done)||begin<0||done<begin||!std::isfinite(total+done-begin))
+            return Halt(L"PerformanceClockUnavailable");
+        total+=done-begin;return true;
+    }
     bool FastGuard(XINPUT_GAMEPAD* pad=nullptr,DWORD* packet=nullptr,bool processes=true){
         if(Cancelled()||!approved.load()||!IsWindowVisible(mainWindow)||IsIconic(mainWindow)||GetForegroundWindow()!=mainWindow)return Halt(L"StreamCancelledOrWindowHidden");
         if(!std::isfinite(QpcMs())||QpcMs()<0)return Halt(L"PerformanceClockUnavailable");
-        DWORD slot{};if(!SingleSlot(slot,pad,&lastGate,packet))return Halt(lastGate);
+        DWORD slot{};double phase=QpcMs();if(!SingleSlot(slot,pad,&lastGate,packet))return Halt(lastGate);if(!Measure(phase,cost.slots))return false;
         if(id.slot!=slot)return Halt(L"TargetSlotChanged");
-        if(processes&&BusyPrograms(&lastGate))return Halt(lastGate);
+        if(processes){phase=QpcMs();if(BusyPrograms(&lastGate))return Halt(lastGate);if(!Measure(phase,cost.scan))return false;}
         if(Cancelled())return Halt(L"CancelledOrPnpChanged");
         return true;
     }
@@ -47,8 +85,9 @@ public:
             if(quiet.Ready(now,deadline))return true;
             double remaining=deadline-now;
             DWORD wait=(DWORD)std::max(1.0,std::min(25.0,std::ceil(remaining)));
-            DWORD n{};Report p{};Six sample{};auto io=Transfer(h,p,false,wait,n);
-            if(io==Io::Timeout){quiet.Observe(IdleObservation::Empty);lastEmptyMs=QpcMs();continue;}
+            QuietReadEvidence proof{};DWORD n{};Report p{};Six sample{};
+            auto io=Transfer(h,p,false,wait,n,&timer,std::max(1.0,std::min(25.0,remaining)),&proof);
+            if(io==Io::Timeout){quiet.Observe(IdleObservation::Empty);lastEmptyMs=proof.requestedCancel;cost.retire+=proof.retirementMs;continue;}
             if(io!=Io::Complete)return Halt(L"IdleReadFaultOrCancelled");
             if(++frames>256)return Halt(L"IdleUnexpectedExcess");
             auto type=Decode(p,n,sample);
@@ -60,6 +99,7 @@ public:
     }
     bool Query(unsigned period,unsigned deadlineMs,kp40_v5::Sample& out,double expectedLatest=-1){
         if(budget.stopped)return false;
+        cost={};
         // Process check first, then monitor the no-in-flight interval. No
         // queued write while a different command is in flight.
         if(!FastGuard(nullptr,nullptr,false))return false;
@@ -73,6 +113,8 @@ public:
         double start=QpcMs();
         if(lastEmptyMs<0||start<lastEmptyMs||start-lastEmptyMs>10)return Halt(L"FinalQuietEvidenceAgedBeforeWrite");
         if(expectedLatest>=0&&start>=expectedLatest)return Halt(L"StreamGapBeforeWrite");
+        if(!std::isfinite(start)||!std::isfinite(target)||target<0||start<target)return Halt(L"PerformanceClockUnavailable");
+        cost.overshoot=start-target;cost.writeInterval=budget.lastStart<0?-1:start-budget.lastStart;
         if(!budget.Begin(start,approved.load(),!Cancelled()))return Halt(L"QueryBudgetOrClockGuard");
         queryAttempted=true;
         DWORD n{};auto data=Request();
@@ -96,7 +138,7 @@ public:
           if(!FastGuard(&pad,&packet,false))return false;
           if(!budget.Reply(Dec(p[14]),now)){++rejected;return Halt(L"StreamReplyModeOrBudgetChanged");}
           if(expectedLatest>=0&&now>expectedLatest){++rejected;return Halt(L"StreamGapAfterReply");}
-          out={now,now-start,sample,pad.bLeftTrigger,pad.bRightTrigger,packet};return true;
+          out={now,now-start,sample,pad.bLeftTrigger,pad.bRightTrigger,packet,cost};return true;
         }
         ++rejected;return Halt(L"StreamResponseExcess");
     }
@@ -158,6 +200,7 @@ public:
         if(block.s.empty()||block.s.front().ms-activeBegin>MaxGapMs||QpcMs()-block.s.back().ms>MaxGapMs||
            !block.Continuous(ms==MoveMs?30:ms==StillMs?30:8,ms==StillMs?700:ms==MoveMs?700:200))
             return Halt(L"CaptureCountOrTimeGap");
+        block.windowCompleted=QpcMs()>=stopAt;
         return true;
     }
     bool BeginPhase(const std::wstring& cue){
@@ -168,6 +211,7 @@ public:
         return FullGuard();
     }
     void Totals(std::wostringstream& log)const{
+        log<<L"主机静默读取节拍="<<(Precise()?L"高精度一次性定时器":L"兼容等待")<<L"。\r\n";
         log<<L"请求尝试/完整写入/结构接受="<<budget.attempts<<L"/"<<budget.writes<<L"/"<<budget.replies
            <<L"；无在途普通状态="<<priorOther<<L"；有在途普通状态="<<responseOther<<L"；无在途异常="<<priorUnexpected
            <<L"；拒绝/不确定="<<rejected<<L"；最大预算="<<kp40_v5::MaxRequests<<L"次/"<<kp40_v5::MaxSessionMs/1000
