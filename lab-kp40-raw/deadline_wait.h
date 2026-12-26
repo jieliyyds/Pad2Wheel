@@ -25,12 +25,22 @@ public:
     // WAIT_TIMEOUT means clock reached deadline AND no stop/data yet signalled;
     // the caller MUST still cancel and retire the exact OVERLAPPED to prove an
     // empty read. Wait failure / watchdog must never be interpreted as empty.
-    DWORD WaitUntil(HANDLE stop,HANDLE completion,double begin,double deadline){
+    template<class Monotone>
+    DWORD WaitWithClock(HANDLE stop,HANDLE completion,double begin,double deadline,Monotone clock){
+
         if(!std::isfinite(begin)||!std::isfinite(deadline)||begin<0||deadline<=begin)return WAIT_FAILED;
+        const double span=deadline-begin;
+        // Every production quiet wait is 1–25 ms. This independent OS wall
+        // watchdog also bounds unexpected QPC stalls in the compatibility mode.
+        if(!std::isfinite(span)||span>1000)return WAIT_FAILED;
+        const ULONGLONG wallBegin=GetTickCount64(),wallLimit=100+(ULONGLONG)std::ceil(span);
         HANDLE handles[]={stop,completion,timer};
         double prior=begin;
         for(;;){
-            double now=ClockMs();
+            const auto elapsedWall=GetTickCount64()-wallBegin;
+            if(elapsedWall>=wallLimit){if(Precise())CancelWaitableTimer(timer);return WAIT_FAILED;}
+            const DWORD wallLeft=(DWORD)(wallLimit-elapsedWall);
+            double now=clock();
             if(!std::isfinite(now)||now<prior){if(Precise())CancelWaitableTimer(timer);return WAIT_FAILED;}
             prior=now;
             double remaining=deadline-now;
@@ -39,19 +49,22 @@ public:
                 return WaitForMultipleObjects(2,handles,FALSE,0);
             }
             if(!Precise()){
-                DWORD w=WaitForMultipleObjects(2,handles,FALSE,(DWORD)std::ceil(remaining));
+                DWORD w=WaitForMultipleObjects(2,handles,FALSE,(DWORD)std::min<double>(wallLeft,std::ceil(remaining)));
                 if(w!=WAIT_TIMEOUT)return w;
                 continue; // coarse clocks may expire early; recheck monotonic time
             }
             LARGE_INTEGER due{};due.QuadPart=-(LONGLONG)std::max(1.0,std::ceil(remaining*10000.0));
             if(!SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE)){CancelWaitableTimer(timer);return WAIT_FAILED;}
-            DWORD w=WaitForMultipleObjects(3,handles,FALSE,100);
+            DWORD w=WaitForMultipleObjects(3,handles,FALSE,std::min<DWORD>(100,wallLeft));
             if(w!=WAIT_OBJECT_0+2){
                 CancelWaitableTimer(timer);
                 return w==WAIT_TIMEOUT?WAIT_FAILED:w;
             }
             // Check QPC and re-poll stop/completion before reporting expiry.
         }
+    }
+    DWORD WaitUntil(HANDLE stop,HANDLE completion,double begin,double deadline){
+        return WaitWithClock(stop,completion,begin,deadline,[]{return ClockMs();});
     }
 };
 }

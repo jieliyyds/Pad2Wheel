@@ -39,6 +39,8 @@ static void LogBlock(const wchar_t* label,const kp40_v5::Block& b,std::wostrings
       metrics(L"全部四槽检查合计",[](auto& x,size_t){return x.timing.slots;});
       metrics(L"静默读取消退役合计",[](auto& x,size_t){return x.timing.retire;});
       metrics(L"相邻请求逻辑起点",[](auto& x,size_t){return x.timing.writeInterval;},1);
+      metrics(L"逻辑请求起点至完整写退役",[](auto& x,size_t){return x.timing.writeCompletion;});
+      metrics(L"上次完整写退役至本次逻辑起点",[](auto& x,size_t){return x.timing.sinceLastWriteComplete;},1);
       metrics(L"逻辑请求起点至主机响应",[](auto& x,size_t){return x.responseMs;});log<<L"。\r\n";
     }
     auto g=b.Span(true),a=b.Span(false);
@@ -49,9 +51,12 @@ class NativeStream {
     HANDLE h;
     QuietTimer timer;
     kp40_v5::QueryCost cost{};
+    double lastWriteRetiredMs{-1};
+    ULONGLONG wallFirst{};
+    bool wallStarted{};
 public:
     kp40_v5::Budget budget{};
-    unsigned priorOther{},responseOther{},priorUnexpected{},rejected{};double lastEmptyMs{-1};
+    unsigned priorOther{},responseOther{},priorUnexpected{},rejected{};double lastEmptyMs{-1};bool coverageOnlyStop{};
     explicit NativeStream(const Identity& i,HANDLE handle,bool precise=true):id(i),h(handle),timer(precise){}
     bool Precise()const{return timer.Precise();}
     bool Halt(const std::wstring& why){budget.Stop();return Fail(why);}
@@ -62,6 +67,7 @@ public:
         total+=done-begin;return true;
     }
     bool FastGuard(XINPUT_GAMEPAD* pad=nullptr,DWORD* packet=nullptr,bool processes=true){
+        if(!kp40_v6::WallBudgetOpen(wallStarted,wallFirst,GetTickCount64()))return Halt(L"SessionWallTimeLimit");
         if(Cancelled()||!approved.load()||!IsWindowVisible(mainWindow)||IsIconic(mainWindow)||GetForegroundWindow()!=mainWindow)return Halt(L"StreamCancelledOrWindowHidden");
         if(!std::isfinite(QpcMs())||QpcMs()<0)return Halt(L"PerformanceClockUnavailable");
         DWORD slot{};double phase=QpcMs();if(!SingleSlot(slot,pad,&lastGate,packet))return Halt(lastGate);if(!Measure(phase,cost.slots))return false;
@@ -103,7 +109,11 @@ public:
         // Process check first, then monitor the no-in-flight interval. No
         // queued write while a different command is in flight.
         if(!FastGuard(nullptr,nullptr,false))return false;
-        const double target=budget.lastStart<0?QpcMs():budget.lastStart+std::max(period,kp40_v5::MinPeriodMs);
+        const double logical=budget.lastStart<0?QpcMs():budget.lastStart+std::max(period,kp40_v5::MinPeriodMs);
+        // Never assume the timestamp before WriteFile is the actual kernel
+        // invocation; the last successful write retirement bounds it above.
+        // This is not an extra sleep after a response: only a stricter minimum.
+        const double target=kp40_v6::HostTarget(logical,lastWriteRetiredMs);
         // Long pacing is passive. Expensive process enumeration is before the
         // final proven empty observation; only slot/cancel/visibility follow it.
         if(target-QpcMs()>25&&!IdleUntil(target-15))return false;
@@ -115,12 +125,19 @@ public:
         if(expectedLatest>=0&&start>=expectedLatest)return Halt(L"StreamGapBeforeWrite");
         if(!std::isfinite(start)||!std::isfinite(target)||target<0||start<target)return Halt(L"PerformanceClockUnavailable");
         cost.overshoot=start-target;cost.writeInterval=budget.lastStart<0?-1:start-budget.lastStart;
+        if(!kp40_v6::HostWriteAllowed(start,lastWriteRetiredMs))return Halt(L"WriteRetirementMinimumGuard");
+        cost.sinceLastWriteComplete=lastWriteRetiredMs<0?-1:start-lastWriteRetiredMs;
+        if(!kp40_v6::WallBudgetOpen(wallStarted,wallFirst,GetTickCount64()))return Halt(L"SessionWallTimeLimit");
         if(!budget.Begin(start,approved.load(),!Cancelled()))return Halt(L"QueryBudgetOrClockGuard");
+        if(!wallStarted){wallStarted=true;wallFirst=GetTickCount64();}
         queryAttempted=true;
         DWORD n{};auto data=Request();
         const DWORD writeTimeout=(DWORD)std::min(50u,deadlineMs);
         if(Transfer(h,data,true,writeTimeout,n)!=Io::Complete||n!=64){++rejected;return Halt(L"StreamWriteFailedOrUncertain");}
         if(!budget.Wrote())return Halt(L"InternalSingleInflightGuard");
+        const double completed=QpcMs();
+        if(!std::isfinite(completed)||completed<start)return Halt(L"PerformanceClockUnavailable");
+        lastWriteRetiredMs=completed;cost.writeCompletion=completed-start;
         for(unsigned reads=0;reads<64;++reads){
           if(!FastGuard(nullptr,nullptr,false))return false;
           double elapsed=QpcMs()-start;
@@ -162,7 +179,10 @@ public:
             const bool ok=RampPassed(block,r);
             std::wstring label=L"阶梯"+std::to_wstring(index+1)+L" 请求起始间隔至少"+std::to_wstring(r.period)+L"ms "+(ok?L"PASS":L"未通过");
             LogBlock(label.c_str(),block,log);
-            if(!ok)return Halt(L"RampQualityInsufficient_NoNextLevel");
+            if(!ok){
+                coverageOnlyStop=index+1==Ramps.size()&&kp40_v6::FinalCoverageOnly(block,r);
+                return Halt(L"RampQualityInsufficient_NoNextLevel");
+            }
         }
         return true;
     }
@@ -215,7 +235,7 @@ public:
         log<<L"请求尝试/完整写入/结构接受="<<budget.attempts<<L"/"<<budget.writes<<L"/"<<budget.replies
            <<L"；无在途普通状态="<<priorOther<<L"；有在途普通状态="<<responseOther<<L"；无在途异常="<<priorUnexpected
            <<L"；拒绝/不确定="<<rejected<<L"；最大预算="<<kp40_v5::MaxRequests<<L"次/"<<kp40_v5::MaxSessionMs/1000
-           <<L"秒；请求起始间隔不小于25ms。\r\n";
+           <<L"秒；请求起始间隔不小于25ms，且上次完整写退役至本次逻辑起点不少于25ms。\r\n";
     }
 };
 static bool QuietDuring(const kp40_v5::Block& b){for(const auto& s:b.s)if(s.lt>3||s.rt>3)return false;return true;}

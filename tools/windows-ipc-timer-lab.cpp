@@ -176,6 +176,13 @@ void correctness(bool precise){
       auto x=observe(p,wait,stop.h,2);
       require(x.result==Result::Error&&!x.cancelRetired,"disconnected pipe not empty");
     }
+    {Handle event(CreateEventW(nullptr,TRUE,FALSE,nullptr));double frozen=now();
+      ULONGLONG before=GetTickCount64();
+      DWORD w=wait.WaitWithClock(stop.h,event.h,frozen,frozen+2,[&]{return frozen;});
+      auto elapsed=GetTickCount64()-before;
+      require(w==WAIT_FAILED&&elapsed>=90&&elapsed<1000,"frozen clock watchdog must fail bounded");
+      std::cout<<(precise?"highres":"legacy")<<" frozen-clock watchdog stopped in "<<elapsed<<"ms"<<std::endl;
+    }
     std::cout<<(precise?"highres":"legacy")<<" correctness PASSED: timeout/retire, queued bytes, late data, stop, disconnect, rearm, invalid deadline"<<std::endl;
 }
 

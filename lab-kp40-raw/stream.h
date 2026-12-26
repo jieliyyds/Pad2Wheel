@@ -23,7 +23,7 @@ inline Vec unit(Vec a){double n=norm(a);return n>1e-12?mul(a,1/n):Vec{};}
 inline Vec basis(int signedAxis){Vec v{};if(signedAxis&&std::abs(signedAxis)<=3)v[std::abs(signedAxis)-1]=signedAxis>0?1.0:-1.0;return v;}
 inline Vec acc(const Raw& a){return {(double)a[3],(double)a[4],(double)a[5]};}
 inline Vec gyro(const Raw& a){return {(double)a[0],(double)a[1],(double)a[2]};}
-struct QueryCost{double overshoot{},scan{},slots{},retire{},writeInterval{-1};};
+struct QueryCost{double overshoot{},scan{},slots{},retire{},writeInterval{-1},writeCompletion{},sinceLastWriteComplete{-1};};
 struct Sample {double ms{},responseMs{};Raw raw{};int lt{},rt{};uint32_t packet{};QueryCost timing{};};
 struct Block{
  std::vector<Sample> s;

@@ -1,6 +1,6 @@
 // Standalone, opt-in diagnostic for the exact KP40 USB receiver collection.
 // No service, game, driver, firmware, profile, rumble, or factory-mode action.
-// Only the exact V4-proven 0x35 read-status packet, bounded V5 staged sampling.
+// Only the exact V4-proven 0x35 read-status packet, bounded V6 staged sampling; independent XInput fallback after verified close only.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -35,6 +35,7 @@ extern "C" {
 #include "stream.h"
 #include "stream_selftest.h"
 #include "deadline_wait.h"
+#include "passive_pedals.h"
 #include <iomanip>
 #if __has_include("build_identity.h")
 #include "build_identity.h"
@@ -42,7 +43,7 @@ extern "C" {
 #define KP40_BUILD L"local-unversioned"
 #endif
 
-static constexpr const wchar_t *Title=L"北通鲲鹏40 · V5 一次性验证";
+static constexpr const wchar_t *Title=L"北通鲲鹏40 · V6 一次性验证";
 static constexpr UINT MSG_TEXT=WM_APP+1, MSG_DONE=WM_APP+2, MSG_APPROVE=WM_APP+3, MSG_HELP=WM_APP+4, MSG_HELP_HIDE=WM_APP+5, MSG_STAGE_READY=WM_APP+6;
 static HWND mainWindow{},intro{},progress{},dataBox{},versionCheck{},startButton{},cancelButton{},copyButton{},saveButton{},helpText{},helpCheck{},helpWait{};
 static HANDLE cancelEvent{},decisionEvent{},helperEvent{},stageEvent{};
@@ -744,12 +745,64 @@ static bool PrepareOfficialExit(std::wostringstream& log){
     }
 }
 
+// Native coverage failure is deliberately separate from hard errors. This
+// fallback has no native stream handle and cannot issue a device command.
+// Metadata-only identity verification is reused before and after each window.
+static bool PassiveInputGuard(const Identity& id,XINPUT_GAMEPAD* state){
+    if(Cancelled()||!approved.load()||!IsWindowVisible(mainWindow)||IsIconic(mainWindow)||GetForegroundWindow()!=mainWindow)
+        return Fail(L"IndependentInputCancelledOrWindowHidden");
+    DWORD slot{};
+    if(!SingleSlot(slot,state,&lastGate))return false;
+    if(slot!=id.slot)return Fail(L"TargetSlotChanged");
+    if(BusyPrograms(&lastGate))return false;
+    return !Cancelled()||Fail(L"IndependentInputCancelledOrPnpChanged");
+}
+static bool ReadIndependentWindow(const Identity& id,const std::wstring& cue,unsigned duration,kp40_v6::InputWindow& out){
+    if(!PassiveInputGuard(id,nullptr)||!Recheck(id))return false;
+    if(!StageVisible(cue))return Fail(L"IndependentInputCueNotPresented");
+    out.duration=duration;out.begin=GetTickCount64();
+    while(GetTickCount64()-out.begin<duration){
+        XINPUT_GAMEPAD input{};
+        if(!PassiveInputGuard(id,&input))return false;
+        auto t=GetTickCount64();
+        if(t-out.begin>=duration)break;
+        if(!out.Add({t,input.bLeftTrigger,input.bRightTrigger}))return Fail(L"IndependentInputTimingGap");
+        if(!Pause(25))return Fail(L"IndependentInputCancelled");
+    }
+    out.end=GetTickCount64();out.completed=true;
+    if(!out.Good()){out.completed=false;return Fail(L"IndependentInputTimingGap");}
+    if(!PassiveInputGuard(id,nullptr)||!Recheck(id)){out.completed=false;return false;}
+    // Identity metadata checks can take time. Re-check stop/visibility before
+    // considering this window complete, without reading or writing again.
+    if(Cancelled()||!approved.load()||!IsWindowVisible(mainWindow)||IsIconic(mainWindow)||GetForegroundWindow()!=mainWindow){
+        out.completed=false;return Fail(L"IndependentInputCancelledOrWindowHidden");}
+    return true;
+}
+static bool CollectIndependentPedals(const Identity& id,bool& allOk,std::wostringstream& log){
+    using namespace kp40_v6;
+    allOk=true;
+    log<<L"独立只读XInput油刹：原生六轴检查未达标，主动会话已关闭；此后不会发送设备查询。此证据只描述独立输入动作，250ms窗口间隔不代表实时输出或每帧新鲜；不代表原生六轴与扳机同时工作。\r\n";
+    const wchar_t* action[]={L"仅慢慢压满左扳机并保持，右扳机不动。",L"仅慢慢压满右扳机并保持，左扳机不动。",L"同时慢慢压满两只扳机并保持，手柄不必转动。"};
+    for(int phase=0;phase<3;++phase){
+        auto prefix=L"独立油刹 "+std::to_wstring(phase+1)+L"/3：";
+        InputWindow start,motion,release;
+        bool ok=ReadIndependentWindow(id,prefix+L"手柄平放，松开两扳机；等下一提示。",800,start)&&
+                ReadIndependentWindow(id,prefix+action[phase],3200,motion)&&
+                ReadIndependentWindow(id,prefix+L"松开两扳机，保持松开。",1200,release);
+        auto evidence=IndependentPedal(start,motion,release,phase);
+        LogIndependentPedal(log,phase,start,motion,release,evidence);
+        if(!ok){allOk=false;return false;}
+        allOk&=evidence.valid;
+    }
+    if(Cancelled()||!approved.load()){allOk=false;return Fail(L"IndependentInputCancelled");}
+    return true;
+}
 static void Run(){
     std::wostringstream log;lastGate.clear();
-    log<<L"KP40 真实六轴 · 独立一次性诊断 V5（未发布）\r\n"
+    log<<L"KP40 真实六轴 · 独立一次性诊断 V6（未发布）\r\n"
        <<L"源码提交="<<KP40_BUILD<<L"\r\n"
        <<L"玩家自述已核对手柄固件1.2.2/接收器1.1.8（USB REV0100 不等于固件版本）。\r\n"
-       <<L"只测已启用的原有官方体感映射；经单独确认才允许对唯一接口发送有限0x35读取，最多2360次/120秒，起始间隔不小于25ms。无工厂/固件/配对/配置/驱动操作，不输出vJoy。\r\n"
+       <<L"只测已启用的原有官方体感映射；经单独确认才允许对唯一接口发送有限0x35读取，最多2360次/120秒，起始间隔不小于25ms，且上次完整写退役至本次逻辑起点至少25ms。无工厂/固件/配对/配置/驱动操作，不输出vJoy。\r\n"
        <<L"所有数据仅为汇总（含窗口均值/峰值/跨度及明确失败原因），不含设备或进程路径、PID、序列号、逐帧样本或原始帧。后台帮助仅定位原有官方主窗并等待正常退出，不结束任何进程。\r\n";
     unsigned attempts=0;
     log<<std::fixed<<std::setprecision(3);
@@ -792,8 +845,10 @@ static void Run(){
     if(!h){Fail(Code(L"TargetHidExclusiveOpenError",GetLastError()));done(L"厂商接口独占访问失败；不抢占其他软件，不查询。");return;}
     if(!Recheck(id,h.value)){done(L"独占句柄的设备身份或描述符变更，不查询。");return;}
     NativeStream stream(id,h.value);
-    auto finish=[&](const wchar_t* explanation){
+    auto finish=[&](const wchar_t* explanation,bool considerPassive=false){
       attempts=stream.budget.attempts;stream.Totals(log);
+      const std::wstring nativeStop=lastGate;
+      bool closed=false;
       if(ioPoisoned){
         // One quarantined handle accompanies the one unretired OVERLAPPED.
         // Do not call a possibly blocking driver CloseHandle before reporting.
@@ -801,13 +856,29 @@ static void Run(){
         h.value=INVALID_HANDLE_VALUE;
         log<<L"Windows未在500ms内确认I/O取消：已经禁止所有后续请求，并将一个未退役的请求及其独占句柄隔离至程序退出。请发送报告后关闭本程序，由Windows清理；不确定驱动是否已恢复，不要再次运行。\r\n";
       }else{
-        BOOL closed=CloseHandle(h.value);h.value=INVALID_HANDLE_VALUE;
+        closed=CloseHandle(h.value)!=FALSE;h.value=INVALID_HANDLE_VALUE;
         log<<(closed?L"安全结束：已关闭独占句柄。\r\n":L"Windows未确认独占句柄关闭，请发送报告后关闭程序，不要重复运行。\r\n");
       }
       log<<L"没有任何额外设备命令，不调整或保存玩家配置。当前证据仅为主机响应及物理候选，固件0x35返回缓存，缺少设备帧序号/传感器时间戳，不能证明每次传输均为新传感器样本。\r\n";
+      const kp40_v6::ExitEvidence exit{considerPassive&&stream.coverageOnlyStop&&nativeStop==L"RampQualityInsufficient_NoNextLevel",
+          closed,Cancelled(),ioPoisoned.load(),approved.load(),stream.budget.inflight,stream.budget.stopped,
+          stream.budget.attempts,stream.budget.writes,stream.budget.replies,stream.priorUnexpected,stream.rejected};
+      if(kp40_v6::PermitPassive(exit)){
+        // Original native budget is permanently stopped and handle CLOSED.
+        // No access to stream.Query, nor any additional active-session attempt.
+        log<<L"原生连续通信：未达标（仅最后一级总覆盖过长）；原生物理标定和原生六轴+油刹并行未进入。\r\n";
+        log<<L"原生停止原因="<<nativeStop<<L"。\r\n";
+        bool pedalsOk=false;
+        if(!CollectIndependentPedals(id,pedalsOk,log)){
+          done(L"六轴未达标；独立油刹检查遇到取消、身份/时序或其他异常，已完全停止。请发送本次报告，不用再次运行。");return;
+        }
+        lastGate=nativeStop;
+        done(pedalsOk?L"六轴连续通信未达标；独立只读XInput油刹动作证据达标，原生标定和原生并行未验证。请发送本次报告，不用重复运行。":
+                       L"六轴连续通信未达标；独立油刹动作证据部分未证实，原生标定和原生并行未验证。请发送本次报告，不用重复运行。");return;
+      }
       done(explanation);
     };
-    if(!stream.Ramp(log)){finish(L"连续通信阶梯未全部通过；已禁止进一步查询；无需重复运行。");return;}
+    if(!stream.Ramp(log)){finish(L"连续通信阶梯未全部通过；已禁止进一步查询；无需重复运行。",true);return;}
     log<<L"有限连续通信阶梯达标；分阶段以候选频率观察，不代表实机长期速率安全或真实采样率。\r\n";
     std::vector<kp40_v5::Leg> legs;
     if(!CollectCalibration(stream,legs,log)){finish(L"物理动作过程的连续通信/安全门禁未通过，已禁止继续。");return;}
@@ -963,7 +1034,7 @@ static std::wstring AutoSave(){
     if(dir.back()!=L'\\')dir+=L'\\';
     SYSTEMTIME t{};GetLocalTime(&t);wchar_t stamp[80]{};
     if(swprintf_s(stamp,L"%04u%02u%02u-%02u%02u%02u",(unsigned)t.wYear,(unsigned)t.wMonth,(unsigned)t.wDay,(unsigned)t.wHour,(unsigned)t.wMinute,(unsigned)t.wSecond)<0)return L"";
-    const std::wstring base=std::wstring(L"KP40-六轴诊断-V5-")+stamp;
+    const std::wstring base=std::wstring(L"KP40-六轴诊断-V6-")+stamp;
     for(int k=0;k<10;++k){
       const std::wstring file=dir+base+(k?L"-"+std::to_wstring(k):L"")+L".txt";
       if(WriteReport(file,CREATE_NEW))return file;
@@ -972,7 +1043,7 @@ static std::wstring AutoSave(){
     return L"";
 }
 static void Save(){
-    wchar_t name[MAX_PATH]=L"KP40-六轴诊断-V5.txt";OPENFILENAMEW o{};o.lStructSize=sizeof(o);o.hwndOwner=mainWindow;
+    wchar_t name[MAX_PATH]=L"KP40-六轴诊断-V6.txt";OPENFILENAMEW o{};o.lStructSize=sizeof(o);o.hwndOwner=mainWindow;
     o.lpstrFile=name;o.nMaxFile=MAX_PATH;o.lpstrFilter=L"文本文件\0*.txt\0\0";o.lpstrDefExt=L"txt";o.Flags=OFN_OVERWRITEPROMPT|OFN_PATHMUSTEXIST;
     if(!GetSaveFileNameW(&o))return;
     bool ok=WriteReport(name,CREATE_ALWAYS);
@@ -987,7 +1058,7 @@ static void Copy(){
     CloseClipboard();
 }
 static void ReportDoneNativeNoDevice(){
-    std::wostringstream report;report<<L"KP40 V5：无法订阅Windows设备/会话变更，拒绝启动。\r\n状态查询尝试次数=0\r\n";
+    std::wostringstream report;report<<L"KP40 V6：无法订阅Windows设备/会话变更，拒绝启动。\r\n状态查询尝试次数=0\r\n";
     ReportDone(report);
 }
 static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
@@ -997,7 +1068,7 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         font=CreateFontW(-17,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");
         intro=Ctrl(L"STATIC",L"先完整解压。保持原有体感→左摇杆映射。退出 iControl、游戏、Pad2Wheel，只连接这只接收器。测试中保持本窗口在前台。",0,20,18,650,64);
         versionCheck=Ctrl(L"BUTTON",L"与上次版本一致：手柄1.2.2 / 接收器1.1.8（未升级）",BS_AUTOCHECKBOX,20,79,650,32,5);
-        progress=Ctrl(L"STATIC",L"勾选并开始。按提示翻转8次、按扳机3次；自动保存报告。看到开始提示再动，不用准确转90°。",0,20,116,650,53);
+        progress=Ctrl(L"STATIC",L"勾选并开始。按提示操作；结果会自动保存。六轴速度若仅未达标，程序可能改为独立油刹检查，不用重跑。",0,20,116,650,53);
         dataBox=Ctrl(L"EDIT",L"报告将在本窗口显示。",ES_MULTILINE|ES_READONLY|WS_VSCROLL|ES_AUTOVSCROLL,20,175,650,185,0,WS_EX_CLIENTEDGE);
         startButton=Ctrl(L"BUTTON",L"开始一次性诊断",BS_DEFPUSHBUTTON,20,378,156,45,1);
         cancelButton=Ctrl(L"BUTTON",L"取消",BS_PUSHBUTTON,183,378,96,45,2);
@@ -1019,7 +1090,7 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
             ResetEvent(cancelEvent);ResetEvent(decisionEvent);ResetEvent(helperEvent);helperAction=0;approved=false;resolvingOfficial=false;active=true;SetWorking(true);
             worker=std::thread([](){
                 try{Run();}catch(...){
-                    auto t=new std::wstring(L"KP40 V5 诊断异常结束。未继续请求；无法确认已经发送的请求次数。请发送这份报告，不要再测。");
+                    auto t=new std::wstring(L"KP40 V6 诊断异常结束。未继续请求；无法确认已经发送的请求次数。请发送这份报告，不要再测。");
                     if(!PostMessageW(mainWindow,MSG_DONE,0,(LPARAM)t))delete t;
                 }
             });return 0;
@@ -1054,7 +1125,7 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
     case MSG_HELP_HIDE:HideHelp();return 0;
     case MSG_APPROVE:
         if(!Cancelled()){
-            int answer=MessageBoxW(hwnd,L"原有左摇杆体感映射已确认。是否允许本次向唯一接口阶梯式读取0x35（最多2360次、120秒、每秒最多40次请求；真实连续性仍待验证）？\n不改配置、不进工厂、不输出方向盘；遇首次读取异常立即停止。请保持本窗口前台；按提示操作，随时可取消。\n8次翻转顺序：平放→顶边朝上→右侧朝上→平放→底边朝上→右侧朝上→按键朝下→左侧朝上→平放。每次等待开始提示。",
+            int answer=MessageBoxW(hwnd,L"原有左摇杆体感映射已确认。是否允许本次向唯一接口阶梯式读取0x35（最多2360次、120秒、每秒最多40次请求；真实连续性仍待验证）？\n不改配置、不进工厂、不输出方向盘；遇首次读取异常立即停止。请保持本窗口前台；按提示操作，随时可取消。\n仅在通信达标后进入8次翻转；如果仅最后一级总时间不达标，会关闭主动读取，只检查独立油刹。无论哪种结果只需跑一次。",
                 Title,MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2);
             approved=answer==IDYES&&!Cancelled();
         }
@@ -1134,7 +1205,7 @@ static int VerifyStagePrompts(){
 }
 static int VerifyTransfer(){
     Handle cancel(CreateEventW(nullptr,TRUE,FALSE,nullptr));if(!cancel)return 90;cancelEvent=cancel.value;
-    std::wstring name=L"\\\\.\\pipe\\KP40V5-selftest-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());
+    std::wstring name=L"\\\\.\\pipe\\KP40V6-selftest-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());
     Handle server(CreateNamedPipeW(name.c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_OVERLAPPED,PIPE_TYPE_BYTE|PIPE_READMODE_BYTE|PIPE_WAIT,1,256,256,0,nullptr));
     if(!server)return 91;
     Handle ready(CreateEventW(nullptr,TRUE,FALSE,nullptr));if(!ready)return 92;
@@ -1185,7 +1256,7 @@ static int VerifyEntryNoDevice(){
     std::vector<std::wstring> present;if(!PresentNodes(present))return 62;
     for(auto& id:present)if(TargetModel(Up(id)))return 63; // No actual device fixture.
     wchar_t temp[MAX_PATH]{};if(!GetTempPathW(MAX_PATH,temp))return 64;
-    std::wstring directory=std::wstring(temp)+L"KP40V5-selftest-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());
+    std::wstring directory=std::wstring(temp)+L"KP40V6-selftest-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());
     if(!CreateDirectoryW(directory.c_str(),nullptr))return 65;
     reportDirectoryFixture=directory;
     struct Cleanup{
@@ -1207,7 +1278,7 @@ static int VerifyEntryNoDevice(){
     SendMessageW(own,WM_COMMAND,1,0);
     const auto begin=GetTickCount64();
     while((active.load()||finalReport.empty())&&GetTickCount64()-begin<10000){MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}Sleep(5);}
-    if(active||finalReport.empty()||queryAttempted||!worker.joinable()||!Includes(finalReport,L"状态查询尝试次数=0")||(!Includes(finalReport,L"NoXInputSlot")&&!Includes(finalReport,L"TargetNotPresent")))return 70;
+    if(active||finalReport.empty()||queryAttempted||!worker.joinable()||!Includes(finalReport,L"独立一次性诊断 V6")||!Includes(finalReport,L"状态查询尝试次数=0")||(!Includes(finalReport,L"NoXInputSlot")&&!Includes(finalReport,L"TargetNotPresent")))return 70;
     if(worker.joinable())worker.join();
     WIN32_FIND_DATAW findData{};HANDLE find=FindFirstFileW((directory+L"\\*.txt").c_str(),&findData);
     if(find==INVALID_HANDLE_VALUE)return 71;FindClose(find);
