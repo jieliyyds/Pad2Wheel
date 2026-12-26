@@ -19,6 +19,7 @@ internal static partial class Verification
             string progress=Path.Combine(folder,"kp40-mapped-ui-progress.txt");
             void Mark(string value)=>File.AppendAllText(progress,value+Environment.NewLine);
             var store=new Profiles(temp);store.SaveDevices(DeviceMap.Default);var original=File.ReadAllBytes(Path.Combine(temp,"devices.json"));
+            Require(!store.Games.Single(g=>g.Id=="fh4").Allowed,"fresh fixture starts with no implicit FH4 whitelist");
             var id=new Identity(new string('A',64),new string('B',64),0,BindingProof.UniqueTopologyInference);
             var no=new HomeInputScan([],[],true,null,false);
             var ready=new HomeInputScan([],[0],true,null,false,MappedProof:id);
@@ -144,8 +145,27 @@ internal static partial class Verification
                         var start=ButtonAt(popup,"kp40-mapped-calibrate");var arm=ButtonAt(popup,"kp40-mapped-arm");
                         if(stage==0){Require(start.IsEnabled&&!arm.IsEnabled,"can't arm at unverified preview");stage=1;start.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}
                         else if(stage==1&&commands.Contains("mapped-ack:1"))
-                        {Require(!arm.IsEnabled,"acknowledged cue doesn't fake completed mapping");view=view with{Stage=4,MappedCanArm=true,MappedCue=0,MappedDeadzone=.03,Message="已确认映射方向和中心。"};stage=2;}
-                        else if(stage==2&&arm.IsEnabled){stage=3;arm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));timer.Stop();}
+                        {
+                            Require(!arm.IsEnabled,"acknowledged cue doesn't fake completed mapping");
+                            Mark("actual rendered calibration cue acknowledged");
+                            view=view with{Stage=4,MappedCanArm=true,MappedCue=0,MappedDeadzone=.03,Message="已确认映射方向和中心。"};stage=2;
+                        }
+                        else if(stage==2&&Walk(popup).OfType<TextBlock>().Any(t=>t.Text=="03  已确认映射 · 非六轴"))
+                        {
+                            // Profiles intentionally default to opt-in, even for FH4.
+                            // The real modal must refuse Arm despite completed mapping,
+                            // until a game has actually been authorized in the fixture store.
+                            Require(!arm.IsEnabled,"confirmed mapping cannot arm a game outside the whitelist");
+                            Mark("actual ready view still denies unwhitelisted game");
+                            store.Save(store.Games.Single(g=>g.Id=="fh4") with{Allowed=true});stage=3;
+                        }
+                        else if(stage==3&&arm.IsEnabled)
+                        {
+                            Require(store.Games.Single(g=>g.Id=="fh4").Allowed,"only explicit whitelist permits Arm");
+                            Mark("actual arm enabled only after whitelist consent");
+                            Render((FrameworkElement)popup.Content,folder,"game-entry-kp40-mapped-calibration.png");
+                            stage=4;arm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));timer.Stop();
+                        }
                     }
                     catch(Exception ex){dialogError=ex;timer.Stop();popup.Close();}
                 };
@@ -153,10 +173,10 @@ internal static partial class Verification
                 timer.Start();window.VerifyMappedDialog(()=>view,cmd=>
                 {commands.Add(cmd);if(cmd=="mapped-calibrate")view=view with{Stage=1,MappedCue=1,Message="保持正中并松开输入。"};});timer.Stop();
                 Mark("calibration dialog returned stage="+stage);
-                Require(dialogError==null&&stage==3&&commands.SequenceEqual(["mapped-calibrate","mapped-ack:1","mapped-arm:fh4"]),dialogError?.Message??"actual displayed cue and one explicit arm route only");
+                Require(dialogError==null&&stage==4&&commands.SequenceEqual(["mapped-calibrate","mapped-ack:1","mapped-arm:fh4"]),dialogError?.Message??"actual displayed cue, whitelist gate and one explicit arm route only");
             }
             finally{if(popup?.IsVisible==true)popup.Close();window.Close();}
-            var check=new List<string>();TestKp40MappedCore(check);File.WriteAllLines(file,["PASS: real WPF chooser and explicit consent; no-device/cancel/changed-root denied; temporary plan doesn't save; actual ratio HUD, stale blank, same-gauge physical restoration; real WPF cue/arm UI in isolated synthetic fixture. No real controller, driver or game.",..check]);return 0;
+            var check=new List<string>();TestKp40MappedCore(check);File.WriteAllLines(file,["PASS: real WPF chooser and explicit consent; no-device/cancel/changed-root denied; temporary plan doesn't save; actual ratio HUD, stale blank, same-gauge physical restoration; real WPF cue/whitelist/arm UI in isolated synthetic fixture. No real controller, driver or game.",..check]);return 0;
         }
         catch(Exception e){File.WriteAllText(file,"FAIL: "+e);return 1;}
         finally{if(Directory.Exists(temp))Directory.Delete(temp,true);}
