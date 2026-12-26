@@ -13,7 +13,8 @@ internal sealed record Telemetry(string Message, int Stage = 0, bool Running = f
     bool Recenter = false, bool ResumePending = false, uint Buttons = 0,
     bool MotionReady = false, bool PadReady = false, bool Ambiguous = false,
     double? Preview = null, double OutputMs = -1, string CenterHint = null, int CenterEpoch = 0, string ExternalIssue = null,
-    bool GripEnabled = false, double SentTurn = 0, DrivingReport PreviousDrive = null)
+    bool GripEnabled = false, double SentTurn = 0, DrivingReport PreviousDrive = null,
+    bool MappedSteering=false,double? MappedPosition=null,double MappedDeadzone=0,int MappedCue=0,bool MappedCanArm=false,bool MappedArmed=false)
 {
     internal double DisplayAngle => Preview ?? Angle;
 }
@@ -26,7 +27,7 @@ internal sealed record StopReport(bool Neutral, bool Service, bool Released, str
         $"释放虚拟方向盘　{(Released ? "已完成" : "待检查")}";
 }
 
-internal sealed class Engine(InputReport inputReport = null, Action preflightFixture = null,
+internal sealed partial class Engine(InputReport inputReport = null, Action preflightFixture = null,
     Func<ChannelSetup,bool,(IMotionSource Motion,InputMixer Mixer)> channelsFixture = null, string diagnosticRoot = null)
 {
     internal readonly RaceHub Race = new();
@@ -37,9 +38,9 @@ internal sealed class Engine(InputReport inputReport = null, Action preflightFix
     private Telemetry state = new("体感服务未启动。");
     private readonly DrivingHistory drivingHistory = new(Stopwatch.Frequency);
     private Routing routing = new([], true, "");
-    internal Telemetry State => Volatile.Read(ref state);
+    internal Telemetry State => ProtectMappedView(Volatile.Read(ref state));
     internal bool Busy => worker is { IsCompleted: false };
-    internal bool CleanupUnconfirmed => worker is { IsCompleted: true } last &&
+    internal bool CleanupUnconfirmed => Volatile.Read(ref mappedCleanupUnconfirmed)!=0 || worker is { IsCompleted: true } last &&
         (!last.IsCompletedSuccessfully || !last.Result.Confirmed);
     internal bool ReleasingExternal => !Volatile.Read(ref externalClosed).IsCompleted;
 
@@ -57,12 +58,15 @@ internal sealed class Engine(InputReport inputReport = null, Action preflightFix
     {
         if (Busy) return;
         setup ??= ChannelSetup.Default;
+        if(Volatile.Read(ref mappedCleanupUnconfirmed)!=0)
+        {inputReport?.Block(InputReport.Route(setup),InputFault.Cleanup);Publish(new("北通实验上轮清理未确认。不要再次启动，请安全退出并检查设备。"));return;}
         if (ReleasingExternal)
         {
             inputReport?.Block(InputReport.Route(setup), InputFault.BusyClosing);
             Publish(new("外设仍在关闭。请稍等，确认设备释放后再启动。", PreviousDrive: drivingHistory.Previous));
             return;
         }
+        if(setup.Steering==ChannelSetup.Kp40MappedMotion)setup=setup with{MappedEventEpoch=Interlocked.Read(ref mappedEventEpoch)};
         inputReport?.Begin(InputReport.Route(setup),setup.HomeInput);
         remote.Cancel();
         while (requests.TryDequeue(out _)) { }
@@ -108,6 +112,11 @@ internal sealed class Engine(InputReport inputReport = null, Action preflightFix
             return new(true, true, true, "");
         }
 
+        if(setup.Steering==ChannelSetup.Kp40MappedMotion)
+        {
+            try{return RunMappedTrial(setup,token);}
+            finally{exclusion.ReleaseMutex();}
+        }
         VJoy output = null;
         IMotionSource motion = null;
         ExtensionBus external = null;

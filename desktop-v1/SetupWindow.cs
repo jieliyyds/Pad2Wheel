@@ -371,6 +371,14 @@ internal sealed partial class MainWindow
                     guideDiagnostic=Follow("查看并导出诊断",ShowInputReport);
                     break;
                 case 2:
+                    if(Map.IsKp40Trial)
+                    {
+                        Row("01","官方映射实验 · 非原生六轴","摆正静稳，松开两扳机和所有物理按键，按真实提示右转、回正、左转、回正。不进行60°物理校准。","wheel");
+                        Row("02","配置中的游戏","完成方向确认后选择已运行的白名单游戏试玩；仅输出转向比例及油刹，原物理按键保留。","shield");
+                        if(engine.Busy)guideFollow=Follow("打开映射确认  ›",()=>{if(Navigate("home"))Calibrate();});
+                        else guideFollow=Follow("连接设备  ›",()=>{if(Navigate("home"))OpenHomeConnections();});
+                        break;
+                    }
                     var tabs = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0,0,0,12) };
                     var a = Button("手柄体感",()=>{variant=0;ShowStep();},variant==0,121);
                     a.Margin = new Thickness(0,0,8,0);
@@ -411,6 +419,7 @@ internal sealed partial class MainWindow
                     break;
                 case 3:
                     Row("01","游戏里先选 vJoy","创建或选择自定义方向盘。手动绑定 X 转向、Y 油门、Z 刹车；不要选陀螺仪本体。","wheel");
+                    if(Map.IsKp40Trial)Row("02","北通官方映射实验","手动只绑定 vJoy X/Y/Z；保留原物理手柄按键，不重复绑定原扳机/摇杆给同一动作。若游戏两路同时响应，请安全停止。确认中心与方向后，还需在首页显式启用当前已运行的白名单游戏。","shield");
                     var guide = new StackPanel();
                     guide.Children.Add(Text("可选 · 导入方向盘轴",16,strong:true));
                     var prep = Text("Steam《地平线 4》和《欧卡 2》支持已知配置；Xbox 版《地平线 4》仅在检测到兼容文件时提供选项。其他游戏手动绑定。先退出游戏并安全停止，再点「写入游戏配置」。选择存档和轴，核对预览后确认才会写入；原有按键不动。",13,colors.Muted);

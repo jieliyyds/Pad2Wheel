@@ -59,6 +59,8 @@ namespace G7Pro
                 return;
             }
             if (args is ["--browser-fixture-haptics"]) { await BrowserFixture(dashboard:false,touch:true,haptics:true); return; }
+            if(args is ["--kp40-driver-watch"]){TestMappedDriverWatch();return;}
+            if(args is ["--kp40-mapped-core"]){List<string> checks=[];TestKp40MappedCore(checks);foreach(string item in checks)Console.WriteLine("PASS: "+item);return;}
             if (args is ["--phone-haptics"]) { await TestPhoneHaptics(); return; }
             if (args is ["--phone-wss-race"]) { await TestWssRace(); return; }
             if (args is ["--phone-full-controls"]) { TestPhoneControls([]); await TestFullPhoneWss(); return; }
@@ -113,6 +115,8 @@ namespace G7Pro
             TestMotion(proof);
             TestShutdown(proof);
             TestChannels(proof);
+            TestKp40MappedCore(proof);
+            TestMappedDriverWatch();
             TestPhone(proof);
             foreach (var line in proof) Console.WriteLine(line);
             await Handshake(true);

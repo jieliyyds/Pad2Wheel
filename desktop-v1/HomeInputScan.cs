@@ -3,17 +3,17 @@ using System.Runtime.InteropServices;
 
 namespace G7Pro;
 
-internal enum HomeInputKind { G7, Xbox, Phone, Configured, G7PhonePad, G7EightK }
+internal enum HomeInputKind { G7, Xbox, Phone, Configured, G7PhonePad, G7EightK, Kp40Mapped }
 
 // Only this process holds selection data; UAC relaunch reopens the selector.
-internal sealed record HomeInputTicket(HomeInputKind Kind, string Root = null, ushort Product = 0, int Slot = -1)
+internal sealed record HomeInputTicket(HomeInputKind Kind, string Root = null, ushort Product = 0, int Slot = -1, Kp40Mapped.Identity? MappedIdentity = null, bool MappedReverse=false)
 {
     internal bool UsesGameInput => Kind==HomeInputKind.G7 && Slot==-1 && Product is 0x1004 or 0x109C;
 }
 internal sealed record HomeInputRow(HomeInputKind Kind, string Title, string Status, HomeInputTicket Ticket = null);
 internal sealed record HomeReceiver(ushort Product, string Root);
 internal sealed record HomeInputScan(HomeReceiver[] Receivers, int[] Slots, bool Complete, string ProvenGameInput,
-    bool HasAnotherXbox, string Detail = "", GameInputProbeSummary GameInputProbe = null, InputFault ProbeFault = InputFault.None, bool XInputComplete = true)
+    bool HasAnotherXbox, string Detail = "", GameInputProbeSummary GameInputProbe = null, InputFault ProbeFault = InputFault.None, bool XInputComplete = true, Kp40Mapped.Identity? MappedProof=null, bool MappedReverse=false, string MappedFailure="")
 {
     internal static HomeInputScan Read(CancellationToken cancel, bool gameInput = true, bool xinput = true,
         Func<UserIssue, string> describeIssue = null)

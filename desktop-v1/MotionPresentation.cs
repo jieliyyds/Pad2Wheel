@@ -92,9 +92,11 @@ internal sealed partial class MainWindow
             else if(!progress.InputReady)hint=homeGuide;
             else if(!progress.CenterReady)
             {
-                if(input.Stage>=3&&input.Recenter&&homeCenter.IsEnabled)hint=homeCenter;
+                if(Map.IsKp40Trial&&input.Stage==0)hint=homeCalibrate??homeGuide;
+                else if(input.Stage>=3&&input.Recenter&&homeCenter.IsEnabled)hint=homeCenter;
                 else if(input.Stage==0)hint=homeCalibrate??homeGuide;
             }
+            else if(Map.IsKp40Trial&&!input.MappedArmed)hint=homeCalibrate??homeGuide;
             else if(!progress.GameForeground)hint=homeGuide;
         }
         PointCue(ref homeCue,hint,mode,hint==homeStart||hint==homeCenter?hint?.Foreground??colors.Accent:colors.Accent);

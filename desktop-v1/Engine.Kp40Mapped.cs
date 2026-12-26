@@ -1,0 +1,299 @@
+using System.Diagnostics;
+using G7Probe;
+using Kp40Mapped;
+namespace G7Pro;
+
+internal sealed partial class Engine
+{
+    private Kp40Input mappedInput;
+    private Kp40MappedDriver mappedWatch;
+    private int mappedCleanupUnconfirmed;
+    private long mappedEventEpoch;
+    internal void InvalidateMapped(Kp40InputFault why){Interlocked.Increment(ref mappedEventEpoch);Volatile.Read(ref mappedInput)?.Invalidate(why);}
+    private Telemetry ProtectMappedView(Telemetry view)
+    {
+        if(!view.MappedSteering||!view.Running)return view;
+        var input=Volatile.Read(ref mappedInput);
+        var watch=Volatile.Read(ref mappedWatch);
+        double age=view.FrameAt>0?Frame.Seconds(Stopwatch.GetTimestamp(),view.FrameAt)*1000:-1;
+        bool stale=view.Fresh&&(age<0||age>(view.Live||view.Stage>=2?100:250));
+        return input?.Revoked==true||watch?.Blocked==true||stale ? view with{
+            Message=watch?.Blocked==true?"vJoy调用已超时。停止进一步输出，等待实际中性释放；不要强关。":stale?"映射采样或显示已过期，等待安全停止。":input?.Failure??"映射输入已撤销。",
+            Live=false,Fresh=false,MotionReady=false,PadReady=false,Throttle=0,Brake=0,OutputRate=0,MappedPosition=null,
+            MappedCanArm=false,MappedArmed=false,ResumePending=true,SentTurn=0}:view;
+    }
+
+    // This branch runs under the same Engine worker and global control mutex.
+    // No native gyro Frame, fake physical angle, service, second vJoy writer,
+    // another list of games or additional game configuration is introduced.
+    private StopReport RunMappedTrial(ChannelSetup setup,CancellationToken token)
+    {
+        const string Prefix="北通官方映射实验 · ";
+        if(setup.HomeInput is not {Kind:HomeInputKind.Kp40Mapped,Product:0x5127,MappedIdentity:{ } id} ticket ||
+            !id.Valid||id.Proof!=BindingProof.UniqueTopologyInference||ticket.Slot!=id.Slot||setup.Phone!=null||setup.Dashboard||setup.Rig!=null||
+            setup.Pedals!=ChannelSetup.XInputTriggers||setup.Buttons!=ChannelSetup.Off)
+        {
+            inputReport?.Finish(InputPhase.ChannelBinding,InputFault.ChooseSource);
+            Publish(new(Prefix+"未明确确认本轮唯一接收器和三轴临时方案。",MappedSteering:true));
+            return new(true,true,true,"");
+        }
+        var input=new Kp40Input(id);var watch=new Kp40MappedDriver(input);
+        Volatile.Write(ref mappedInput,input);Volatile.Write(ref mappedWatch,watch);
+        var mapped=new Kp40MappedSession(id,ticket.MappedReverse);
+        Kp40MappedForeground game=null;
+        Task retiringGame=Task.CompletedTask;
+        VJoy output=null;
+        Snapshot? lastObserved=null;
+        long armedAt=0,unrelatedAt=-1,acquiredSample=-1,lastWritten=-1,acquires=0,writes=0,nonzero=0,steerWrites=0,pedalWrites=0,releases=0;
+        string note="正在核对唯一北通原装接收器及同一逻辑槽；只读，尚未获取 vJoy。",result="";
+        bool live=false,authorized=false,allowGate=false,reported=false,neutralConfirmed=true,releasedConfirmed=true,sourceOpened=false,openingFailed=false;
+        var gate=new LiveGate();
+        long samples=0,maxHostGap=0,previousInputAt=-1,startBefore=0,backBefore=0,startDuring=0,backDuring=0;
+        bool mappingConfirmed=false;MappedAuthCode authorization=MappedAuthCode.None;
+        var inputHz=new Rate();var outputHz=new Rate();
+        var phase=InputPhase.ChannelBinding;InputFault fault=InputFault.None;
+        GameProfile tuning=null;
+        double sent=0;
+        void RetireGame()
+        {
+            var old=game;game=null;authorized=false;allowGate=false;gate.Reset();tuning=null;reported=false;sent=0;unrelatedAt=-1;
+            if(old!=null)retiringGame=old.Stop();
+        }
+        void ReleaseOutput()
+        {
+            live=false;allowGate=false;gate.Reset();sent=0;
+            if(output==null)return;
+            // Never attempt a second writer or claim while the first call is blocked.
+            var old=output;output=null;bool neutral=false,released=false;
+            try{neutral=watch.Call(old.Neutral);}
+            catch{watch.Uncertain();}
+            finally
+            {
+                try{watch.Release(old);released=true;}catch{watch.Uncertain();}
+            }
+            neutralConfirmed&=neutral;releasedConfirmed&=released;if(neutral&&released)releases++;
+            if(!neutral||!released)throw new UserIssue("Windows 未确认中性或释放；不能重新启动。请先检查设备。");
+        }
+        void Disarm(string message,MappedAuthCode code=MappedAuthCode.ForegroundLost)
+        { ReleaseOutput();RetireGame();note=message;authorization=code; }
+        void Show(long now,GameProfile profile=null)
+        {
+            bool fresh=lastObserved.HasValue&&mapped.Fresh(now)&&!input.Revoked&&!watch.Blocked;
+            var sample=lastObserved.GetValueOrDefault();
+            Publish(new Telemetry(note,mapped.Stage,true,live&&fresh,fresh,double.NaN,
+                fresh?sample.RT:(byte)0,fresh?sample.LT:(byte)0,inputHz.Measure(Stopwatch.GetTimestamp()),live&&fresh?outputHz.Measure(Stopwatch.GetTimestamp()):0,
+                authorized?profile?.Id??"":"",authorized&&profile!=null?profile.Process:"",
+                fresh?sample.HostTicks:0,Recenter:mapped.Stage==3,ResumePending:!fresh&&mapped.Stage!=0,
+                MotionReady:fresh,PadReady:fresh,CenterEpoch:mapped.CenterEpoch,SentTurn:live&&fresh?sent:0,
+                MappedSteering:true,MappedPosition:fresh?mapped.Position(now):null,MappedDeadzone:mapped.Deadzone,
+                MappedCue:mapped.Cue,MappedCanArm:mapped.CanArm(now)&&!authorized&&retiringGame.IsCompletedSuccessfully,
+                MappedArmed:authorized));
+        }
+        try
+        {
+            inputReport?.At(phase);
+            if(setup.MappedEventEpoch!=Interlocked.Read(ref mappedEventEpoch))input.Invalidate(Kp40InputFault.DeviceChanged);
+            input.Open(token);
+            watch.Start();
+            while(!token.IsCancellationRequested)
+            {
+                remote.Cancel();
+                long now=WindowsReadOnly.Now;
+                if(!input.Check())
+                {
+                    if(output!=null)Disarm("输入核对未完成：已安全中性释放，需重新启用。");
+                    if(input.Revoked)throw InputReport.Issue(InputFault.MotionPaused,input.Failure);
+                    if(sourceOpened) {note="等待当前新鲜映射；尚未输出。";Show(now);}
+                    else Show(now);
+                    token.WaitHandle.WaitOne(5);continue;
+                }
+                bool updated=false;
+                if(input.Latest is Snapshot sample && (!lastObserved.HasValue||sample.At>lastObserved.Value.At))
+                {
+                    now=WindowsReadOnly.Now;
+                    if(!mapped.Accept(sample,now))throw InputReport.Issue(InputFault.MotionPaused,mapped.Text);
+                    if(sourceOpened)
+                    {
+                        if(previousInputAt>=0)maxHostGap=Math.Max(maxHostGap,sample.At-previousInputAt);
+                        previousInputAt=sample.At;samples++;
+                        if((sample.Keys&0x0010)!=0){if(live)startDuring++;else startBefore++;}
+                        if((sample.Keys&0x0020)!=0){if(live)backDuring++;else backBefore++;}
+                    }
+                    lastObserved=sample;updated=true;inputHz.Add();
+                }
+                if(!lastObserved.HasValue){Show(now);token.WaitHandle.WaitOne(5);continue;}
+                if(!sourceOpened)
+                {
+                    // No source/driver claim for missing or ambiguous hardware.
+                    phase=InputPhase.VJoyPreflight;inputReport?.At(phase);
+                    watch.Call(()=>{using var probe=DesktopVJoy.Instance.Open(false);},2000);
+                    if(watch.Blocked||!input.Check())throw InputReport.Issue(InputFault.MotionPaused,"检查期间输入或驱动失效，未获取 vJoy。");
+                    inputReport?.CheckedVJoy();inputReport?.OpenedMotion();sourceOpened=true;phase=InputPhase.InputRunning;
+                    note=mapped.Text;
+                    // Discard the preflight-era snapshot; no center evidence is carried over.
+                    mapped=new Kp40MappedSession(id,ticket.MappedReverse);lastObserved=null;
+                    continue;
+                }
+                bool appForeground=Kp40MappedForeground.OwnForeground();
+                while(requests.TryDequeue(out string request))
+                {
+                    now=WindowsReadOnly.Now;
+                    if(request=="mapped-calibrate")
+                    {
+                        Disarm("重新确认映射，已取消此前输出授权。",MappedAuthCode.Recalibration);mappingConfirmed=false;
+                        if(mapped.Begin(now,true,appForeground))note=mapped.Text;
+                        else note="请在本窗口前台等待新鲜映射数据，再开始确认。";
+                    }
+                    else if(request=="mapped-cancel"&&mapped.Stage is 1 or 2)
+                        throw InputReport.Issue(InputFault.MotionPaused,"映射确认已取消；未启用输出。");
+                    else if(request.StartsWith("mapped-ack:",StringComparison.Ordinal)&&int.TryParse(request.AsSpan(11),out int cue))
+                    {mapped.Ack(cue,now,appForeground);note=mapped.Text;}
+                    else if(request=="center")
+                    {
+                        Disarm("已撤销此前游戏授权；等待回中。",MappedAuthCode.Recentred);
+                        if(mapped.Stage==4)mapped.Recenter(now);
+                        note=mapped.Text;
+                    }
+                    else if(request.StartsWith("mapped-arm:",StringComparison.Ordinal))
+                    {
+                        string selected=request[11..];
+                        // Explicit per-game start, not merely seeing a whitelist game.
+                        if(!appForeground||!mapped.CanArm(now)||authorized||!retiringGame.IsCompletedSuccessfully||
+                            !Volatile.Read(ref routing).Games.Any(p=>p.Id==selected&&p.Allowed))
+                            {note="请在主程序窗口回正并全松输入，选择已启用的白名单游戏；上次关闭必须确认。";authorization=MappedAuthCode.SelectionDenied;continue;}
+                        game=new Kp40MappedForeground(selected,()=>Volatile.Read(ref routing));game.Open(token);
+                        armedAt=now;unrelatedAt=-1;authorized=true;authorization=MappedAuthCode.Pending;allowGate=false;gate.Reset();reported=false;note="已授权本轮：30秒内切回选定游戏，回正松手后才会输出。";
+                    }
+                }
+                int beforeCalibration=mapped.Stage;
+                if(!mapped.Tick(now,updated,appForeground))throw InputReport.Issue(InputFault.MotionPaused,mapped.Text);
+                if(mapped.Centered&&!input.RequireLiveContinuity())throw InputReport.Issue(InputFault.MotionPaused,input.Failure);
+                if(mapped.Stage is 1 or 2)note=mapped.Text;
+                if(mapped.Stage==4&&beforeCalibration!=4){mappingConfirmed=true;if(!authorized)note=mapped.Text;}
+                if(!input.Check()||watch.Blocked)throw InputReport.Issue(InputFault.MotionPaused,input.Failure);
+                GameProfile matched=null;
+                if(authorized&&game!=null)
+                {
+                    var rules=Volatile.Read(ref routing);var fg=game.Current(rules);now=WindowsReadOnly.Now;
+                    if(fg.Revoked){Disarm(fg.Failure,MappedAuthCode.TargetRevoked);}
+                    else if(!live&&now-armedAt>30000){Disarm("切换游戏或获取后正中确认超时；已中性释放，需重新启用本轮试玩。",MappedAuthCode.Timeout);}
+                    else if(!fg.Matched)
+                    {
+                        if(output!=null)Disarm("已离开所选游戏。输出中性并释放，回到主程序后才能再次启用。");
+                        else if(fg.OwnWindow||fg.ShellTransition||fg.TargetForeground||fg.Selecting&&now-armedAt<2000)unrelatedAt=-1;
+                        else if(unrelatedAt<0)unrelatedAt=now;
+                        else if(now-unrelatedAt>100)Disarm("切入无关窗口；已取消尚未输出的试玩授权。",MappedAuthCode.OtherWindow);
+                    }
+                    else if(fg.Profile!=null)
+                    {
+                        matched=fg.Profile;unrelatedAt=-1;
+                        if(output==null&&mapped.CanArm(now))
+                        {
+                            var start=lastObserved.Value;
+                            if(input.Validate(start,now)==Kp40Validation.Current && game.Current(Volatile.Read(ref routing)).Matched && !token.IsCancellationRequested)
+                            {
+                                phase=InputPhase.VJoyAcquire;inputReport?.MatchedGame(matched.Id,matched.Platform);
+                                bool entering=false;
+                                try
+                                {
+                                    output=watch.Call(()=>
+                                    {
+                                        if(token.IsCancellationRequested||watch.Blocked||!game.Current(Volatile.Read(ref routing)).Matched||
+                                            input.Validate(start,WindowsReadOnly.Now)!=Kp40Validation.Current)return null;
+                                        entering=true;return DesktopVJoy.Instance.Open(true);
+                                    });
+                                }
+                                catch{if(entering){openingFailed=true;watch.Uncertain();}throw;}
+                                if(output!=null)
+                                {
+                                    acquires++;authorization=MappedAuthCode.Acquired;acquiredSample=Stopwatch.GetTimestamp();lastWritten=-1;allowGate=false;gate.Reset();
+                                    if(watch.Blocked||!input.Check())throw InputReport.Issue(InputFault.MotionPaused,"驱动获取期间映射已超时：只进行停止清理。");
+                                    note="vJoy 已中性确认。等待获取后新的正中、全松输入；尚未输出。";
+                                }
+                            }
+                        }
+                        if(output!=null&&lastObserved is Snapshot exact&&exact.HostTicks>acquiredSample&&exact.HostTicks!=lastWritten)
+                        {
+                            // Start from a fresh neutral state AFTER acquisition.
+                            // A newer pressed snapshot cannot inherit an old gate.
+                            now=WindowsReadOnly.Now;
+                            if(!allowGate)
+                            {
+                                if(mapped.CanArm(now)&&input.Validate(exact,now)==Kp40Validation.Current)
+                                {allowGate=gate.Check(true,true,0,exact.RT,exact.LT);}
+                                else gate.Reset();
+                            }
+                            if(allowGate&&mapped.AxisForOutput(now) is double axis)
+                            {
+                                // Preserve the selected curve shape only. Physical travel and degree deadzone have no meaning here.
+                                if(tuning==null||tuning.Id!=matched.Id||exact.Released&&Math.Abs(axis)<=.001)tuning=matched;
+                                var demand=Kp40MappedDemand.From(tuning,axis,exact);
+                                double turn=demand.Turn;var pad=demand.Controls;
+                                phase=InputPhase.VJoyOutput;
+                                var permission=watch.Call(()=>
+                                {
+                                    if(token.IsCancellationRequested||watch.Blocked||!game.Current(Volatile.Read(ref routing)).Matched)return Kp40Validation.Revoked;
+                                    var valid=input.Validate(exact,WindowsReadOnly.Now);
+                                    if(valid==Kp40Validation.Current)
+                                    {
+                                        // Sole native write, exact current sample, no raw keys copied.
+                                        output.Send(turn,pad);
+                                    }
+                                    return valid;
+                                });
+                                if(permission==Kp40Validation.Revoked)
+                                {
+                                    if(input.Revoked||watch.Blocked)throw InputReport.Issue(InputFault.MotionPaused,"映射或驱动已失效，停止输出。");
+                                    Disarm("前台、白名单或本轮授权已撤销；需重新启用。");
+                                }
+                                else if(permission==Kp40Validation.Current)
+                                {
+                                    lastWritten=exact.HostTicks;writes++;if(turn!=0||pad.Throttle!=0||pad.Brake!=0)nonzero++;
+                                    if(turn!=0)steerWrites++;if(pad.Throttle!=0||pad.Brake!=0)pedalWrites++;outputHz.Add();
+                                    if(watch.Blocked||input.Revoked)throw InputReport.Issue(InputFault.MotionPaused,"驱动调用后映射或时效已撤销；停止清理。");
+                                    if(!reported){inputReport?.WroteGameOutput();reported=true;}
+                                    if(!game.Current(Volatile.Read(ref routing)).Matched||token.IsCancellationRequested)
+                                        Disarm("前台或本轮授权已撤销；已安全中性释放。");
+                                    else {sent=turn;live=true;authorization=MappedAuthCode.Live;note="当前仅官方映射转向比例与油刹三轴输出；所有物理按键继续交给原手柄。";}
+                                }
+                                // Superseded is not a write, and a not-yet-used gate must not pass a held input.
+                                else if(!live){allowGate=false;gate.Reset();}
+                            }
+                        }
+                    }
+                }
+                phase=InputPhase.InputRunning;Show(WindowsReadOnly.Now,matched);token.WaitHandle.WaitOne(5);
+            }
+        }
+        catch(OperationCanceledException) when(token.IsCancellationRequested){}
+        catch(Exception error){fault=InputReport.Classify(error,phase);result=Friendly(error);ControlTrace("mapped trial stopped",error);}
+        finally
+        {
+            // Input and target authorization revoked first, then the same sole
+            // driver writer retires to neutral / release; no competing cleanup.
+            remote.Cancel();input.Invalidate(Kp40InputFault.Cancelled);mapped.Fail("本轮已停止。");
+            try{ReleaseOutput();}catch(Exception e){result=Join(result,Friendly(e));}
+            RetireGame();
+            var retiringInput=input.Stop();Volatile.Write(ref externalClosed,Task.WhenAll(retiringInput,retiringGame));
+            bool closed=false;
+            try{Volatile.Read(ref externalClosed).WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();closed=input.ClosingConfirmed;}
+            catch{result=Join(result,"北通只读连接尚未确认退出；请关闭程序后检查，不要再次启动。");}
+            if(watch.Blocked)result=Join(result,"驱动调用超时，后续写入已撤销。");
+            if(watch.Unconfirmed||openingFailed)result=Join(result,"Windows 尚未确认中性或释放；不要重复启动。");
+            watch.Dispose();input.Dispose();
+            neutralConfirmed&=!watch.Unconfirmed;releasedConfirmed&=!watch.Unconfirmed;
+            if(!closed||!neutralConfirmed||!releasedConfirmed||watch.Blocked)Interlocked.Exchange(ref mappedCleanupUnconfirmed,1);
+            if(fault!=InputFault.None)inputReport?.Finish(phase,fault);
+            else inputReport?.Finish(InputPhase.Shutdown,closed&&neutralConfirmed&&releasedConfirmed&&!watch.Blocked?InputFault.None:InputFault.Cleanup);
+            MappedStopCode why=!closed||!neutralConfirmed||!releasedConfirmed?MappedStopCode.Cleanup:watch.Blocked||phase is InputPhase.VJoyAcquire or InputPhase.VJoyOutput or InputPhase.VJoyPreflight&&fault!=InputFault.None?MappedStopCode.Driver:
+                token.IsCancellationRequested&&fault==InputFault.None?MappedStopCode.UserStop:
+                input.Fault is not (Kp40InputFault.None or Kp40InputFault.Cancelled)?MappedStopCode.DeviceOrTiming:
+                mapped.Failed&&fault==InputFault.MotionPaused?MappedStopCode.CenterOrDirection:MappedStopCode.Unknown;
+            inputReport?.CaptureMappedResult(acquires,writes,nonzero,steerWrites,pedalWrites,releases,closed&&neutralConfirmed&&releasedConfirmed,watch.Blocked,why,samples,maxHostGap,startBefore,backBefore,startDuring,backDuring,mappingConfirmed,input.Fault,authorization);
+            string summary=$"北通官方映射实验结束：vJoy获取 {acquires}，成功写入 {writes}，非零转向 {steerWrites}，非零油刹 {pedalWrites}，确认释放 {releases}。不是实测游戏响应结论。";
+            Publish(new(result.Length==0?summary:result+"\n"+summary,MappedSteering:true));
+            Volatile.Write(ref mappedInput,null);Volatile.Write(ref mappedWatch,null);
+        }
+        return new(neutralConfirmed,!ReleasingExternal&&input.ClosingConfirmed,releasedConfirmed&&!watch.Blocked,result);
+    }
+}
