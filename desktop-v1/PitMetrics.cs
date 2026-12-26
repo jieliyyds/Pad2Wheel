@@ -15,11 +15,14 @@ internal static class PitMetrics
     // Separate the fixed scale from the original bitmap. Native alpha extends
     // at most 263 units from center even under arbitrary true-angle rotation.
     internal const double DialNative = 608, DialOuterRadius = 286, WheelAlphaRadius = 263, WheelVisualScale = .94;
-    internal const double DialReadoutHeight=45, DialCaptionHeight=21, DialStatusTop=547;
+    internal const double DialReadoutHeight=52, DialCaptionHeight=21, DialStatusTop=547;
     internal static double Diameter(double extra) => Math.Min(700, 450 + .55 * extra);
     internal static double DialCenter(double extra) => (690 + extra) * .5 + 8;
     internal static double DialTop(double extra) => DialCenter(extra) - Diameter(extra) * .5;
-    internal static double DialReadoutTop(double extra) => Math.Max(91,DialCenter(extra)-Diameter(extra)*DialOuterRadius/DialNative-53);
+    // WPF's actual Segoe UI Variable 39 DIP line is 51.873 DIP (measured
+    // from the real 1600x900 client fixture). Reserve that full line plus
+    // the same scale gap rather than pretending its measured height is 45.
+    internal static double DialReadoutTop(double extra) => Math.Max(84,DialCenter(extra)-Diameter(extra)*DialOuterRadius/DialNative-62);
     internal static double WheelInkRadius(double diameter) => diameter * WheelAlphaRadius * WheelVisualScale / DialNative;
     internal static double WheelInkWidth(double diameter) => diameter * (671d/800) * WheelVisualScale;
     internal static double BrandWidth(double width) =>

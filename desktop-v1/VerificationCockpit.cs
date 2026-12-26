@@ -107,7 +107,7 @@ internal static partial class Verification
                     string geometry=$"{width}x{height} @{label}: dial {dial}, digits {digits}, caption {hint}, status {card}; " +
                         $"numberGap={numberGap:F3}, captionGap={captionGap:F3}, statusGap={statusGap:F3}, rimGap={rimGap:F3}";
                     File.AppendAllText(Path.Combine(folder,"cockpit-room-layout.txt"),geometry+Environment.NewLine);
-                    Require(numberGap>=4.99&&captionGap>=-.01&&statusGap>=10.99&&rimGap>=27.99,
+                    Require(numberGap>=4.99&&captionGap>=-.01&&hint.Top>=62.99&&statusGap>=10.99&&rimGap>=27.99,
                         "visible scale, wheel, fixed readout and status have measured clearances: "+geometry);
                     var realBounds=Bounds(g,view);
                     if(width>900)
@@ -115,9 +115,10 @@ internal static partial class Verification
                         double scaleDiameter=realBounds.Width*2*PitMetrics.DialOuterRadius/PitMetrics.DialNative;
                         Require(scaleDiameter>=420&&scaleDiameter<=440&&
                             PitMetrics.WheelInkWidth(realBounds.Width) is >=358 and <=365&&
-                            statusGap*realBounds.Width/dial.Width>=14,
+                            statusGap*realBounds.Width/dial.Width>=14&&numberGap*realBounds.Width/dial.Width>=8,
                             "same-height client windows preserve the approx. 360px wheel, 430px scale and clear status: "+geometry+ $" actual dial {realBounds}");
                     }
+                    else Require(numberGap*realBounds.Width/dial.Width>=5,"minimum actual client window keeps the readout clear: "+geometry);
                 }
             }
             // Full application shell, all existing six palettes, no mockup renderer.

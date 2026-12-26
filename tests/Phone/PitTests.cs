@@ -18,14 +18,18 @@ internal static partial class Verification
                 double wheel=PitMetrics.WheelInkRadius(size);
                 Require(zoom>0&&outer-wheel>=28&&
                     center-outer-(PitMetrics.DialReadoutTop(extension)+PitMetrics.DialReadoutHeight)>=5&&
-                    PitMetrics.DialReadoutTop(extension)-PitMetrics.DialCaptionHeight>=69&&
+                    PitMetrics.DialReadoutTop(extension)-PitMetrics.DialCaptionHeight>=63&&
                     PitMetrics.DialStatusTop+extension-center-wheel>=11,
                     "actual wheel ink, fixed scale, angle and status clear with all-angle margin");
                 if(scale==1&&height==900&&width is 1440 or 1600)
                     Require(2*outer*zoom is >=420 and <=440&&
                         PitMetrics.WheelInkWidth(size)*zoom is >=358 and <=365&&
-                        (PitMetrics.DialStatusTop+extension-center-wheel)*zoom>=14,
+                        (PitMetrics.DialStatusTop+extension-center-wheel)*zoom>=14&&
+                        (center-outer-PitMetrics.DialReadoutTop(extension)-PitMetrics.DialReadoutHeight)*zoom>=8,
                         "wide and narrow same-height dials preserve the 360px legacy wheel and clear scale");
+                if(scale==1&&width==900&&height==570)
+                    Require((center-outer-PitMetrics.DialReadoutTop(extension)-PitMetrics.DialReadoutHeight)*zoom>=5,
+                        "minimum window keeps the numeric line visibly clear");
                 Require(230 + extension * .4 + 184 <= 450 + 5.25 / 6 * extension, "output branch clear of display");
                 Require(77 + 5 * 69 + 60 + 5.25 / 6 * extension < 514 + extension, "last socket before instructions");
                 Require(730 + 72 + extension <= 824 + extension && (Math.Abs(h - (824 + extension) * zoom) < .01 || extension == 480), "footer remains visible");
