@@ -37,6 +37,7 @@ internal sealed partial class MainWindow
         homeCue=null;
         cockpitCeremony?.Clear();
         gauge?.ClearMotionDetail();
+        gauge?.FinishWheelReveal();
         draftReceiptInk?.Clear();
     }
 

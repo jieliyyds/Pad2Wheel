@@ -65,7 +65,7 @@ internal static partial class Verification
         var waiting=stopped with{Message="等待数据",Running=true};
         var fresh=waiting with{Fresh=true,MotionReady=true,PadReady=true};
         var recenter=fresh with{Stage=3,Recenter=true,Preview=18.5,Message="等待回中"};
-        var centered=fresh with{Stage=4,Angle=0,Message="已回中"};
+        var centered=fresh with{Stage=4,Angle=0,CenterEpoch=1,Message="已回中"};
         var live=centered with{Live=true,Angle=-83.25,Throttle=156,Brake=47,Game="fh4",Foreground="forzahorizon4.exe",FrameAt=Stopwatch.GetTimestamp()};
 
         static IEnumerable<DependencyObject> Walk(DependencyObject node)
@@ -189,16 +189,32 @@ internal static partial class Verification
             win.VerifyCockpitFrame(waiting);
             Require(first.Ceremony.CurrentScene!=MotionInk.Scene.Scan,"short weak-input flicker cannot restart scanning");
             win.VerifyCockpitFrame(fresh);
+            foreach(int stage in new[]{0,1,2,3})
+            {
+                var prior=fresh with{Stage=stage,Preview=stage==3?18.5:null,Recenter=stage==3};
+                Require(!win.VerifyCockpitFrame(prior).Wheel.WheelPresented,
+                    "connection or uncompleted calibration never reveals a wheel");
+            }
             win.VerifyCockpitFrame(recenter);
             var needCenter=win.VerifyMotionElements();
             Require(ReferenceEquals(needCenter.Cue,needCenter.Center)&&needCenter.Center.IsEnabled,
                 "actual recenter state selects enabled center control");
             Mid(needCenter.Center.HintInk,MotionInk.Scene.Hint,"recenter prompt");Shot("06-recenter-hint");
-            win.VerifyCockpitFrame(centered);
+            var entity=win.VerifyCockpitFrame(centered).Wheel;
+            Require(entity.WheelPresented&&entity.WheelRevealStarts==1&&entity.EntityAngle==0,
+                "genuine 3→4 accepted-center edge presents and reveals exactly once");
+            Wait(()=>entity.WheelRevealInFlight&&entity.RevealPhase>.10&&entity.RevealPhase<.90,
+                "actual native Gauge assembly clock visibly advances");
+            var early=centered with{Angle=52.125};
+            Exact(early,win.VerifyCockpitFrame(early));
+            Require(entity.EntityAngle==early.Angle&&entity.WheelPresented&&entity.WheelRevealInFlight,
+                "during the native reveal the entity follows the exact underlying angle");
             Mid(first.Ceremony,MotionInk.Scene.Center,"confirmed centering lock");Shot("07-centered");
             var actual=win.VerifyCockpitFrame(live);
             Exact(live,actual);
             Mid(first.Ceremony,MotionInk.Scene.Live,"output edge");Shot("08-live");
+            Wait(()=>!entity.WheelRevealInFlight&&entity.RevealPhase>=1,
+                "actual native Gauge clock finishes and releases the assembly");
             var lost=live with{Fresh=false,Live=false,MotionReady=false,PadReady=false,ResumePending=true};
             var afterLoss=win.VerifyCockpitFrame(lost);
             Require(first.Ceremony.CurrentScene==MotionInk.Scene.None&&afterLoss.Angle=="—"&&afterLoss.Gas.Value==0
@@ -246,6 +262,64 @@ internal static partial class Verification
             Exact(live,win.VerifyCockpitFrame(live));
             Require(off.Ceremony.CurrentScene==MotionInk.Scene.None&&off.Guide.IsEnabled,
                 "off retains exact input and normal buttons");
+            // Entity validation independent of the fixed-scale marker. Off
+            // and reduced must still expose the true wheel without ceremony.
+            var offEntity=win.VerifyCockpitFrame(centered).Wheel;
+            Require(offEntity.WheelPresented&&!offEntity.WheelRevealInFlight&&offEntity.WheelRevealStarts==0,
+                "motion off still displays an immediate actual wheel");
+            Require(win.VerifyCockpitFrame(centered with{Angle=-450}).Wheel.EntityAngle==-450,
+                "motion off preserves the exact negative multi-turn angle");
+            ChooseMode(MotionLook.Full);
+            win.VerifyPage("home",stopped);win.UpdateLayout();
+            var unready=win.VerifyCockpitFrame(recenter).Wheel;
+            Require(!unready.WheelPresented,"uncalibrated fresh pose stays spectral only");
+            var formed=win.VerifyCockpitFrame(centered).Wheel;
+            Require(formed.WheelPresented&&formed.WheelRevealStarts==1,
+                "observed new successful center produces one entity reveal");
+            foreach(double raw in new[]{0d,.0625,45.125,90,179,181,270,359,361,450,720.125,0,-90,-179,-181,-270,-359,-361,-450,-720.125,0})
+            {
+                var t=centered with{Angle=raw};
+                var frame=win.VerifyCockpitFrame(t);
+                Require(ReferenceEquals(frame.Wheel,formed)&&formed.EntityAngle==raw&&formed.Angle==raw&&
+                    frame.Angle==raw.ToString("+0.0;-0.0;0.0",System.Globalization.CultureInfo.InvariantCulture)+"°"&&
+                    formed.WheelRevealStarts==1,"fixed raw multi-turn entity, not compressed scale "+raw);
+            }
+            // No game foreground is still a genuinely calibrated preview.
+            Require(formed.WheelPresented,"white-list/game focus is not the calibration predicate");
+            var stage4Recenter=centered with{CenterEpoch=2,Angle=0};
+            Require(win.VerifyCockpitFrame(stage4Recenter).Wheel.WheelRevealStarts==1,
+                "normal recenter inside stage 4 is no second reveal");
+            foreach(var invalid in new[]{
+                stage4Recenter with{Fresh=false,MotionReady=true,Angle=77},
+                stage4Recenter with{ResumePending=true,Angle=78},
+                stage4Recenter with{Ambiguous=true,Angle=79},
+                stage4Recenter with{ExternalIssue="模拟输入问题",Angle=80},
+                stage4Recenter with{Recenter=true,Angle=81},
+                stage4Recenter with{Preview=12,Angle=82}})
+            {
+                var hidden=win.VerifyCockpitFrame(invalid).Wheel;
+                Require(!hidden.WheelPresented&&!hidden.WheelRevealInFlight&&hidden.EntityAngle==0,
+                    "invalid stage4 cannot display/reposition/reanimate stale entity");
+                var back=win.VerifyCockpitFrame(stage4Recenter).Wheel;
+                Require(back.WheelPresented&&back.WheelRevealStarts==1,
+                    "soft pause recovery never replays formation");
+            }
+            win.VerifyCockpitFrame(recenter with{CenterEpoch=3});
+            Require(!formed.WheelPresented,"real loss or new calibration hides entity");
+            var second=centered with{CenterEpoch=4};
+            Require(win.VerifyCockpitFrame(second).Wheel.WheelRevealStarts==2,
+                "a genuinely new accepted center can create one new formation");
+            Wait(()=>formed.WheelRevealInFlight&&formed.RevealPhase>.10&&formed.RevealPhase<.90,
+                "second real assembly can advance before an interruption");
+            var interrupted=second with{Fresh=false,ResumePending=true,MotionReady=false,Angle=72};
+            Require(!win.VerifyCockpitFrame(interrupted).Wheel.WheelPresented&&!formed.WheelRevealInFlight,
+                "mid-assembly soft pause immediately removes entity and its clock");
+            Require(win.VerifyCockpitFrame(second).Wheel.WheelPresented&&formed.WheelRevealStarts==2&&
+                !formed.WheelRevealInFlight,"recovering same completed stage never replays assembly");
+            win.VerifyPage("home",second);win.UpdateLayout();
+            var rebuilt=win.VerifyCockpitFrame(second).Wheel;
+            Require(rebuilt.WheelPresented&&rebuilt.WheelRevealStarts==0&&!rebuilt.WheelRevealInFlight,
+                "already-calibrated navigation/rebuild is static, no fabricated event");
             // Retained steering decoration may never become the control axis.
             // Deterministic fixture timestamps test the actual measured segment,
             // reverse, repeat, disable and transport loss independently.
@@ -253,6 +327,22 @@ internal static partial class Verification
             {
                 var physical=new Gauge(new Colorset(store.Settings)){Range=900};
                 long at=Stopwatch.GetTimestamp(), one=Math.Max(1,Stopwatch.Frequency/1000);
+                foreach(int range in new[]{180,360,540,720,900})
+                {
+                    physical.Range=range;
+                    foreach(double actualAngle in new[]{range/2d,0d,-range/2d})
+                    {
+                        physical.Angle=actualAngle;
+                        var specimen=centered with{Angle=actualAngle};
+                        physical.ShowWheel(specimen,true,false,false,at);
+                        Require(physical.WheelPresented&&physical.EntityAngle==actualAngle,
+                            "range only changes fixed gauge scale, not raw entity pose");
+                    }
+                }
+                physical.ShowWheel(centered with{Angle=double.NaN},true,false,false,at);
+                Require(!physical.WheelPresented&&!physical.WheelRevealInFlight,
+                    "non-finite underlying angle cannot authorize the entity");
+                physical.Range=900;
                 physical.Signal(true,true);
                 physical.Angle=0;physical.ShowMotionDetail(true,0,at);
                 Require(!physical.MotionDetailVisible,"first valid sample is not a fictitious trail");
@@ -293,14 +383,14 @@ internal static partial class Verification
                 {
                     dc.DrawImage(raw,new Rect(0,0,1600,1000));
                     dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(225,13,15,19)),null,new Rect(1050,950,515,35),5,5);
-                    var caption=new FormattedText("APEX 光谱  /  模拟输入  /  "+label,
+                    var caption=new FormattedText("APEX Vector D  /  模拟输入  /  "+label,
                         System.Globalization.CultureInfo.InvariantCulture,FlowDirection.LeftToRight,
                         new Typeface("Microsoft YaHei UI"),16,Brushes.White,1);
                     dc.DrawText(caption,new Point(1062,957));
                 }
                 var bitmap=new RenderTargetBitmap(1600,1000,96,96,PixelFormats.Pbgra32);bitmap.Render(art);
                 var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));
-                using var file=File.Create(Path.Combine(folder,$"game-entry-modern-hud-study-{studyIndex++:D2}.png"));encoder.Save(file);
+                using var file=File.Create(Path.Combine(folder,$"game-entry-vector-wheel-study-{studyIndex++:D2}.png"));encoder.Save(file);
             }
             Study("未连接");
             win.VerifyCockpitFrame(fresh);
@@ -313,11 +403,14 @@ internal static partial class Verification
             artwork.Clear();
             win.VerifyCockpitFrame(recenter);
             Study("右转 · 等待回中");
-            win.VerifyCockpitFrame(centered);
+            var sampleWheel=win.VerifyCockpitFrame(centered).Wheel;
             foreach(double phase in phases)
             {
-                artwork.VerificationFrame(MotionInk.Scene.Center,spectral,phase);Study("基准锁定");
+                artwork.VerificationFrame(MotionInk.Scene.Center,spectral,phase);
+                sampleWheel.VerificationWheelPhase(phase);
+                Study("真回中 · 粒子合成方向盘");
             }
+            sampleWheel.FinishWheelReveal();
             artwork.Clear();
             Exact(live,win.VerifyCockpitFrame(live));
             foreach(double phase in phases)
@@ -329,11 +422,20 @@ internal static partial class Verification
             // measured directional trail only when Windows motion is enabled.
             var moved=live with{Angle=-117.25,FrameAt=Stopwatch.GetTimestamp()};
             Exact(moved,win.VerifyCockpitFrame(moved));
-            Shot("modern-hud-real-pose-synthetic");
+            Shot("vector-wheel-real-pose-synthetic");
+            // Actual WPF samples from the same in-place entity, no reconstructed
+            // animation in post. Preserve the full real signed multi-turn angle.
+            foreach(double v in new[]{0d,90,180,270,360,450,360,270,180,90,0,-90,-180,-270,-360,-450})
+            {
+                var sample=live with{Angle=v,FrameAt=Stopwatch.GetTimestamp()};
+                Exact(sample,win.VerifyCockpitFrame(sample));
+                Require(sampleWheel.EntityAngle==v,"visual study raw angle exactly "+v);
+                Study("轮身真实跟手 "+v.ToString("+0;-0;0")+"°");
+            }
             win.VerifyCockpitFrame(lost);
             Study("断流 · 无输出");
-            File.WriteAllText(Path.Combine(folder,"motion-modern-hud-study.txt"),
-                "Synthetic input, actual production WPF drawing at sampled phases. 0 idle; 1-6 link; 7 turn; 8-13 center; 14-19 live; 20 loss. This is a visual study, not hardware or elapsed timing evidence.");
+            File.WriteAllText(Path.Combine(folder,"motion-vector-wheel-study.txt"),
+                "Synthetic input, actual production WPF drawing at sampled phases. 0 idle; 1-6 link; 7 turn; 8-13 center; 14-19 live; 20-35 true raw multi-turn poses; 36 loss. This is a visual study, not hardware or elapsed timing evidence.");
             File.WriteAllText(Path.Combine(folder,"motion-v2.txt"),
                 "PASS: actual WPF UI, real finite animation clock mid/settled frames, sequential guide, click ripple removed, real waiting/link/center/output edges (synthetic input), static on rebuild, loss cancellation, actual page navigation, calibration row decoration, synthetic save receipt, native click setting persistence, reduced/off, exact pose/pedals, no route or other preference rewrite. No physical controller/driver/game/performance benchmark.");
         }

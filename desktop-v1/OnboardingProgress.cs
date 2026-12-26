@@ -6,12 +6,19 @@ internal sealed record OnboardingProgress(
     bool DriverReady, bool InputReady, bool CenterReady, bool Live,
     bool Whitelist, bool NeedsDiagnostics, bool Running, bool GameForeground)
 {
+    private static bool InputReadyNow(Telemetry input,bool cleanupUnconfirmed) =>
+        input.Running && input.Fresh && !input.Ambiguous && input.ExternalIssue == null && !cleanupUnconfirmed;
+    private static bool CenterAfterInput(Telemetry input,bool inputReady) =>
+        inputReady && input.Stage == 4 && !input.Recenter && !input.ResumePending;
+    internal static bool CenterReadyNow(Telemetry input,bool cleanupUnconfirmed) =>
+        CenterAfterInput(input,InputReadyNow(input,cleanupUnconfirmed));
+
     internal static OnboardingProgress Read(Telemetry input, InputAttempt attempt, GameProfile game,
         bool driverCheckedNow, bool cleanupUnconfirmed)
     {
         bool running = input.Running;
-        bool inputReady = running && input.Fresh && !input.Ambiguous && input.ExternalIssue == null && !cleanupUnconfirmed;
-        bool centered = inputReady && input.Stage == 4 && !input.Recenter && !input.ResumePending;
+        bool inputReady=InputReadyNow(input,cleanupUnconfirmed);
+        bool centered=CenterAfterInput(input,inputReady);
         bool failed = !running && attempt is {Result: InputResult.Failed or InputResult.Blocked} &&
             attempt.Fault is not (InputFault.None or InputFault.WaitingForPair or InputFault.WaitingAdmin or InputFault.ChooseSource);
         bool diagnostic = failed || cleanupUnconfirmed || running &&

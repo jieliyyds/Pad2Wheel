@@ -87,9 +87,32 @@ internal sealed partial class MainWindow
         };
     }
 
+    private bool? angleForWheel;
+    private double homeAngleExtra;
+    private void PositionWheelReadout(bool shown)
+    {
+        if(angle is null||angleCaption is null||gauge is null||angleForWheel==shown)return;
+        angleForWheel=shown;
+        if(shown)
+        {
+            // Fixed numerical HUD above the rotating wheel, not a rotated hub
+            // value. Existing angle TextBlock and every real datum are retained.
+            double top=(690+homeAngleExtra-PitMetrics.Diameter(homeAngleExtra))*.5;
+            angle.FontSize=43;angle.Height=53;
+            Canvas.SetTop(angle,top-42);
+            angleCaption.Height=25;Canvas.SetTop(angleCaption,top-59);
+        }
+        else
+        {
+            angle.FontSize=64;angle.Height=79;
+            Canvas.SetTop(angle,(690+homeAngleExtra)*.5-45);
+            angleCaption.Height=32;Canvas.SetTop(angleCaption,(690+homeAngleExtra)*.5+35);
+        }
+    }
+
     private void Home()
     {
-        ResetHomeMotion();
+        ResetHomeMotion();angleForWheel=null;homeAngleExtra=0;
         PitTitle("01", "驾驶前检查", "");
         homeGuide = PitAction(canvas, "使用指引  ›", () =>
         {
@@ -216,8 +239,8 @@ internal sealed partial class MainWindow
         Add(stage,angle,332.5,300,380,79);
         reflow+=extra=>
         {
-            Canvas.SetTop(angle,(690+extra)*.5-45);
-            Canvas.SetTop(angleCaption,(690+extra)*.5+35);
+            homeAngleExtra=extra;angleForWheel=null;
+            PositionWheelReadout(gauge.WheelPresented);
         };
         Add(stage, statusStrip = new Border
         {

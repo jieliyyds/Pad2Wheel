@@ -49,7 +49,8 @@ internal static partial class Verification
             {
                 var frame = win.VerifyCockpitFrame(input);
                 Require(frame.Wheel.SignalAvailable && frame.Wheel.SignalLive &&
-                    frame.Wheel.Angle == input.Angle && frame.Angle == numeric &&
+                    frame.Wheel.Angle == input.Angle && frame.Wheel.WheelPresented &&
+                    frame.Wheel.EntityAngle == input.Angle && frame.Angle == numeric &&
                     frame.Caption == "当前角度", "exact live dial " + numeric);
                 Require(Math.Sign(frame.Wheel.SignalArcStep) == Math.Sign(input.Angle) &&
                     frame.Gas.Value == input.Throttle && frame.Brake.Value == input.Brake &&
@@ -84,7 +85,7 @@ internal static partial class Verification
             var stale = negative with {Live=false, Fresh=false, MotionReady=false, PadReady=false, ResumePending=true};
             var pause = win.VerifyCockpitFrame(stale);
             Require(ReferenceEquals(wheel,pause.Wheel) && !wheel.SignalAvailable && !wheel.SignalLive &&
-                wheel.SignalArcStep == 0 && wheel.Angle == negative.Angle && wheel.Opacity < 1 &&
+                wheel.SignalArcStep == 0 && !wheel.WheelPresented && wheel.Angle == negative.Angle && wheel.Opacity < 1 &&
                 pause.Angle == "—" && pause.Caption == "角度不可用 · 不输出" &&
                 pause.Gas.Value == 0 && pause.Brake.Value == 0 && pause.GasText == "—" && pause.BrakeText == "—",
                 "stale protection immediately clears arc, both pedals and numeric reading");
@@ -101,7 +102,7 @@ internal static partial class Verification
             var preview = live with {Live=false, Stage=3, Angle=0, Preview=-18.5, Recenter=true, Game=""};
             var calibration = win.VerifyCockpitFrame(preview);
             Require(wheel.SignalAvailable && !wheel.SignalLive && wheel.SignalArcStep < 0 &&
-                wheel.Angle == -18.5 && wheel.Opacity == 1 && calibration.Angle == "-18.5°" &&
+                wheel.Angle == -18.5 && !wheel.WheelPresented && wheel.Opacity == 1 && calibration.Angle == "-18.5°" &&
                 calibration.Caption == "输入预览  /  尚未回中", "fresh calibration preview is input, never output");
             State("等待手动回中", calibration.Pit);
             Shot("apex-dark-preview");

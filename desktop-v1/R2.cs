@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Diagnostics;
+using System.Windows.Media.Animation;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -109,11 +110,26 @@ internal sealed class Gauge : FrameworkElement
 {
     private readonly Colorset colors;
     private readonly RotateTransform wheelPose=new(0,304,304);
+    private readonly RotateTransform entityPose=new(0,304,304);
+    private readonly DrawingGroup entityDrawing=new();
+    private bool observedWheel,previousStage4,readyInStage,wheelPresented;
+    private int previousCenterEpoch,revealStarts,clockGeneration;
+    private int? pendingRevealEpoch;
+    private long pendingRevealAt;
+    private static readonly DependencyProperty RevealPhaseProperty=DependencyProperty.Register(
+        "RevealPhase",typeof(double),typeof(Gauge),
+        new FrameworkPropertyMetadata(1d,FrameworkPropertyMetadataOptions.AffectsRender));
+    internal double RevealPhase=>Math.Clamp((double)GetValue(RevealPhaseProperty),0,1);
+    internal bool WheelPresented=>wheelPresented;
+    internal bool WheelRevealInFlight=>wheelPresented&&RevealPhase<1;
+    internal int WheelRevealStarts=>revealStarts;
+    internal double EntityAngle=>entityPose.Angle;
     private readonly RotateTransform markerPose=new(0,304,304);
     private readonly DrawingGroup telemetryArc=new(),movementDetail=new();
     private readonly GeometryDrawing arcBroad,arcCore,motionTrail,motionGlow,motionEcho,motionDiffusion;
     private readonly Pen pointerHalo;
-    private DrawingGroup dial;
+    private DrawingGroup dial,spectrumWord;
+    private double spectrumWordDpi;
     private bool dialHighContrast,arcAvailable,arcLive;
     private int arcStep;
     private double degrees;
@@ -151,6 +167,9 @@ internal sealed class Gauge : FrameworkElement
     internal Gauge(Colorset palette)
     {
         colors=palette;
+        entityDrawing.Transform=entityPose;
+        entityDrawing.Children.Add(WheelArtwork.For(colors.Palette));
+        Unloaded+=(_,_)=>{pendingRevealEpoch=null;FinishWheelReveal();};
         var accent=((SolidColorBrush)colors.Accent).Color;
         var ink=((SolidColorBrush)colors.Ink).Color;
         var gradient=new LinearGradientBrush(CockpitPolish.Mix(accent,ink,.36),accent,36);
@@ -176,6 +195,70 @@ internal sealed class Gauge : FrameworkElement
         movementDetail.Children.Add(motionDiffusion);movementDetail.Children.Add(motionEcho);
         movementDetail.Children.Add(motionGlow);movementDetail.Children.Add(motionTrail);movementDetail.Children.Add(cursorGlow);
         movementDetail.Opacity=0;
+    }
+    // Pure view gate. The caller supplies the existing real calibration
+    // predicate. Stage/epoch are only used to detect one genuine entry edge;
+    // neither may independently authorize the wheel.
+    internal void ShowWheel(Telemetry input,bool confirmed,bool canAnimate,bool mayQueue,long now)
+    {
+        bool stage4=input.Running&&input.Stage==4;
+        bool rising=observedWheel&&!previousStage4&&stage4&&input.CenterEpoch!=previousCenterEpoch;
+        observedWheel=true;previousStage4=stage4;previousCenterEpoch=input.CenterEpoch;
+        bool valid=stage4&&confirmed&&input.Preview is null&&double.IsFinite(input.Angle);
+        if(!valid)
+        {
+            if(!stage4)readyInStage=false;
+            pendingRevealEpoch=null;
+            FinishWheelReveal();
+            if(wheelPresented){wheelPresented=false;InvalidateVisual();}
+            return;
+        }
+        // Always assign the raw true angle, not DisplayAngle/preview, not the
+        // fixed-scale marker, not a smoothed or single-turn compressed number.
+        if(entityPose.Angle!=input.Angle)entityPose.Angle=input.Angle;
+        if(!wheelPresented){wheelPresented=true;InvalidateVisual();}
+        if(!readyInStage)
+        {
+            readyInStage=true;
+            if(rising&&mayQueue){pendingRevealEpoch=input.CenterEpoch;pendingRevealAt=now;}
+        }
+        if(!mayQueue)
+        {
+            pendingRevealEpoch=null;FinishWheelReveal();
+            return;
+        }
+        if(pendingRevealEpoch is int epoch)
+        {
+            if(epoch!=input.CenterEpoch||now-pendingRevealAt>Stopwatch.Frequency*2)
+                pendingRevealEpoch=null;
+            else if(canAnimate)
+            {
+                pendingRevealEpoch=null;
+                PlayWheelReveal();
+            }
+        }
+        // An inactive/minimized pane cannot keep an active rendering clock.
+        if(!canAnimate)FinishWheelReveal();
+    }
+    internal void FinishWheelReveal()
+    {
+        if(!DependencyPropertyHelper.GetValueSource(this,RevealPhaseProperty).IsAnimated&&RevealPhase>=1)return;
+        clockGeneration++;
+        BeginAnimation(RevealPhaseProperty,null);
+        SetValue(RevealPhaseProperty,1d);
+    }
+    private void PlayWheelReveal()
+    {
+        FinishWheelReveal();int generation=++clockGeneration;revealStarts++;
+        var clock=new DoubleAnimation(0,1,TimeSpan.FromMilliseconds(880)){FillBehavior=FillBehavior.Stop};
+        clock.Completed+=(_,_)=>{if(generation==clockGeneration)FinishWheelReveal();};
+        BeginAnimation(RevealPhaseProperty,clock,HandoffBehavior.SnapshotAndReplace);
+    }
+    // Explicit synthetic-frame sampling by the isolated WPF verifier only.
+    internal void VerificationWheelPhase(double p)
+    {
+        FinishWheelReveal();
+        if(wheelPresented)SetValue(RevealPhaseProperty,Math.Clamp(p,0,1));
     }
     internal void Signal(bool available,bool live)
     {
@@ -295,7 +378,6 @@ internal sealed class Gauge : FrameworkElement
             }
             // Fixed top datum and brand: distinct from the real moving cursor.
             d.DrawLine(Stroke(colors.Ink,1.8,200),PointAt(278,0),PointAt(286,0));
-            TextAt(d,"P2W   /   STEERING",15,colors.Muted,new Point(304,200),"Segoe UI");
         }
         face.Freeze();return dial=face;
     }
@@ -305,12 +387,23 @@ internal sealed class Gauge : FrameworkElement
         d.PushTransform(new ScaleTransform(ActualWidth/608,ActualHeight/608));
         bool hc=SystemParameters.HighContrast;
         d.DrawDrawing(DialFace(hc));
-        // A single translucent pair of abstract orientation sweeps, not an
-        // object or a second numerical angle. Exact physical rotation only.
-        if(!hc)
+        // Before actual calibration preserve the existing optical spectrum.
+        // Afterwards draw a distinct flat D wheel at the exact raw true angle.
+        if(wheelPresented)
         {
-            d.PushTransform(wheelPose);d.DrawDrawing(WheelArtwork.For(colors.Palette));d.Pop();
+            double phase=RevealPhase;
+            double alpha=phase>=1?1:.10+.90*Math.Clamp((phase-.17)/.68,0,1);
+            d.PushOpacity(alpha);d.DrawDrawing(entityDrawing);d.Pop();
+            if(phase<1&&!hc)
+            {
+                d.PushTransform(entityPose);WheelArtwork.Reveal(d,colors.Palette,phase);d.Pop();
+            }
         }
+        else if(!hc)
+        {
+            d.PushTransform(wheelPose);d.DrawDrawing(WheelArtwork.OrbitFor(colors.Palette));d.Pop();
+        }
+        if(!wheelPresented)d.DrawDrawing(SpectrumWord());
         d.DrawDrawing(telemetryArc);
         if(!hc)d.DrawDrawing(movementDetail);
         d.PushTransform(markerPose);
@@ -320,6 +413,14 @@ internal sealed class Gauge : FrameworkElement
         foreach(int factor in new[]{-5,-3,3,5})
             TextAt(d,(Range*factor/10).ToString("+0;-0")+"°",16,colors.Muted,PointAt(300,factor*24),"Bahnschrift");
         d.Pop();
+    }
+    private DrawingGroup SpectrumWord()
+    {
+        double dpi=VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        if(spectrumWord!=null&&dpi==spectrumWordDpi)return spectrumWord;
+        var g=new DrawingGroup();
+        using(var d=g.Open())TextAt(d,"P2W   /   STEERING",15,colors.Muted,new Point(304,200),"Segoe UI");
+        g.Freeze();spectrumWordDpi=dpi;return spectrumWord=g;
     }
     private void TextAt(DrawingContext d,string value,double size,Brush ink,Point at,string family)
     {

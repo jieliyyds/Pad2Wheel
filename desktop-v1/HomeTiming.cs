@@ -43,7 +43,8 @@ internal sealed partial class MainWindow
     {
         bool preview = s.Preview.HasValue;
         double degrees = s.DisplayAngle;
-        bool visible = preview || s.Stage == 4 && (s.Fresh || s.MotionReady);
+        bool finite=double.IsFinite(degrees);
+        bool visible = finite&&(preview || s.Stage == 4 && (s.Fresh || s.MotionReady));
         bool unavailable = s.Running && !visible;
         bool movingDisplay = MotionLook.Key(store.Settings.Motion)==MotionLook.Full && SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast && !detailsOpen && !pairingOpen &&
             (verifying || (IsVisible && IsActive && WindowState!=WindowState.Minimized));
@@ -56,8 +57,18 @@ internal sealed partial class MainWindow
         // A missing pose is not a zero-degree reading. Dim the last drawing and
         // blank its numeric value instead of snapping the wheel to straight ahead.
         gauge.Signal(s.Running && visible && s.Fresh, s.Live);
-        if (!unavailable && gauge.Angle != degrees) gauge.Angle = degrees;
-        gauge.ShowMotionDetail(movingDisplay&&s.Running&&visible&&s.Fresh,degrees,Stopwatch.GetTimestamp());
+        if (finite&&!unavailable&&gauge.Angle!=degrees)gauge.Angle=degrees;
+        long now=Stopwatch.GetTimestamp();
+        gauge.ShowMotionDetail(movingDisplay&&s.Running&&visible&&s.Fresh,degrees,now);
+        bool mayQueue=MotionLook.Key(store.Settings.Motion)==MotionLook.Full&&SystemParameters.ClientAreaAnimation&&
+            !SystemParameters.HighContrast&&!detailsOpen&&!pairingOpen;
+        bool canReveal=movingDisplay;
+        // Dedicated verification can exercise the real native clock on RDP
+        // even when the runner has desktop animation disabled.
+        if(verifying&&motionFixture&&MotionLook.Key(store.Settings.Motion)==MotionLook.Full&&!detailsOpen&&!pairingOpen)
+            mayQueue=canReveal=true;
+        gauge.ShowWheel(s,OnboardingProgress.CenterReadyNow(s,RoutingCleanupUnconfirmed),canReveal,mayQueue,now);
+        PositionWheelReadout(gauge.WheelPresented);
         double opacity = unavailable ? 0.35 : 1;
         if (gauge.Opacity != opacity) gauge.Opacity = opacity;
         Set(angleCaption, unavailable ? "角度不可用 · 不输出" : preview ? "输入预览  /  尚未回中" : visible && !s.Live ? "输入预览  /  未输出" : "当前角度");
