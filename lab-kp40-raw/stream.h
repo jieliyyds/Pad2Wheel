@@ -24,7 +24,7 @@ inline Vec basis(int signedAxis){Vec v{};if(signedAxis&&std::abs(signedAxis)<=3)
 inline Vec acc(const Raw& a){return {(double)a[3],(double)a[4],(double)a[5]};}
 inline Vec gyro(const Raw& a){return {(double)a[0],(double)a[1],(double)a[2]};}
 struct QueryCost{double overshoot{},scan{},slots{},retire{},writeInterval{-1},writeCompletion{},sinceLastWriteComplete{-1};};
-struct Sample {double ms{},responseMs{};Raw raw{};int lt{},rt{};uint32_t packet{};QueryCost timing{};};
+struct Sample {double ms{},responseMs{};Raw raw{};int lt{},rt{};uint32_t packet{};QueryCost timing{};int lx{};};
 struct Block{
  std::vector<Sample> s;
  double windowStart{-1},windowEnd{-1},cueDelayMs{};bool windowCompleted{};

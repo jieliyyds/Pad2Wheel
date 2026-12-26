@@ -37,6 +37,7 @@ extern "C" {
 #include "deadline_wait.h"
 #include "passive_pedals.h"
 #include "capture_flow.h"
+#include "v8_flow.h"
 #include <iomanip>
 #if __has_include("build_identity.h")
 #include "build_identity.h"
@@ -44,9 +45,9 @@ extern "C" {
 #define KP40_BUILD L"local-unversioned"
 #endif
 
-static constexpr const wchar_t *Title=L"北通鲲鹏40 · V7 一次性验证";
+static constexpr const wchar_t *Title=L"北通鲲鹏40 · V8 转向输入验证";
 static constexpr UINT MSG_TEXT=WM_APP+1, MSG_DONE=WM_APP+2, MSG_APPROVE=WM_APP+3, MSG_HELP=WM_APP+4, MSG_HELP_HIDE=WM_APP+5, MSG_STAGE_READY=WM_APP+6;
-static HWND mainWindow{},intro{},progress{},dataBox{},wheelPreview{},versionCheck{},startButton{},cancelButton{},copyButton{},saveButton{},helpText{},helpCheck{},helpWait{};
+static HWND mainWindow{},intro{},progress{},dataBox{},wheelPreview{},versionCheck{},startButton{},cancelButton{},skipButton{},copyButton{},saveButton{},helpText{},helpCheck{},helpWait{};
 static HANDLE cancelEvent{},decisionEvent{},helperEvent{},stageEvent{};
 static std::atomic<bool> active{false},approved{false},queryAttempted{false},resolvingOfficial{false},ioPoisoned{false};
 static std::atomic<int> helperAction{0};
@@ -67,11 +68,27 @@ static std::atomic<bool> previewValid{false},previewUiReady{false};
 static bool previewFixtureForeground=false;
 #endif
 static std::atomic<unsigned> previewPaints{0};
-static std::atomic<double> visualAngle{0},visualStamp{-1};
-static void PreviewOff(){previewValid=false;visualStamp=-1;}
-static void PreviewPublish(double angle,double stamp){
-    if(!std::isfinite(angle)||std::abs(angle)>110||!std::isfinite(stamp)||stamp<0){PreviewOff();return;}
-    visualAngle=angle;visualStamp=stamp;previewValid=true;
+static std::atomic<double> visualAngle{0},visualStamp{-1},rawPercent{0},rawStamp{-1};
+static std::atomic<int> visualLt{0},visualRt{0};
+static int mappingNeutral=0,mappingPolarity=0;
+static std::atomic<bool> rawValid{false},previewConsent{false},mappingVerified{false};
+static std::atomic<unsigned> rawPaints{0};
+static std::atomic<bool> skipAllowed{false};
+static std::atomic<unsigned long> skipRequested{0},skipEpoch{0};
+static void PreviewRawOff(){rawValid=false;rawStamp=-1;}
+
+static void PreviewOff(){previewValid=false;visualStamp=-1;PreviewRawOff();}
+// The old full-physics route is preserved but never executed by V8.
+// It cannot accidentally label a raw percent as a physical angle.
+static void PreviewPublish(double,double){PreviewRawOff();}
+static void PreviewOrdinary(const XINPUT_GAMEPAD& p,double stamp){
+    if(!std::isfinite(stamp)||stamp<0){PreviewOff();return;}
+    visualAngle=kp40_v8::LxPercent(p.sThumbLX);
+    visualLt=p.bLeftTrigger;visualRt=p.bRightTrigger;visualStamp=stamp;previewValid=true;
+}
+static void PreviewRaw(double value,double stamp){
+    if(!std::isfinite(value)||std::abs(value)>100||!std::isfinite(stamp)||stamp<0){PreviewRawOff();return;}
+    rawPercent=value;rawStamp=stamp;rawValid=true;
 }
 static constexpr UINT_PTR PreviewTimer=801;
 
@@ -159,7 +176,7 @@ static bool Same(const Identity&a,const Identity&b){return !a.path.empty()&&a.pa
 // Worker-thread-only diagnostic. Export literal reason codes/numeric native
 // error codes, never instance IDs, addresses, arbitrary app names or raw paths.
 static std::wstring lastGate;
-static bool Fail(const std::wstring& reason){lastGate=reason;return false;}
+static bool Fail(const std::wstring& reason){PreviewOff();lastGate=reason;return false;}
 static std::wstring Code(const wchar_t* label,unsigned long rc){return std::wstring(label)+L" (code="+std::to_wstring(rc)+L")";}
 static std::wstring Id(DEVINST d){
     ULONG len{};
@@ -503,10 +520,11 @@ static bool ObserveSamples(const Identity& id,DWORD duration,AxisStats& s,kp40_p
     if(timing)timing->begin=begin;
     while(GetTickCount64()-begin<duration){
         DWORD slot{};XINPUT_GAMEPAD p{};
-        if(Cancelled())return Fail(L"CancelledOrPnpChanged");
-        if(!SingleSlot(slot,&p,&lastGate))return false;
+        if(Cancelled()||!IsWindowVisible(mainWindow)||IsIconic(mainWindow)||GetForegroundWindow()!=mainWindow)return Fail(L"ReadOnlyInputWindowHidden");
+        if(BusyPrograms(&lastGate)||!SingleSlot(slot,&p,&lastGate))return false;
         if(slot!=id.slot)return Fail(L"TargetSlotChanged");
         s.Add({p.bLeftTrigger,p.bRightTrigger,p.sThumbLX,p.sThumbLY,p.sThumbRX,p.sThumbRY});
+        PreviewOrdinary(p,QpcMs());
         if(timing)timing->Add(GetTickCount64());
         if(!Pause(45))return Fail(L"CancelledOrPnpChanged");
     }
@@ -582,7 +600,7 @@ static PreflightResult ReadOnlyPreflight(const Identity& id,std::wostringstream&
            <<L"左转样本 "<<Aggregate(left,check.leftIssues)<<L" 窗内最大采样间隔ms="<<leftTiming.maxGap<<L"\r\n"
            <<L"右/左相对静止均值差="<<check.rightDelta<<L"/"<<check.leftDelta
            <<L" 方向判定="<<IssueNames(check.directionIssues)<<L"；不代表六轴或角度。\r\n";
-        if(check.Pass())return PreflightResult::Verified;
+        if(check.Pass()){mappingNeutral=stability.baseline.Mean(2);mappingPolarity=check.rightDelta>0?1:-1;mappingVerified=true;return PreflightResult::Verified;}
         if(cycle==PreflightCycleMax){
             Fail(L"OriginalMotionMappingNotVerified: "+IssueNames(check.baseIssues|check.rightIssues|check.leftIssues|check.directionIssues));
             return PreflightResult::NotVerified;
@@ -815,16 +833,168 @@ static bool CollectIndependentPedals(const Identity& id,bool& allOk,std::wostrin
     if(Cancelled()||!approved.load()){allOk=false;return Fail(L"IndependentInputCancelled");}
     return true;
 }
+// V8 short candidate uses the unchanged, already guarded native Query.
+// No additional command, output, configuration or alternate interface.
+enum class RawResult {Complete, Quality, Fault};
+static RawResult CollectRelative(NativeStream& stream,bool& direction,bool& normalized,std::wostringstream& log){
+    using namespace kp40_v8;
+    Anchors a;a.quiet=stream.QuietReference();a.flat=stream.QuietFlat();a.neutral=mappingNeutral;a.polarity=mappingPolarity;
+    direction=normalized=false;
+    auto partial=[&](){
+        if(a.phase<5&&!a.path[a.phase].s.empty()){
+            LogBlock(L"未完成阶段匿名聚合",a.path[a.phase],log);
+            if(a.phase>0){auto d=sub(a.path[a.phase].Mean(false),a.anchor[a.phase-1].Mean(false));
+                 log<<L"未完成段相对上一静锚ACC均值差raw="<<d[0]<<L","<<d[1]<<L","<<d[2]<<L"。非物理量纲。\r\n";}
+        }
+    };
+    auto invalid=[&](){PreviewRawOff();skipAllowed=false;skipRequested=0;partial();return RawResult::Fault;};
+    auto quality=[&](const char* why){
+        PreviewRawOff();skipAllowed=false;skipRequested=0;
+        log<<L"原生单轴候选未验证："<<WidenAscii(why)<<L"；静稳锚="<<a.phase<<L"/5。\r\n";
+        partial();return RawResult::Quality;
+    };
+    if(!stream.FullGuard()||!StageVisible(L"请正常竖握（手柄顶边朝上、面朝自己），不按扳机，放在中间位置。"))return invalid();
+    if(!stream.IdleUntil(QpcMs()+1500)||!stream.FullGuard())return invalid();
+    const wchar_t* cues[]={L"1/5 中间：保持竖握，松开摇杆及扳机，静止。",L"2/5 向右转：现在像方向盘一样缓慢右转约30–45度（不翻面），转到后停稳。",L"3/5 回正：慢慢回到中间，停稳。",L"4/5 向左转：现在像方向盘一样缓慢左转约30–45度（不翻面），转到后停稳。",L"5/5 回正：慢慢回到中间，停稳。"};
+    // Cue transitions keep continuous native receive timing and classify by
+    // actual UI acknowledgement. Query hard deadline never resets.
+    for(unsigned i=0;i<5;++i){
+        if(i&&!stream.FullGuard())return invalid();
+        if(stream.budget.attempts+kp40_v7::MaxCount(AnchorMs+100)>kp40_v5::MaxRequests)return quality("local_budget_short");
+        double begin=QpcMs(),ack=-1;auto serial=OfferStage(cues[i]);
+        if(!serial||!std::isfinite(begin)||begin<0){stream.Halt(L"V8CueUnavailable");return invalid();}
+        bool begun=false,accepted=false,directionNotice=false;skipAllowed=false;
+        for(unsigned n=0;n<kp40_v7::MaxCount(AnchorMs+100);++n){
+            if(!stream.AckCapture(true,serial,begin,ack))return invalid();
+            if(ack>=0&&!begun){if(!a.Begin(i,ack)){stream.Halt(L"V8AnchorState");return invalid();}begun=true;skipEpoch=serial;skipAllowed=true;}
+            if(ack>=0&&QpcMs()-ack>=AnchorMs)break;
+            if(skipRequested.exchange(0)==serial)return quality("player_skipped");
+            Sample s{};const double latest=a.last<0?-1:a.last+kp40_v5::MaxGapMs;
+            if(!stream.Query(25,55,s,latest))return invalid();
+            if(!stream.AckCapture(true,serial,begin,ack))return invalid();
+            if(ack>=0&&!begun){if(!a.Begin(i,ack)){stream.Halt(L"V8AnchorState");return invalid();}begun=true;skipEpoch=serial;skipAllowed=true;}
+            if(ack>=0&&s.ms>ack+AnchorMs)break;
+            if(begun&&!directionNotice&&i!=0&&Target(i,s.lx,a.neutral,a.polarity)){directionNotice=true;Status(L"已识别目标输入方向：保持当前姿势不动，检测稳定后自动进入下一步。请勿碰摇杆和扳机。");}
+            auto step=a.Push(s,begun);
+            if(step==Step::Fault){stream.Halt(L"V8AnchorHostContinuity");return invalid();}
+            if(step==Step::Quality)return quality(a.why);
+            if(step==Step::Accepted){accepted=true;break;}
+        }
+        skipAllowed=false;skipRequested=0;
+        if(!accepted)return quality(i==0?"upright_center_not_still_or_wrong_pose":"actual_direction_return_or_still_not_verified");
+        log<<L"短向导锚"<<i+1<<L"：完整稳定窗/映射方向辅助验证=是；(非物理量纲) ";
+        LogBlock(L"短向导稳定证据",a.anchor[i],log);
+        auto d=sub(a.anchor[i].Mean(false),a.C());auto gy=sub(a.anchor[i].Mean(true),a.anchor[0].Mean(true));
+        double lxMean=0;for(const auto& s:a.anchor[i].s)lxMean+=s.lx;
+        lxMean/=a.anchor[i].s.size();
+        log<<L"  静锚相对中心ACC raw均值差="<<d[0]<<L","<<d[1]<<L","<<d[2]
+           <<L"；GYR raw静置均值差="<<gy[0]<<L","<<gy[1]<<L","<<gy[2]
+           <<L"；LX相对已核映射中心均值差="<<lxMean-a.neutral<<L"（官方实际方向极性="<<a.polarity<<L"）。\r\n";
+        if(i){
+            auto localBias=mul(add(a.anchor[i-1].Mean(true),a.anchor[i].Mean(true)),.5);
+            auto integrated=Integral(a.path[i],localBias,a.cue[i],a.anchor[i].s.front().ms);
+            log<<L"  本段实际提示后至静锚开始的去局部静置偏置GYR积分raw·秒="<<integrated[0]<<L","<<integrated[1]<<L","<<integrated[2]
+               <<L"；主机时长ms="<<a.anchor[i].s.front().ms-a.cue[i]<<L"；非物理角度或SI。\r\n";
+        }
+    }
+    Relative m;m.Fit(a);direction=m.direction;normalized=m.normalized;
+    log<<L"原始GYR与ACC方向关联证据="<<(direction?L"达标":L"未证实")<<L"；ACC相对位移候选="<<(normalized?L"本轮左右锚点归一化":L"未显示")
+       <<L"；判定="<<WidenAscii(m.why)<<L"；官方LX仅辅助确认动作方向，原生候选值不取LX。非角度、非完整SI，不能区分所有平移/姿态。\r\n";
+    log<<L"候选投影相对范围/噪声限raw="<<m.right<<L"/"<<m.left<<L"/"<<m.noise<<L"；径向包络raw="<<m.radialMin<<L"/"<<m.radialMax<<L"。\r\n";
+    if(!normalized)return RawResult::Quality;
+    if(!stream.FullGuard())return invalid();
+    if(stream.budget.attempts+kp40_v7::MaxCount(PreviewMs+100)>kp40_v5::MaxRequests)return quality("preview_budget_short");
+    double begin=QpcMs(),ack=-1;auto serial=OfferStage(L"在刚才范围内左转约一半、右转约一半、回中停稳；绿色%为原生相对位移，不是角度。");
+    if(!serial){stream.Halt(L"V8CueUnavailable");return invalid();}
+    const char* ending="bounded_window_end";
+    auto finishPreview=[&](){
+        skipAllowed=false;skipRequested=0;PreviewRawOff();
+        log<<L"原生相对转向候选预览：实际提示后有效更新="<<m.updates<<L"，观察到归一化左右范围="<<m.min<<L"/"<<m.max
+           <<L"%，显著左右GYR关联证据="<<m.rightProof<<L"/"<<m.leftProof<<L"，回归中心动作GYR关联="<<m.returnMotionProof
+           <<L"，双向变化后稳定回中="<<(m.returned?L"是":L"未证实")<<L"，候选状态="<<WidenAscii(m.why)
+           <<L"，阶段结束原因="<<WidenAscii(ending)<<L"；完整短预览证据="<<(m.returned&&m.live&&rawPaints.load()&&std::string(ending)=="bounded_window_end"?L"达标（非角度）":L"未证实")
+           <<L"。仅本轮标定范围，非物理角度。\r\n";
+    };
+    auto badPreview=[&](){ending="hard_stop";finishPreview();return invalid();};
+    skipAllowed=false;
+    for(unsigned n=0;n<kp40_v7::MaxCount(PreviewMs+100);++n){
+        if(!stream.AckCapture(true,serial,begin,ack))return badPreview();
+        if(ack>=0){skipEpoch=serial;skipAllowed=true;if(QpcMs()-ack>=PreviewMs)break;}
+        if(skipRequested.exchange(0)==serial){ending="player_skipped";break;}
+        Sample s{};
+        if(!stream.Query(25,55,s,m.last+kp40_v5::MaxGapMs))return badPreview();
+        if(!stream.AckCapture(true,serial,begin,ack))return badPreview();
+        if(ack>=0&&s.ms>ack+PreviewMs)break;
+        if(ack<0||s.ms<ack){
+            if(!m.BeforeCue(s)){ending="pre_cue_quality";break;}
+            continue;
+        }
+        if(!m.Update(s)){ending="candidate_quality";PreviewRawOff();break;}
+        if(m.visualReady)PreviewRaw(m.value,s.ms);else PreviewRawOff();
+    }
+    finishPreview();
+    return m.returned&&m.live&&rawPaints.load()&&std::string(ending)=="bounded_window_end"?RawResult::Complete:RawResult::Quality;
+
+}
+// Independent read-only XInput. Enter ONLY after the native handle is
+// closed or before any queries. No physical-parallel inference.
+static bool CollectEventPedals(const Identity& id,bool& allOk,std::wostringstream& log){
+    using namespace kp40_v8;
+    allOk=true;
+    log<<L"独立只读XInput扳机：主动句柄已经关闭；不代表原生六轴与扳机同时工作。\r\n";
+    if(!PassiveInputGuard(id,nullptr)||!Recheck(id))return false;
+    ULONGLONG overall=GetTickCount64();double previous=-1;
+    auto safeEnd=[&](){return PassiveInputGuard(id,nullptr)&&Recheck(id)&&!Cancelled()&&approved.load()&&GetForegroundWindow()==mainWindow;};
+    for(unsigned i=0;i<3;++i){
+        if(!safeEnd())return false;
+        EventPedal p(i);const wchar_t* action[]={L"只慢慢压满左扳机，右扳机不动。",L"只慢慢压满右扳机，左扳机不动。",L"慢慢同时压满两只扳机。"};
+        auto prefix=L"独立油刹 "+std::to_wstring(i+1)+L"/3：";
+        for(auto step:{PedalStep::Neutral,PedalStep::Press,PedalStep::Release}){
+            if(!StageVisible(prefix+(step==PedalStep::Neutral?L"松开两只扳机，保持松开。":step==PedalStep::Press?action[i]:L"现在松开两只扳机，保持松开。"),100))return Fail(L"V8PedalCueUnavailable");
+            double start=QpcMs();if(!std::isfinite(start)||start<0)return Fail(L"PerformanceClockUnavailable");
+            if(!p.Begin(step,start))return Fail(L"V8PedalState");
+            const auto token=stageSerial.load();skipEpoch=token;skipAllowed=step==PedalStep::Press;
+            bool ok=false;
+            for(;;){
+                if(GetTickCount64()-overall>=30000){skipAllowed=false;allOk=false;log<<L"独立油刹总时限，未完成动作证据。\r\n";break;}
+                XINPUT_GAMEPAD pad{};if(!PassiveInputGuard(id,&pad))return false;
+                double now=QpcMs();
+                if(!std::isfinite(now)||now<0||(p.last<0&&now-start>250)||(previous>=0&&(now<=previous||now-previous>250)))return Fail(L"V8IndependentInputTimingGap");
+                previous=now;PreviewOrdinary(pad,now);
+                if(skipAllowed&&skipRequested.exchange(0)==token){p.timedOut=true;p.why="player_skipped";break;}
+                auto state=p.Push(now,pad.bLeftTrigger,pad.bRightTrigger);
+                if(state==Step::Fault)return Fail(L"V8IndependentInputTimingGap");
+                if(state==Step::Quality)break;
+                if(state==Step::Accepted){ok=true;break;}
+                if(!Pause(25))return Fail(L"V8IndependentInputCancelled");
+            }
+            skipAllowed=false;skipRequested=0;
+            log<<L"独立油刹"<<i+1<<L"动作段"<<(unsigned)step+1<<L"："<<WidenAscii(p.why)<<L"，LT/RT峰值="<<p.peakL<<L"/"<<p.peakR
+               <<L"，中间值="<<p.middleL<<L"/"<<p.middleR<<L"，对侧峰值="<<p.otherPeak<<L"，本段完成="<<ok<<L"。\r\n";
+            if(!ok)allOk=false;
+            if(!ok&&step!=PedalStep::Press){
+                log<<L"独立油刹"<<i+1<<L"未证明持续中性/释放，停止后续动作，避免串入下一项。\r\n";return safeEnd();
+            }
+        }
+        if(!safeEnd())return false;
+        allOk&=p.valid;
+        log<<L"独立油刹"<<i+1<<L"：LT/RT峰值="<<p.peakL<<L"/"<<p.peakR<<L"，中间值数="<<p.middleL<<L"/"<<p.middleR
+           <<L"，对侧峰值="<<p.otherPeak<<L"，中性/按压/释放="<<p.passedNeutral<<L"/"<<p.passedPress<<L"/"<<p.passedRelease
+           <<L"，真实持续动作证据="<<(p.valid?L"达标（非线性精度）":L"未证实")<<L"。\r\n";
+    }
+    if(!PassiveInputGuard(id,nullptr)||!Recheck(id)||Cancelled()||!approved.load()||GetForegroundWindow()!=mainWindow)return false;
+    return true;
+}
 static void Run(){
     std::wostringstream log;lastGate.clear();
-    log<<L"KP40 真实六轴 · 独立一次性诊断 V7（未发布）\r\n"
+    log<<L"KP40 转向输入 · 独立一次性诊断 V8（未发布）\r\n"
        <<L"源码提交="<<KP40_BUILD<<L"\r\n"
        <<L"玩家自述已核对手柄固件1.2.2/接收器1.1.8（USB REV0100 不等于固件版本）。\r\n"
        <<L"只测已启用的原有官方体感映射；经单独确认才允许对唯一接口发送有限0x35读取，最多2360次/120秒，起始间隔不小于25ms，且上次完整写退役至本次逻辑起点至少25ms。无工厂/固件/配对/配置/驱动操作，不输出vJoy。\r\n"
        <<L"所有数据仅为汇总（含窗口均值/峰值/跨度及明确失败原因），不含设备或进程路径、PID、序列号、逐帧样本或原始帧。后台帮助仅定位原有官方主窗并等待正常退出，不结束任何进程。\r\n";
     unsigned attempts=0;
     log<<std::fixed<<std::setprecision(3);
-    auto done=[&](const wchar_t* reason){log<<reason<<L"\r\n";if(!lastGate.empty())log<<L"门禁详细原因="<<lastGate<<L"\r\n";log<<L"状态查询尝试次数="<<attempts<<L"（最多2360；不保证每次写入成功）\r\n";ReportDone(log);};
+    auto done=[&](const wchar_t* reason){PreviewOff();previewConsent=false;log<<L"普通LX/扳机实际绘制次数="<<previewPaints.load()<<L"；原生相对候选绘制次数="<<rawPaints.load()<<L"。\r\n";log<<reason<<L"\r\n";if(!lastGate.empty())log<<L"门禁详细原因="<<lastGate<<L"\r\n";log<<L"状态查询尝试次数="<<attempts<<L"（最多2360；不保证每次写入成功）\r\n";ReportDone(log);};
     Status(L"正在核对北通后台；尚未读取或查询设备…");
     if(!PrepareOfficialExit(log)){
         if(Prefix(lastGate,L"OfficialUpdateOrBootHelper"))done(L"发现固件或更新辅助进程：请等待官方流程正常完成；不要强退、拔接收器或重启。未查询。");
@@ -848,6 +1018,7 @@ static void Run(){
         return;
     }
     log<<L"门禁：唯一可确认 USB 根 / MI_01 00FF:0003 / 64:64:0 / ID02 / 单一 XInput 槽。\r\n";
+    previewConsent=true;
     auto preflight=ReadOnlyPreflight(id,log);
     if(preflight==PreflightResult::Interrupted){done(L"设备状态改变、读取失败、提示未确认显示或取消，未查询。");return;}
     if(preflight!=PreflightResult::Verified){done(L"关闭官方程序后原有映射未能确认仍活跃；为安全不查询、不要求改变配置。无需再次运行，反馈本报告。");return;}
@@ -863,7 +1034,8 @@ static void Run(){
     if(!h){Fail(Code(L"TargetHidExclusiveOpenError",GetLastError()));done(L"厂商接口独占访问失败；不抢占其他软件，不查询。");return;}
     if(!Recheck(id,h.value)){done(L"独占句柄的设备身份或描述符变更，不查询。");return;}
     NativeStream stream(id,h.value);
-    auto finish=[&](const wchar_t* explanation,bool considerPassive=false){
+    auto finish=[&](const wchar_t* explanation,bool considerPassive=false,bool shortClean=false){
+      PreviewRawOff();skipAllowed=false;skipRequested=0;
       attempts=stream.budget.attempts;stream.Totals(log);
       const std::wstring nativeStop=lastGate;
       bool closed=false;
@@ -881,34 +1053,34 @@ static void Run(){
       const kp40_v6::ExitEvidence exit{considerPassive&&stream.coverageOnlyStop&&nativeStop==L"RampQualityInsufficient_NoNextLevel",
           closed,Cancelled(),ioPoisoned.load(),approved.load(),stream.budget.inflight,stream.budget.stopped,
           stream.budget.attempts,stream.budget.writes,stream.budget.replies,stream.priorUnexpected,stream.rejected};
-      if(kp40_v6::PermitPassive(exit)){
+      const bool cleanShort=shortClean&&closed&&!Cancelled()&&!ioPoisoned.load()&&approved.load()&&!stream.budget.inflight&&stream.budget.stopped&&
+         stream.budget.attempts==stream.budget.writes&&stream.budget.writes==stream.budget.replies&&!stream.priorUnexpected&&!stream.rejected;
+      if(kp40_v6::PermitPassive(exit)||cleanShort){
         // Original native budget is permanently stopped and handle CLOSED.
         // No access to stream.Query, nor any additional active-session attempt.
-        log<<L"原生连续通信：未达标（仅最后一级总覆盖过长）；原生物理标定和原生六轴+油刹并行未进入。\r\n";
+        log<<(cleanShort?L"原生观察安全结束；完整六轴SI和原生油刹并行未验证。\r\n":L"原生连续通信：未达标（仅最后一级总覆盖过长）；原生物理标定和原生六轴+油刹并行未进入。\r\n");
         log<<L"原生停止原因="<<nativeStop<<L"。\r\n";
         bool pedalsOk=false;
-        if(!CollectIndependentPedals(id,pedalsOk,log)){
+        if(!CollectEventPedals(id,pedalsOk,log)){
           done(L"六轴未达标；独立油刹检查遇到取消、身份/时序或其他异常，已完全停止。请发送本次报告，不用再次运行。");return;
         }
         lastGate=nativeStop;
-        done(pedalsOk?L"六轴连续通信未达标；独立只读XInput油刹动作证据达标，原生标定和原生并行未验证。请发送本次报告，不用重复运行。":
-                       L"六轴连续通信未达标；独立油刹动作证据部分未证实，原生标定和原生并行未验证。请发送本次报告，不用重复运行。");return;
+        done(pedalsOk?L"独立只读XInput油刹动作证据达标；完整六轴物理量纲及原生并行未验证。请发送本次报告，不用重复运行。":
+                       L"独立油刹动作证据部分未证实；完整六轴物理量纲及原生并行未验证。请发送本次报告，不用重复运行。");return;
       }
       done(explanation);
     };
     if(!stream.Ramp(log)){finish(L"连续通信阶梯未全部通过；已禁止进一步查询；无需重复运行。",true);return;}
     log<<L"有限连续通信阶梯达标；分阶段以候选频率观察，不代表实机长期速率安全或真实采样率。\r\n";
-    std::vector<kp40_v5::Leg> legs;
-    if(!CollectCalibration(stream,legs,log)){finish(L"物理动作过程的连续通信/安全门禁未通过，已禁止继续。");return;}
-    auto cal=kp40_v5::Fit(legs);LogCalibration(cal,log);
-    auto old=kp40_v5::CheckOld(legs,cal);
-    log<<L"P2W既有静置/短转物理阈值的候选单位等价对照：16静置通过="<<old.staticPassed<<L"/"<<old.staticBlocks
-       <<L"；Z轴正反短转通过="<<old.zPassed<<L"/"<<old.zLegs<<L"；判定="<<(old.valid?L"候选等价条件通过":L"未证实")
-       <<L"。仅公式对照，未运行C#程序或游戏，不等于正式校准通过。\r\n";
-    bool pedalsOk=false;
-    if(!CollectPedals(stream,cal,old,legs,pedalsOk,log)){finish(L"油刹并行检查过程的通信/安全门禁未通过；已禁止继续。");return;}
-    if(!stream.FullGuard()||!stream.IdleUntil(QpcMs()+300)){finish(L"最后被动静默检查未通过；此前证据不可当作无异常采样。");return;}
-    finish(cal.valid&&old.valid&&pedalsOk?L"有限连续通信、物理标定候选及油刹并行一次性动作证据达标。仍需开发者核对并实机驾驶验收，不能当作正式支持。":L"通信过程完成，但物理标定/已有物理阈值/油刹至少一项未获得充分证据。不要重新跑，请把本次完整报告交给开发者。");
+    bool direction=false,normalized=false;
+    auto result=CollectRelative(stream,direction,normalized,log);
+    if(result==RawResult::Fault){finish(L"原生转向观察过程通信或安全门禁未通过，已经禁止继续。");return;}
+    if(!stream.FullGuard()||!stream.IdleUntil(QpcMs()+300)){finish(L"最后被动静默检查未通过，已经禁止继续。");return;}
+    // The original query budget is permanently stopped before closing the
+    // exclusive handle. A pure movement quality miss may only allow XInput.
+    stream.budget.Stop();
+    finish(L"原生观察完成；独立油刹门禁未通过，未继续。",false,true);
+
 }
 static int SelfTest(){
     if(auto failure=kp40_preflight::RunPreflightSelftest())return 100+(int)failure;
@@ -1029,16 +1201,20 @@ static HWND Ctrl(const wchar_t* cls,const wchar_t* text,DWORD style,int x,int y,
 }
 static void HideHelp(){ShowWindow(helpText,SW_HIDE);ShowWindow(helpCheck,SW_HIDE);ShowWindow(helpWait,SW_HIDE);ShowWindow(dataBox,SW_SHOW);}
 static void SetWorking(bool isWorking){EnableWindow(startButton,!isWorking&&!queryAttempted&&SendMessageW(versionCheck,BM_GETCHECK,0,0)==BST_CHECKED);EnableWindow(versionCheck,!isWorking&&!queryAttempted);EnableWindow(cancelButton,isWorking);EnableWindow(copyButton,!isWorking&&!finalReport.empty());EnableWindow(saveButton,!isWorking&&!finalReport.empty());}
-static bool PreviewCurrent(){
+static bool PreviewFocused(){
     bool focus=GetForegroundWindow()==mainWindow;
 #ifdef KP40_INTERNAL_PREVIEW_UI_FIXTURE
     focus=previewFixtureForeground;
 #endif
-    if(!previewUiReady.load()||!previewValid.load()||!active.load()||!approved.load()||Cancelled()||
-       !IsWindowVisible(mainWindow)||IsIconic(mainWindow)||!focus)return false;
-    const double now=QpcMs(),stamp=visualStamp.load();
-    return std::isfinite(now)&&std::isfinite(stamp)&&stamp>=0&&now>=stamp&&now-stamp<=kp40_v5::MaxGapMs;
+    return focus&&IsWindowVisible(mainWindow)&&!IsIconic(mainWindow);
 }
+static bool PreviewCurrent(){
+    if(!previewUiReady.load()||!previewValid.load()||!active.load()||!previewConsent.load()||Cancelled()||
+       !PreviewFocused())return false;
+    return kp40_v8::Fresh(QpcMs(),visualStamp.load(),250);
+}
+static bool PreviewRawCurrent(){return PreviewCurrent()&&approved.load()&&rawValid.load()&&kp40_v8::Fresh(QpcMs(),rawStamp.load(),55);}
+
 static void DrawPreview(DRAWITEMSTRUCT& draw){
     RECT rc=draw.rcItem;HDC dc=draw.hDC;HBRUSH background=CreateSolidBrush(RGB(21,26,34));
     if(!background){previewUiReady=false;PreviewOff();return;}
@@ -1048,10 +1224,10 @@ static void DrawPreview(DRAWITEMSTRUCT& draw){
     const bool live=PreviewCurrent();
     RECT label=rc;label.left+=15;label.top+=10;
     if(!live){
-        DrawTextW(dc,L"候选角度未验证或已失效",-1,&label,DT_LEFT|DT_SINGLELINE);return;
+        DrawTextW(dc,L"输入未验证或已失效",-1,&label,DT_LEFT|DT_SINGLELINE);return;
     }
     double a=visualAngle.load();
-    if(!std::isfinite(a)||std::abs(a)>110||!PreviewCurrent())return;
+    if(!std::isfinite(a)||std::abs(a)>100||!PreviewCurrent())return;
     const int cx=rc.left+111,cy=(rc.top+rc.bottom)/2,r=62;
     HPEN outline=CreatePen(PS_SOLID,8,RGB(146,179,212)),spoke=CreatePen(PS_SOLID,4,RGB(106,143,174)),
          pointer=CreatePen(PS_SOLID,6,RGB(102,208,255));
@@ -1067,7 +1243,7 @@ static void DrawPreview(DRAWITEMSTRUCT& draw){
         // geometry (e.g. +60 and -60 degrees).
         auto selected=SelectObject(dc,offset==-90.?pointer:spoke);
         painted=(selected&&selected!=HGDI_ERROR)&&painted;
-        double rad=(offset+a)*kp40_v5::pi/180.;
+        double rad=(offset+a*.85)*kp40_v5::pi/180.;
         painted=MoveToEx(dc,cx,cy,nullptr)&&painted;
         painted=LineTo(dc,cx+(int)std::lround((r-10)*std::cos(rad)),cy+(int)std::lround((r-10)*std::sin(rad)))&&painted;
     }
@@ -1075,14 +1251,37 @@ static void DrawPreview(DRAWITEMSTRUCT& draw){
     if(oldBrush&&oldBrush!=HGDI_ERROR)SelectObject(dc,oldBrush);
     if(oldPen&&oldPen!=HGDI_ERROR)SelectObject(dc,oldPen);
     DeleteObject(pointer);DeleteObject(spoke);DeleteObject(outline);
-    wchar_t number[96]{};swprintf_s(number,L"%+.1f°",a);
-    RECT right=rc;right.left+=210;right.top+=42;
-    painted=DrawTextW(dc,L"候选角度，油刹并行仍在验证",-1,&right,DT_LEFT|DT_SINGLELINE)!=0&&painted;
-    right.top+=42;SetTextColor(dc,RGB(102,208,255));
+    wchar_t number[96]{};swprintf_s(number,L"%+.1f%%",a);
+    RECT right=rc;right.left+=197;right.top+=8;
+    painted=DrawTextW(dc,mappingVerified.load()?L"官方体感映射摇杆%（非角度 / 非原生SI）":L"普通XInput LX（官方映射待确认）",-1,&right,DT_LEFT|DT_SINGLELINE)!=0&&painted;
+    right.top+=29;SetTextColor(dc,RGB(102,208,255));
     painted=DrawTextW(dc,number,-1,&right,DT_LEFT|DT_SINGLELINE)!=0&&painted;
-    right.top+=30;SetTextColor(dc,RGB(213,224,237));
-    painted=DrawTextW(dc,L"右转为正  ·  不输出 vJoy 或游戏控制",-1,&right,DT_LEFT|DT_SINGLELINE)!=0&&painted;
+    auto bar=[&](int y,int amount,const wchar_t* label,COLORREF color){
+      RECT text=right;text.top=rc.top+y;text.left=rc.left+197;text.right=rc.right-5;
+      wchar_t title[64]{};swprintf_s(title,L"%s %d%%",label,(int)std::lround(amount*100./255.));
+      SetTextColor(dc,RGB(213,224,237));bool ok=DrawTextW(dc,title,-1,&text,DT_LEFT|DT_SINGLELINE)!=0;
+      RECT track{rc.left+290,rc.top+y+5,rc.right-15,rc.top+y+15};
+      HBRUSH bg=CreateSolidBrush(RGB(48,57,68)), fg=CreateSolidBrush(color);
+      if(!bg||!fg)ok=false;
+      if(bg)ok=(FillRect(dc,&track,bg)!=0)&&ok;
+      track.right=track.left+(track.right-track.left)*std::clamp(amount,0,255)/255;
+      if(fg&&track.right>track.left)ok=(FillRect(dc,&track,fg)!=0)&&ok;
+      if(bg)DeleteObject(bg);if(fg)DeleteObject(fg);return ok;
+    };
+    painted=bar(67,visualLt.load(),L"左扳机",RGB(102,208,255))&&painted;
+    painted=bar(94,visualRt.load(),L"右扳机",RGB(240,166,95))&&painted;
+    right.top=rc.top+121;SetTextColor(dc,RGB(213,224,237));
+    const bool raw=PreviewRawCurrent();
+    if(raw){
+        swprintf_s(number,L"原生ACC相对转向候选 %+.1f%%（本轮范围）",rawPercent.load());
+        SetTextColor(dc,RGB(113,222,160));
+        bool rawPaint=DrawTextW(dc,number,-1,&right,DT_LEFT|DT_SINGLELINE)!=0;
+        if(rawPaint)++rawPaints;painted=painted&&rawPaint;
+    }else painted=DrawTextW(dc,L"原生ACC相对候选：未验证 / 已失效",-1,&right,DT_LEFT|DT_SINGLELINE)!=0&&painted;
+    right.top+=27;SetTextColor(dc,RGB(213,224,237));
+    painted=DrawTextW(dc,L"仅诊断输入 · 不输出 vJoy 或游戏控制",-1,&right,DT_LEFT|DT_SINGLELINE)!=0&&painted;
     if(painted)++previewPaints;else{previewUiReady=false;PreviewOff();}
+
 }
 static bool WriteReport(const std::wstring& name,DWORD disposition){
     if(finalReport.empty()||finalReport.size()>200*1024)return false;
@@ -1107,7 +1306,7 @@ static std::wstring AutoSave(){
     if(dir.back()!=L'\\')dir+=L'\\';
     SYSTEMTIME t{};GetLocalTime(&t);wchar_t stamp[80]{};
     if(swprintf_s(stamp,L"%04u%02u%02u-%02u%02u%02u",(unsigned)t.wYear,(unsigned)t.wMonth,(unsigned)t.wDay,(unsigned)t.wHour,(unsigned)t.wMinute,(unsigned)t.wSecond)<0)return L"";
-    const std::wstring base=std::wstring(L"KP40-六轴诊断-V7-")+stamp;
+    const std::wstring base=std::wstring(L"KP40-转向诊断-V8-")+stamp;
     for(int k=0;k<10;++k){
       const std::wstring file=dir+base+(k?L"-"+std::to_wstring(k):L"")+L".txt";
       if(WriteReport(file,CREATE_NEW))return file;
@@ -1116,7 +1315,7 @@ static std::wstring AutoSave(){
     return L"";
 }
 static void Save(){
-    wchar_t name[MAX_PATH]=L"KP40-六轴诊断-V7.txt";OPENFILENAMEW o{};o.lStructSize=sizeof(o);o.hwndOwner=mainWindow;
+    wchar_t name[MAX_PATH]=L"KP40-转向诊断-V8.txt";OPENFILENAMEW o{};o.lStructSize=sizeof(o);o.hwndOwner=mainWindow;
     o.lpstrFile=name;o.nMaxFile=MAX_PATH;o.lpstrFilter=L"文本文件\0*.txt\0\0";o.lpstrDefExt=L"txt";o.Flags=OFN_OVERWRITEPROMPT|OFN_PATHMUSTEXIST;
     if(!GetSaveFileNameW(&o))return;
     bool ok=WriteReport(name,CREATE_ALWAYS);
@@ -1131,7 +1330,7 @@ static void Copy(){
     CloseClipboard();
 }
 static void ReportDoneNativeNoDevice(){
-    std::wostringstream report;report<<L"KP40 V7：无法订阅Windows设备/会话变更，拒绝启动。\r\n状态查询尝试次数=0\r\n";
+    std::wostringstream report;report<<L"KP40 V8：无法订阅Windows设备/会话变更，拒绝启动。\r\n状态查询尝试次数=0\r\n";
     ReportDone(report);
 }
 static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
@@ -1139,15 +1338,16 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
     case WM_CREATE:{
         mainWindow=hwnd;
         font=CreateFontW(-17,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");
-        intro=Ctrl(L"STATIC",L"先完整解压。保持原有体感→左摇杆映射。退出 iControl、游戏、Pad2Wheel，只连接这只接收器。测试中保持本窗口在前台。",0,20,18,650,64);
+        intro=Ctrl(L"STATIC",L"只运行解压出的这一个EXE。保持原有体感→左摇杆映射。退出 iControl、游戏、Pad2Wheel，只连接这只接收器。测试中保持本窗口在前台。",0,20,18,650,64);
         versionCheck=Ctrl(L"BUTTON",L"与上次版本一致：手柄1.2.2 / 接收器1.1.8（未升级）",BS_AUTOCHECKBOX,20,79,650,32,5);
-        progress=Ctrl(L"STATIC",L"勾选并开始。平放等待自动通信检查；看到翻转提示再动，翻到就停稳。全部结束后自动生成报告，不用重跑。",0,20,116,650,53);
+        progress=Ctrl(L"STATIC",L"勾选并开始。平放等待自动通信检查；正常竖握，看到提示再向指定方转，转到停稳。全部结束后自动生成报告，不用重跑。",0,20,116,650,53);
         dataBox=Ctrl(L"EDIT",L"报告将在本窗口显示。",ES_MULTILINE|ES_READONLY|WS_VSCROLL|ES_AUTOVSCROLL,20,175,650,185,0,WS_EX_CLIENTEDGE);
         wheelPreview=Ctrl(L"STATIC",L"",SS_OWNERDRAW,20,175,650,185,8,0);
         if(wheelPreview)ShowWindow(wheelPreview,SW_HIDE);
         previewUiReady=wheelPreview&&SetTimer(hwnd,PreviewTimer,33,nullptr)!=0;
         startButton=Ctrl(L"BUTTON",L"开始一次性诊断",BS_DEFPUSHBUTTON,20,378,156,45,1);
         cancelButton=Ctrl(L"BUTTON",L"取消",BS_PUSHBUTTON,183,378,96,45,2);
+        skipButton=Ctrl(L"BUTTON",L"跳过本段",BS_PUSHBUTTON,283,378,100,45,9);EnableWindow(skipButton,FALSE);
         copyButton=Ctrl(L"BUTTON",L"复制报告",BS_PUSHBUTTON,386,378,120,45,3);
         saveButton=Ctrl(L"BUTTON",L"保存报告",BS_PUSHBUTTON,516,378,154,45,4);
         helpText=Ctrl(L"STATIC",L"",0,20,169,650,114);
@@ -1159,14 +1359,15 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         sessionNotification=WTSRegisterSessionNotification(hwnd,NOTIFY_FOR_THIS_SESSION)!=FALSE;return 0;
     }
     case WM_COMMAND:
+        if(LOWORD(w)==9&&active&&skipAllowed&&!Cancelled()&&PreviewFocused()&&skipEpoch.load()==stagePresented.load()){skipRequested=stagePresented.load();return 0;}
         if(LOWORD(w)==5&&!active.load()){SetWorking(false);return 0;}
         if(LOWORD(w)==1&&!active.load()&&!queryAttempted.load()&&SendMessageW(versionCheck,BM_GETCHECK,0,0)==BST_CHECKED){
             if(worker.joinable())worker.join();finalReport.clear();SetWindowTextW(dataBox,L"");
             if(!notification||!sessionNotification){ReportDoneNativeNoDevice();return 0;}
-            PreviewOff();ResetEvent(cancelEvent);ResetEvent(decisionEvent);ResetEvent(helperEvent);helperAction=0;approved=false;resolvingOfficial=false;active=true;SetWorking(true);
+            PreviewOff();previewConsent=false;skipAllowed=false;skipRequested=0;mappingVerified=false;previewPaints=0;rawPaints=0;ResetEvent(cancelEvent);ResetEvent(decisionEvent);ResetEvent(helperEvent);helperAction=0;approved=false;resolvingOfficial=false;active=true;SetWorking(true);
             worker=std::thread([](){
                 try{Run();}catch(...){
-                    auto t=new std::wstring(L"KP40 V7 诊断异常结束。未继续请求；无法确认已经发送的请求次数。请发送这份报告，不要再测。");
+                    auto t=new std::wstring(L"KP40 V8 诊断异常结束。未继续请求；无法确认已经发送的请求次数。请发送这份报告，不要再测。");
                     if(!PostMessageW(mainWindow,MSG_DONE,0,(LPARAM)t))delete t;
                 }
             });return 0;
@@ -1181,6 +1382,7 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         return 0;
     case WM_TIMER:
         if(w==PreviewTimer){
+            if(skipButton)EnableWindow(skipButton,active.load()&&skipAllowed.load()&&skipEpoch.load()==stagePresented.load());
             if(!wheelPreview)return 0;
             const bool live=PreviewCurrent();
             const bool shown=IsWindowVisible(wheelPreview)!=FALSE;
@@ -1197,6 +1399,7 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         break;
     }
     case MSG_STAGE_READY:{
+        if(skipButton)EnableWindow(skipButton,FALSE);
         auto p=(StageOffer*)l;
         if(!Cancelled()&&active.load()&&p->serial==stageSerial.load()&&IsWindowVisible(hwnd)&&!IsIconic(hwnd)&&
            IsWindowVisible(progress)&&SetWindowTextW(progress,p->text.c_str())){
@@ -1218,13 +1421,13 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
     case MSG_HELP_HIDE:HideHelp();return 0;
     case MSG_APPROVE:
         if(!Cancelled()){
-            int answer=MessageBoxW(hwnd,L"原有左摇杆体感映射已确认。是否允许本次向唯一接口阶梯式读取0x35（最多2360次、120秒、每秒最多40次请求；真实连续性仍待验证）？\n不改配置、不进工厂、不输出方向盘；遇首次读取异常立即停止。请保持本窗口前台；按提示操作，随时可取消。\n通信达标后按提示逐次翻转：约1秒翻到目标方向，翻到就完全停稳，等待提示。物理拟合和原阈值通过且有回中余量才可显示候选转角，不输出方向盘或游戏控制。若通信最后一级仅总时间不达标，安全关闭后只检查独立油刹。只跑一次。",
+            int answer=MessageBoxW(hwnd,L"原有左摇杆体感映射已确认。是否允许本次向唯一接口阶梯式读取0x35（最多2360次、120秒、每秒最多40次请求；真实连续性仍待验证）？\n不改配置、不进工厂、不输出方向盘；遇首次读取异常立即停止。请保持本窗口前台；按提示操作，随时可取消。\n通信达标后正常竖握：中间→右→回正→左→回正，约1秒转到指定位置后停稳，每段最多4.5秒。只在原始关联和静稳证据达标时显示本轮ACC相对位移百分比，不是物理角度。未达质量条件且安全关闭独占句柄后，仅独立只读XInput油刹；不代表原生并行。只跑一次。",
                 Title,MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2);
             approved=answer==IDYES&&!Cancelled();
         }
         if(!approved)SetEvent(cancelEvent);SetEvent(decisionEvent);return 0;
     case MSG_DONE:{
-        auto t=(std::wstring*)l;finalReport=*t;delete t;PreviewOff();if(wheelPreview)ShowWindow(wheelPreview,SW_HIDE);active=false;resolvingOfficial=false;HideHelp();
+        auto t=(std::wstring*)l;finalReport=*t;delete t;PreviewOff();skipAllowed=false;skipRequested=0;previewConsent=false;if(wheelPreview)ShowWindow(wheelPreview,SW_HIDE);active=false;resolvingOfficial=false;HideHelp();
         SetWindowTextW(dataBox,finalReport.c_str());
         auto path=AutoSave();
         if(path.empty())SetWindowTextW(progress,L"已结束。自动保存失败，请点击「保存报告」或「复制报告」；不要重跑。");
@@ -1238,7 +1441,7 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         if(active.load()&&(w==WTS_SESSION_LOCK||w==WTS_SESSION_LOGOFF||w==WTS_CONSOLE_DISCONNECT||w==WTS_REMOTE_DISCONNECT))SetEvent(cancelEvent);
         return 0;
     case WM_ACTIVATEAPP:
-        if(!w&&active.load()&&approved.load()&&!resolvingOfficial.load())SetEvent(cancelEvent);
+        if(!w&&active.load()&&(approved.load()||previewConsent.load())&&!resolvingOfficial.load()){PreviewOff();SetEvent(cancelEvent);}
         return 0;
     case WM_DEVICECHANGE:
         if(active&&!resolvingOfficial.load()&&(w==DBT_DEVICEARRIVAL||w==DBT_DEVICEREMOVECOMPLETE||w==DBT_DEVNODES_CHANGED))SetEvent(cancelEvent);
@@ -1299,7 +1502,7 @@ static int VerifyStagePrompts(){
 }
 static int VerifyTransfer(){
     Handle cancel(CreateEventW(nullptr,TRUE,FALSE,nullptr));if(!cancel)return 90;cancelEvent=cancel.value;
-    std::wstring name=L"\\\\.\\pipe\\KP40V7-selftest-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());
+    std::wstring name=L"\\\\.\\pipe\\KP40V8-selftest-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());
     Handle server(CreateNamedPipeW(name.c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_OVERLAPPED,PIPE_TYPE_BYTE|PIPE_READMODE_BYTE|PIPE_WAIT,1,256,256,0,nullptr));
     if(!server)return 91;
     Handle ready(CreateEventW(nullptr,TRUE,FALSE,nullptr));if(!ready)return 92;
@@ -1350,7 +1553,7 @@ static int VerifyEntryNoDevice(){
     std::vector<std::wstring> present;if(!PresentNodes(present))return 62;
     for(auto& id:present)if(TargetModel(Up(id)))return 63; // No actual device fixture.
     wchar_t temp[MAX_PATH]{};if(!GetTempPathW(MAX_PATH,temp))return 64;
-    std::wstring directory=std::wstring(temp)+L"KP40V7-selftest-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());
+    std::wstring directory=std::wstring(temp)+L"KP40V8-selftest-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());
     if(!CreateDirectoryW(directory.c_str(),nullptr))return 65;
     reportDirectoryFixture=directory;
     struct Cleanup{
@@ -1372,7 +1575,7 @@ static int VerifyEntryNoDevice(){
     SendMessageW(own,WM_COMMAND,1,0);
     const auto begin=GetTickCount64();
     while((active.load()||finalReport.empty())&&GetTickCount64()-begin<10000){MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}Sleep(5);}
-    if(active||finalReport.empty()||queryAttempted||!worker.joinable()||!Includes(finalReport,L"独立一次性诊断 V7")||!Includes(finalReport,L"状态查询尝试次数=0")||(!Includes(finalReport,L"NoXInputSlot")&&!Includes(finalReport,L"TargetNotPresent")))return 70;
+    if(active||finalReport.empty()||queryAttempted||!worker.joinable()||!Includes(finalReport,L"独立一次性诊断 V8")||!Includes(finalReport,L"状态查询尝试次数=0")||(!Includes(finalReport,L"NoXInputSlot")&&!Includes(finalReport,L"TargetNotPresent")))return 70;
     if(worker.joinable())worker.join();
     WIN32_FIND_DATAW findData{};HANDLE find=FindFirstFileW((directory+L"\\*.txt").c_str(),&findData);
     if(find==INVALID_HANDLE_VALUE)return 71;FindClose(find);

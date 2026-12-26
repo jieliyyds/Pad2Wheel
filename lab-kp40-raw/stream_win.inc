@@ -61,6 +61,7 @@ class NativeStream {
     kp40_v5::QueryCost cost{};
     kp40_v7::Plan capturePlan{};
     kp40_v7::QuietReference quietReference{};
+    kp40_v5::Vec quietFlat{};
     double lastWriteRetiredMs{-1};
     ULONGLONG wallFirst{};
     bool wallStarted{};
@@ -69,7 +70,9 @@ public:
     unsigned priorOther{},responseOther{},priorUnexpected{},rejected{};double lastEmptyMs{-1};bool coverageOnlyStop{};
     explicit NativeStream(const Identity& i,HANDLE handle,bool precise=true):id(i),h(handle),timer(precise){}
     bool Precise()const{return timer.Precise();}
-    bool Halt(const std::wstring& why){budget.Stop();return Fail(why);}
+    bool Halt(const std::wstring& why){budget.Stop();PreviewOff();return Fail(why);}
+    kp40_v7::QuietReference QuietReference() const{return quietReference;}
+    kp40_v5::Vec QuietFlat() const{return quietFlat;}
     bool Measure(double begin,double& total){
         double done=QpcMs();
         if(!std::isfinite(begin)||!std::isfinite(done)||begin<0||done<begin||!std::isfinite(total+done-begin))
@@ -165,7 +168,8 @@ public:
           if(!FastGuard(&pad,&packet,false))return false;
           if(!budget.Reply(Dec(p[14]),now)){++rejected;return Halt(L"StreamReplyModeOrBudgetChanged");}
           if(expectedLatest>=0&&now>expectedLatest){++rejected;return Halt(L"StreamGapAfterReply");}
-          out={now,now-start,sample,pad.bLeftTrigger,pad.bRightTrigger,packet,cost};return true;
+          out={now,now-start,sample,pad.bLeftTrigger,pad.bRightTrigger,packet,cost,pad.sThumbLX};
+          PreviewOrdinary(pad, QpcMs());return true;
         }
         ++rejected;return Halt(L"StreamResponseExcess");
     }
@@ -194,7 +198,7 @@ public:
                 return Halt(L"RampQualityInsufficient_NoNextLevel");
             }
             if(index+1==Ramps.size()){
-                quietReference.Establish(block);
+                quietReference.Establish(block);quietFlat=block.Mean(false);
                 log<<L"静稳引导基线（非物理量纲）：本轮平放GYR/ACC相对跨度引导上界="<<quietReference.gyroLimit<<L"/"<<quietReference.accLimit<<L"。\r\n";
             }
         }
