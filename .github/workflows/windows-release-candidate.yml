@@ -116,7 +116,7 @@ jobs:
           dotnet run --project tests/Phone/PhoneTests.csproj -c Release --no-build -- --phone-wss-race
           if ($LASTEXITCODE -ne 0) { throw 'Phone WSS race regression failed' }
       - name: Verify the phone full-control browser contract (candidate only)
-        if: github.ref == 'refs/heads/release/v1.3.4-phone-full-control-candidate'
+        if: github.ref == 'refs/heads/release/v1.3.4-phone-full-control-candidate' || github.ref == 'refs/heads/release/v1.3.4-phone-v4-unified-candidate'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'

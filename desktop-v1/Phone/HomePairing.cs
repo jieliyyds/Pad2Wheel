@@ -81,8 +81,8 @@ internal sealed partial class MainWindow
         Add(pairing, details, 610, 137, 191, 50);
         simpleGuide = new Canvas { Visibility = expanded ? Visibility.Collapsed : Visibility.Visible };
         Add(pairing, simpleGuide, 24, 207, 800, 156);
-        Add(simpleGuide, Text(phoneSteering ? "手机平贴在转盘轴心，屏幕朝自己，锁定屏幕方向。" : "独立仪表盘  /  不读取手机运动传感器。", 17, strong:true), 0, 3, 806, 36);
-        Add(simpleGuide, Text(phoneSteering ? "电脑可以插网线。手机连同一路由器的 Wi-Fi，扫码后允许运动权限。若从启动流程扫码，配对后会继续；单独配对请到首页开始。摆正静止半秒，松开已分配的输入，点「回中」。" : "手机与电脑在同一局域网即可扫码，不用先启动手柄。若电脑端因管理员授权重开软件，请重新扫码。", 16, colors.Muted), 0, 45, 803, 63);
+        Add(simpleGuide, Text(Map.PhoneHandheld ? "双手横持手机，屏幕朝自己，像方向盘一样自然握稳。" : phoneSteering ? "手机平贴在转盘轴心，屏幕朝自己，锁定屏幕方向。" : "独立仪表盘  /  不读取手机运动传感器。", 17, strong:true), 0, 3, 806, 36);
+        Add(simpleGuide, Text(Map.PhoneHandheld ? "手机连电脑同一路由器的 Wi-Fi，扫码后允许运动权限。横屏停稳半秒，松开油刹和按键，按提示「回中」。从启动流程扫码会自动继续；单独配对请返回首页开始。" : phoneSteering ? "电脑可以插网线。手机连同一路由器的 Wi-Fi，扫码后允许运动权限。若从启动流程扫码，配对后会继续；单独配对请到首页开始。摆正静止半秒，松开已分配的输入，点「回中」。" : "手机与电脑在同一局域网即可扫码，不用先启动手柄。若电脑端因管理员授权重开软件，请重新扫码。", 16, colors.Muted), 0, 45, 803, 63);
         Add(simpleGuide, Text("证书告警请先核对指纹。防火墙仅允许专用网络。连接失败请查看「网络与证书」。", 14, colors.Warm), 0, 115, 806, 40);
         pairingDetails = new Canvas { Visibility = expanded ? Visibility.Visible : Visibility.Collapsed };
         Add(pairing, pairingDetails, 24, 204, 828, 166);

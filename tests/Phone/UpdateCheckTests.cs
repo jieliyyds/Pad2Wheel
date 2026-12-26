@@ -29,9 +29,9 @@ internal static partial class Verification
 
     private static async Task TestUpdateCheck()
     {
-        static Func<HttpResponseMessage> Tagged(string tag,bool draft=false,bool preview=false) =>
+        static Func<HttpResponseMessage> Tagged(string tag,bool draft=false,bool preview=false,string body=null) =>
             () => Simulate(HttpStatusCode.OK,System.Text.Json.JsonSerializer.Serialize(
-                new { tag_name=tag, draft, prerelease=preview, html_url="https://untrusted.invalid/asset", assets=new [] {"asset"} }));
+                new { tag_name=tag, draft, prerelease=preview, body, html_url="https://untrusted.invalid/asset", assets=new [] {"asset"} }));
         async Task<UpdateResult> Probe(string installed, UpdateState expect,params Func<HttpResponseMessage>[] replies)
         {
             var stub = new UpdateStub(replies);
@@ -67,6 +67,25 @@ internal static partial class Verification
         await Probe("1.3.1",UpdateState.Unavailable,Tagged("https://untrusted.invalid/download"));
         await Probe("1.3.1",UpdateState.Unavailable,()=>Simulate(HttpStatusCode.OK,new string('a',512*1024+1)));
         await Probe("unknown install",UpdateState.Unavailable);
-        Console.WriteLine("PASS: public-only manual update request, stable semantic comparison, no-release/offline/rate-limit distinction, strict official links.");
+
+        var notes=await Probe("1.3.4",UpdateState.Upgrade,Tagged("v1.4.0",body:
+            "# 正式版\n\n![unsafe](https://bad.invalid/image)\n```\nignore code\n```\n**设备识别**：[详细说明](https://bad.invalid/redirect) https://bad.invalid/raw\u202E"));
+        Require(notes.Summary=="设备识别：详细说明" && notes.ReleasePage.AbsoluteUri==UpdateCheck.Project+"/releases/tag/v1.4.0",
+            "remote notes are bounded plain text, not a link/image/script or bidi control");
+        var longNotes=await Probe("1.3.4",UpdateState.Upgrade,Tagged("v1.4.0",body:new string('测',4000)));
+        Require(longNotes.Summary.Length==145&&longNotes.Summary.EndsWith("…"),"large description has a bounded preview");
+        var noNotes=await Probe("1.3.4",UpdateState.Upgrade,Tagged("v1.4.0",body:"# 标题\n\n![img](https://bad.invalid/image)"));
+        Require(noNotes.Summary is null,"no invented release features when notes are absent");
+        using(var canceled=new CancellationTokenSource())
+        {
+            canceled.Cancel();
+            var stub=new UpdateStub();
+            using var client=new HttpClient(stub);
+            var outcome=await UpdateCheck.Run(client,"1.3.4",canceled.Token);
+            Require(outcome.State==UpdateState.Unavailable&&stub.Calls.Count==0,
+                "closed startup can be canceled before a request starts");
+        }
+
+        Console.WriteLine("PASS: public-only stable update metadata, semantic version comparison, no-release/offline/rate-limit distinction, strict official links, bounded safe release-note preview and cancellation.");
     }
 }

@@ -304,6 +304,7 @@ internal sealed partial class MainWindow
         }
         SyncChrome();
         workspace.Present(canvas, reflow);
+        RefreshUpdateNotice();
     }
     private static ControlTemplate AdjustTemplate => (ControlTemplate)Templates[nameof(AdjustTemplate)];
 }

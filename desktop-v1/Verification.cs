@@ -183,6 +183,7 @@ internal static partial class Verification
             TestInterfaceMotionV2(scratch,folder);
             TestDeviceDraftLeave(scratch,folder);
             TestGuideProgressNoBlue(scratch,folder);
+            TestStartupUpdateNotice(scratch,folder);
             string isolationScratch=Path.Combine(scratch,"isolation-fixtures");
             Directory.CreateDirectory(isolationScratch);
             var isolationChecks=new List<string>();

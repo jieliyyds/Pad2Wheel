@@ -155,6 +155,10 @@ internal static partial class Verification
                 "actual selected runtime map includes the independent handheld touch scheme");
             Require(All(window.VerifyDraftCanvas).OfType<Button>().Any(b=>AutomationProperties.GetAutomationId(b)=="phone-pair-start"),
                 "no-device full-phone plan opens the actual QR pairing surface");
+            var pairGuide=All(window.VerifyDraftCanvas).OfType<TextBlock>().Select(t=>t.Text).ToArray();
+            Require(pairGuide.Any(t=>t.Contains("双手横持手机"))&&pairGuide.Any(t=>t.Contains("松开油刹和按键"))&&
+                !pairGuide.Any(t=>t.Contains("手机平贴在转盘轴心")),
+                "standalone handheld pairing guides the actual horizontal touch setup, not a physical wheel mount");
             Require(store.Devices==DeviceMap.Default&&!File.Exists(Path.Combine(store.Root,"devices.json")),
                 "one-run phone full mode leaves saved mapping unchanged");
 
