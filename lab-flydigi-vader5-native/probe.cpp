@@ -170,10 +170,10 @@ static IdentityInfo DecodeIdentity(const Report&r){return {r[6],(unsigned)(r[16]
 static Architecture DecodeArchitecture(const Report&r,const IdentityInfo& m){
  if(m.type!=130||!Bcd(m.fw)||m.fw<0x7141)return Architecture::Unknown;
  // A successful 07 plus real GPA6 version tuple is required for modern.
- if(Ack(r,ReadCmd::Architecture)&&U16(r[6],r[7])&&U16(r[8],r[9])&&U16(r[10],r[11])&&m.fw>=0x7221&&m.connection==1)return Architecture::Modern;
+ if(Ack(r,ReadCmd::Architecture)&&U16(r[6],r[7])==22&&U16(r[8],r[9])==110&&U16(r[10],r[11])==10&&m.fw==0x7228&&m.connection==1)return Architecture::Modern;
  // SDL explicitly uses legacy connection values on a negative architecture reply.
  // Only confirmed legacy family and consistent link may use this branch; timeout is never a negative reply.
- if(r[3]==7&&r[4]==0&&m.fw>=0x7141&&m.fw<=0x7154&&m.connection==2)return Architecture::Legacy;
+ if(r[3]==7&&r[4]==0&&m.fw==0x7154&&m.connection==2)return Architecture::Legacy;
  return Architecture::Unknown;
 }
 struct ReportStatus {bool valid{},controller{},raw{},permission{},occupied{};};
@@ -241,10 +241,11 @@ static Io Transfer(HANDLE h,Report& r,bool write,DWORD length,DWORD timeout,DWOR
 static bool Observe(HANDLE h,const Identity&id,unsigned ms,unsigned& frames){
  auto start=GetTickCount64();while(GetTickCount64()-start<ms){Report r{};DWORD n{};auto io=Transfer(h,r,false,id.layout.input,25,n);if(io==Io::Timeout)continue;if(io!=Io::Complete)return Fail(L"PassiveReadError");auto p=Classify(r,n);if(p==Packet::Reply)return Fail(L"UnexpectedExistingReply_OtherClient");if(p==Packet::Malformed)return Fail(L"PassiveMalformedFrame");if(p==Packet::State)++frames;}return true;
 }
-static bool Query(HANDLE h,const Identity&id,ReadCmd cmd,unsigned& attempts,Report& reply){
- if(!Allowed(cmd)||!approved.load()||attempts>=3||Cancelled()||!Recheck(id,h))return Fail(lastError.empty()?L"ReadRequestGate":lastError);
+static unsigned CommandBit(ReadCmd c){return c==ReadCmd::Identity?1u:c==ReadCmd::Architecture?2u:c==ReadCmd::Status?4u:0u;}
+static bool Query(HANDLE h,const Identity&id,ReadCmd cmd,unsigned& attempts,unsigned& sent,Report& reply){
+ if(!Allowed(cmd)||(sent&CommandBit(cmd))||!approved.load()||attempts>=3||Cancelled()||!Recheck(id,h))return Fail(lastError.empty()?L"ReadRequestGate":lastError);
  unsigned pre=0;if(!Observe(h,id,100,pre))return false;
- auto req=Request(cmd);DWORD n{};++attempts;queryAttempted=true;
+ auto req=Request(cmd);DWORD n{};++attempts;sent|=CommandBit(cmd);queryAttempted=true;
  if(Transfer(h,req,true,id.layout.output,350,n)!=Io::Complete||n!=33)return Fail(L"ReadRequestWriteFailedOrUncertain_NoRetry");
  auto start=GetTickCount64();while(GetTickCount64()-start<1500){Report r{};auto io=Transfer(h,r,false,id.layout.input,30,n);
   if(io==Io::Timeout)continue;if(io!=Io::Complete)return Fail(L"QueryReadError");
@@ -273,9 +274,11 @@ struct StreamStats{
  unsigned malformed{},checksumBad{},tailZero{},zeroSix{},shortUnknown{},suspectDrops{},holdSeen{},holdRecovered{},phantomRt{},valid{};
  ULONGLONG last{},maxGap{},holdGap{};bool wasHold{},dropPending{};
  bool Gap(ULONGLONG now){if(!last)return false;maxGap=std::max(maxGap,now-last);return now-last>250;}
+ void Hold(bool held,ULONGLONG now){if(held){++holdSeen;if(dropPending&&now-holdGap<=100)++holdRecovered;dropPending=false;}else if(wasHold&&!dropPending){++suspectDrops;dropPending=true;holdGap=now;}wasHold=held;}
 };
 static bool Capture(HANDLE h,const Identity&id,size_t index,PhaseStats& stat,FreezeWatch& watch,StreamStats& all,bool strict){
- if(!Recheck(id,h))return false;const auto&p=phases[index];auto begin=GetTickCount64(),lastUi=begin-1000;
+ // Continuous read: no potentially slow PnP re-enumeration between phases. The open exclusive handle cannot retarget; device change notifications cancel.
+ if(Cancelled())return Fail(L"CancelledOrTargetChanged");const auto&p=phases[index];auto begin=GetTickCount64(),lastUi=begin-1000;
  while(GetTickCount64()-begin<p.ms){
   auto now=GetTickCount64();if(now-lastUi>=800){lastUi=now;auto left=p.ms-(std::min<ULONGLONG>)(p.ms,now-begin);Status(L"步骤 "+std::to_wstring(index+1)+L"/"+std::to_wstring(phases.size())+L" · "+std::to_wstring((left+999)/1000)+L"秒\r\n"+p.hint);}
   if(Cancelled())return Fail(L"CancelledOrTargetChanged");
@@ -293,9 +296,7 @@ static bool Capture(HANDLE h,const Identity&id,size_t index,PhaseStats& stat,Fre
   if(index==0||index==11){if(s.rt>8)++all.phantomRt;}
   if(index==10){
    bool held=(s.buttons&0x10)!=0; // body[11] bit4 A
-   if(held){++all.holdSeen;if(all.dropPending&&now-all.holdGap<=100)++all.holdRecovered;all.dropPending=false;}
-   else if(all.wasHold&&!all.dropPending){++all.suspectDrops;all.dropPending=true;all.holdGap=now;}
-   all.wasHold=held;
+   all.Hold(held,now);
   }
   if(stat.n>p.ms*20)return Fail(L"StateFlood");
  }
@@ -313,7 +314,7 @@ static void PhaseLine(std::wostringstream& log,const Phase& p,const PhaseStats& 
 static void ReportDone(std::wostringstream& log){auto p=new std::wstring(log.str());if(!PostMessageW(mainWindow,MSG_DONE,0,(LPARAM)p))delete p;}
 
 static void Run(){
- lastError.clear();unsigned attempts=0;StreamStats all{};std::wostringstream log;
+ lastError.clear();unsigned attempts=0,sent=0;StreamStats all{};std::wostringstream log;
  log<<L"Pad2Wheel • 黑武士5 Pro 原生输入独立诊断（内部候选）\r\n不修改配置、接管、驱动、配对、固件或输出。最多三个不同的只读查询，各一次；无维持会话操作。\r\n报告仅采集汇总、型号与固件，不含设备路径、MAC、序列号及原始帧。\r\n";
  auto done=[&](const wchar_t* why){
   log<<L"\r\n有效帧="<<all.valid<<L"；异常头="<<all.malformed<<L"；校验不匹配="<<all.checksumBad<<L"；尾清零="<<all.tailZero<<L"；全零六轴="<<all.zeroSix<<L"；观察到的最长有效帧间隔ms="<<all.maxGap<<L"\r\n静置RT>8帧="<<all.phantomRt<<L"；长按A有效按住帧="<<all.holdSeen<<L"；观察到松开变化="<<all.suspectDrops<<L"；100ms内重新按下="<<all.holdRecovered<<L"（玩家实际动作未知，仅作为疑似误释放）\r\n";
@@ -340,14 +341,14 @@ static void Run(){
  Status(L"正在查询一次性身份、协议和现有报告状态…");
  Report identity{},arch{},status{};
  // Read identity first: never query additional commands on a contrary type.
- if(!Query(h.value,id,ReadCmd::Identity,attempts,identity)||!Ack(identity,ReadCmd::Identity)){done(L"身份回应未核实，不继续查询。");return;}
+ if(!Query(h.value,id,ReadCmd::Identity,attempts,sent,identity)||!Ack(identity,ReadCmd::Identity)){done(L"身份回应未核实，不继续查询。");return;}
  auto m=DecodeIdentity(identity);log<<L"DeviceType="<<m.type<<L"；FW="<<Hex(m.fw,4)<<L"；接收器FW字段="<<Hex(m.receiverFw,4)<<L"；连接类型原码="<<m.connection<<L"\r\n";
- if(m.type!=130||!Bcd(m.fw)||m.fw<0x7141||m.connection==0||m.connection>2){done(L"型号、固件或连接身份不符合候选条件。");return;}
- if(!Query(h.value,id,ReadCmd::Architecture,attempts,arch)){done(L"协议未确认，不推断旧架构。");return;}
+ if(m.type!=130||!Bcd(m.fw)||(m.fw!=0x7154&&m.fw!=0x7228)||m.connection==0||m.connection>2){done(L"型号、固件或连接身份不符合候选条件。");return;}
+ if(!Query(h.value,id,ReadCmd::Architecture,attempts,sent,arch)){done(L"协议未确认，不推断旧架构。");return;}
  auto family=DecodeArchitecture(arch,m);if(family==Architecture::Unknown){done(L"协议架构、版本或连接类型不匹配，停止。");return;}
  bool strict=family==Architecture::Modern;log<<L"协议="<<(strict?L"GPA6/现代，严格CRC候选":L"旧7.1.x，CRC仅观察")<<L"\r\n";
  if(strict)log<<L"07版本三元组="<<U16(arch[6],arch[7])<<L"/"<<U16(arch[8],arch[9])<<L"/"<<U16(arch[10],arch[11])<<L"\r\n";
- if(!Query(h.value,id,ReadCmd::Status,attempts,status)){done(L"现有报告状态无法确定，停止。");return;}
+ if(!Query(h.value,id,ReadCmd::Status,attempts,sent,status)){done(L"现有报告状态无法确定，停止。");return;}
  auto st=DecodeStatus(status);
  if(!st.valid){done(L"状态格式未验证；不推断接管。");return;}
  log<<L"普通控制报告="<<st.controller<<L"；raw="<<st.raw<<L"；第三方许可="<<st.permission<<L"；接管标记非空="<<st.occupied<<L"\r\n";
@@ -373,7 +374,7 @@ static void Run(){
 
 static int SelfTest(){
  unsigned k=0;for(auto cmd:{ReadCmd::Identity,ReadCmd::Architecture,ReadCmd::Status}){auto r=Request(cmd);++k;if(!Allowed(cmd)||r[0]||r[1]!=0x5A||r[2]!=0xA5||r[3]!=(unsigned char)cmd||r[4]!=2||std::any_of(r.begin()+5,r.end(),[](unsigned n){return n!=0;}))return 1;}
- if(k!=3||Allowed((ReadCmd)0x11)||Allowed((ReadCmd)0x1C))return 2;
+ if(k!=3||Allowed((ReadCmd)0x11)||Allowed((ReadCmd)0x1C)||CommandBit(ReadCmd::Identity)!=1||CommandBit(ReadCmd::Architecture)!=2||CommandBit(ReadCmd::Status)!=4||CommandBit((ReadCmd)0x11)!=0)return 2;
  Report r{};r[1]=0x5A;r[2]=0xA5;r[3]=0xEF; r[16]=55;r[17]=180;r[18]=0xFE;r[19]=0xFF;r[20]=0x23;r[21]=1;r[22]=0;r[23]=0x80;r[28]=0;r[29]=0x10;unsigned sum=0;for(size_t i=3;i<=31;++i)sum+=r[i];r[32]=sum&255;
  if(Classify(r,33)!=Packet::State||Classify(r,32)!=Packet::Malformed||!Checksum(r)||!ValidFrame(r,true))return 3;
  auto sample=DecodeState(r);if(sample.lt!=55||sample.rt!=180||sample.motion!=Six{-2,291,-32768,0,0,4096})return 4;
@@ -381,7 +382,7 @@ static int SelfTest(){
  Report z{};z[1]=0x5A;z[2]=0xA5;z[3]=0xEF;z[4]=0x11; // checksum collision with a zero tail
  if(!Checksum(z)||!TailZero(z)||ValidFrame(z,false)||ValidFrame(z,true))return 6;
  Report arch=Request(ReadCmd::Architecture);arch[4]=1;arch[6]=22;arch[8]=110;arch[10]=10;
- if(DecodeArchitecture(arch,{130,0x7228,1,0})!=Architecture::Modern||DecodeArchitecture(arch,{130,0x7228,0,0})!=Architecture::Unknown)return 7;
+ if(DecodeArchitecture(arch,{130,0x7228,1,0})!=Architecture::Modern||DecodeArchitecture(arch,{130,0x7228,0,0})!=Architecture::Unknown||DecodeArchitecture(arch,{130,0x7230,1,0})!=Architecture::Unknown)return 7;
  arch[4]=0;if(DecodeArchitecture(arch,{130,0x7154,2,0})!=Architecture::Legacy||DecodeArchitecture(arch,{130,0x7140,2,0})!=Architecture::Unknown||DecodeArchitecture(arch,{130,0x71FA,2,0})!=Architecture::Unknown||DecodeArchitecture(arch,{131,0x7154,2,0})!=Architecture::Unknown)return 8;
  Report id=Request(ReadCmd::Identity);id[4]=1;id[6]=130;id[7]=1;id[16]=0x72;id[17]=0x28;id[18]=4;id[19]=0x85;
  auto m=DecodeIdentity(id);if(!Ack(id,ReadCmd::Identity)||m.type!=130||m.fw!=0x7228||m.connection!=1||m.receiverFw!=0x0485)return 9;
@@ -398,6 +399,7 @@ static int SelfTest(){
  StreamStats stream;stream.last=60000;if(stream.Gap(60250)||!stream.Gap(60251)||!stream.Gap(61000)||stream.maxGap!=1000)return 20;
  FreezeWatch fw;Six zero{0,0,0,0,0,4096};if(fw.Add(zero,100)||fw.Add(zero,1000))return 21;
  DWORD duration=0;for(auto&p:phases)duration+=p.ms;if(duration<90000||duration>120000)return 22;
+ StreamStats held;held.Hold(true,100);held.Hold(false,120);held.Hold(false,121);held.Hold(true,130);held.Hold(false,150);held.Hold(true,280);if(held.suspectDrops!=2||held.holdRecovered!=1||held.holdSeen!=3)return 23;
  lastError.clear();return 0;
 }
 static int NativeNoDevice(){Handle event(CreateEventW(nullptr,TRUE,FALSE,nullptr));if(!event)return 1;cancelEvent=event.value;HidD_GetHidGuid(&hidGuid);Identity candidate;bool ready=Gate(candidate);return !ready&&lastError==L"NoVaderReceiver37D7_2401"?0:2;}
@@ -405,6 +407,12 @@ static HFONT font{},headerFont{};static HBRUSH backdrop{},fieldBrush{};static in
 static int D(int x){return MulDiv(x,dpi,96);}
 static HWND Ctrl(const wchar_t* cls,const wchar_t* text,DWORD style,int x,int y,int w,int h,int id=0,DWORD ex=0,HFONT use=nullptr){HWND child=CreateWindowExW(ex,cls,text,WS_CHILD|WS_VISIBLE|style,D(x),D(y),D(w),D(h),mainWindow,(HMENU)(INT_PTR)id,GetModuleHandleW(nullptr),nullptr);if(child)SendMessageW(child,WM_SETFONT,(WPARAM)(use?use:font),TRUE);return child;}
 static void SetWorking(bool working){EnableWindow(startButton,!working&&!queryAttempted.load());EnableWindow(cancelButton,working);EnableWindow(copyButton,!working&&!finalReport.empty());EnableWindow(saveButton,!working&&!finalReport.empty());}
+static bool SaveAuto(){
+ wchar_t path[32768]{};DWORD n=GetModuleFileNameW(nullptr,path,(DWORD)std::size(path));if(n==0||n>=std::size(path))return false;std::wstring base(path,n);auto p=base.find_last_of(L"\\");if(p==std::wstring::npos)return false;base.resize(p+1);
+ SYSTEMTIME t{};GetLocalTime(&t);wchar_t stamp[80]{};swprintf_s(stamp,L"Vader5-Report-%04u%02u%02u-%02u%02u%02u-%03u.txt",t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute,t.wSecond,t.wMilliseconds);
+ Handle f(CreateFileW((base+stamp).c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr));if(!f)return false;
+ DWORD wrote{};const unsigned short bom=0xFEFF;DWORD bytes=(DWORD)(finalReport.size()*sizeof(wchar_t));return WriteFile(f.value,&bom,2,&wrote,nullptr)&&wrote==2&&WriteFile(f.value,finalReport.data(),bytes,&wrote,nullptr)&&wrote==bytes;
+}
 static void Save(){wchar_t name[MAX_PATH]=L"Vader5-原生六轴诊断.txt";OPENFILENAMEW o{};o.lStructSize=sizeof(o);o.hwndOwner=mainWindow;o.lpstrFile=name;o.nMaxFile=MAX_PATH;o.lpstrFilter=L"文本文件\0*.txt\0\0";o.Flags=OFN_OVERWRITEPROMPT|OFN_PATHMUSTEXIST;if(!GetSaveFileNameW(&o))return;Handle f(CreateFileW(name,GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr));if(!f){MessageBoxW(mainWindow,L"未保存，可直接复制报告。",Title,MB_OK|MB_ICONWARNING);return;}DWORD n{};const unsigned short bom=0xFEFF;bool ok=WriteFile(f.value,&bom,2,&n,nullptr)&&n==2;DWORD bytes=(DWORD)(finalReport.size()*sizeof(wchar_t));ok=ok&&WriteFile(f.value,finalReport.data(),bytes,&n,nullptr)&&n==bytes;MessageBoxW(mainWindow,ok?L"报告已保存，可手动发给开发者。":L"保存失败，请复制报告。",Title,MB_OK|MB_ICONINFORMATION);}
 static void Copy(){if(!OpenClipboard(mainWindow))return;HGLOBAL h=GlobalAlloc(GMEM_MOVEABLE,(finalReport.size()+1)*sizeof(wchar_t));if(h){void* p=GlobalLock(h);if(p){memcpy(p,finalReport.c_str(),(finalReport.size()+1)*sizeof(wchar_t));GlobalUnlock(h);EmptyClipboard();if(!SetClipboardData(CF_UNICODETEXT,h))GlobalFree(h);}else GlobalFree(h);}CloseClipboard();}
 static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
@@ -441,7 +449,7 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
             approved=a==IDYES&&!Cancelled();
         }
         if(!approved.load())SetEvent(cancelEvent);SetEvent(decisionEvent);return 0;
-    case MSG_DONE:{auto p=(std::wstring*)l;finalReport=*p;delete p;active=false;SetWindowTextW(dataBox,finalReport.c_str());SetWindowTextW(progress,L"检测已结束。请复制或保存报告，发给开发者即可。\r\n不自动联网、不启用游戏输出。");SetWorking(false);return 0;}
+    case MSG_DONE:{auto p=(std::wstring*)l;finalReport=*p;delete p;active=false;SetWindowTextW(dataBox,finalReport.c_str());SetWindowTextW(progress,SaveAuto()?L"检测已结束。报告已自动保存在程序所在文件夹。\r\n将 Vader5-Report 开头的文件发给开发者即可。":L"检测已结束。未能自动保存；请点击复制报告或保存报告。\r\n不自动联网、不启用游戏输出。");SetWorking(false);return 0;}
     case WM_DEVICECHANGE:
         if(active.load()&&(w==DBT_DEVICEARRIVAL||w==DBT_DEVICEREMOVECOMPLETE)&&l){auto p=(DEV_BROADCAST_HDR*)l;if(p->dbch_devicetype==DBT_DEVTYP_DEVICEINTERFACE){auto d=(DEV_BROADCAST_DEVICEINTERFACE_W*)l;auto name=Up(d->dbcc_name);if(Includes(name,L"HID#VID_37D7&PID_2401"))SetEvent(cancelEvent);}}
         return TRUE;
