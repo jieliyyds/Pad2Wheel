@@ -246,6 +246,33 @@ internal static partial class Verification
             Exact(live,win.VerifyCockpitFrame(live));
             Require(off.Ceremony.CurrentScene==MotionInk.Scene.None&&off.Guide.IsEnabled,
                 "off retains exact input and normal buttons");
+            // Retained steering decoration may never become the control axis.
+            // Deterministic fixture timestamps test the actual measured segment,
+            // reverse, repeat, disable and transport loss independently.
+            if(!SystemParameters.HighContrast)
+            {
+                var physical=new Gauge(new Colorset(store.Settings)){Range=900};
+                long at=Stopwatch.GetTimestamp(), one=Math.Max(1,Stopwatch.Frequency/1000);
+                physical.Signal(true,true);
+                physical.Angle=0;physical.ShowMotionDetail(true,0,at);
+                Require(!physical.MotionDetailVisible,"first valid sample is not a fictitious trail");
+                physical.Angle=45;physical.ShowMotionDetail(true,45,at+one*16);
+                Require(physical.Angle==45&&physical.MotionDetailVisible&&physical.MotionDetailExtent<=10,
+                    "moving trail is bounded and exact wheel pose is preserved");
+                physical.Angle=40;physical.ShowMotionDetail(true,40,at+one*32);
+                Require(physical.Angle==40&&physical.MotionDetailExtent<=2,
+                    "reverse resets the trail to the real new measured segment");
+                physical.ShowMotionDetail(true,40,at+one*250);
+                Require(!physical.MotionDetailVisible,"stationary measured input has no free-running sheen");
+                physical.Angle=25;physical.ShowMotionDetail(true,25,at+one*265);
+                physical.ShowMotionDetail(false,25,at+one*266);
+                Require(!physical.MotionDetailVisible&&physical.Angle==25,"disabled motion keeps the actual angle");
+                physical.ShowMotionDetail(true,25,at+one*270);
+                physical.Angle=15;physical.ShowMotionDetail(true,15,at+one*285);
+                physical.Signal(false,false);
+                Require(!physical.MotionDetailVisible&&physical.Angle==15,
+                    "loss immediately removes optional trail; does not change retained last pose");
+            }
             // This sample sequence is explicitly synthetic input. Render exact
             // production WPF geometry at fixed phases independently of runner
             // speed; the earlier checks exercise the real advancing clocks.
@@ -298,6 +325,11 @@ internal static partial class Verification
                 artwork.VerificationFrame(MotionInk.Scene.Live,metal,phase);Study("允许输出");
             }
             artwork.Clear();
+            // Same live UI, different genuine fixture angle. Demonstrate the
+            // measured directional trail only when Windows motion is enabled.
+            var moved=live with{Angle=-117.25,FrameAt=Stopwatch.GetTimestamp()};
+            Exact(moved,win.VerifyCockpitFrame(moved));
+            Shot("mechanical-boost-real-pose-synthetic");
             win.VerifyCockpitFrame(lost);
             Study("断流 · 无输出");
             File.WriteAllText(Path.Combine(folder,"motion-mechanical-study.txt"),

@@ -36,6 +36,7 @@ internal sealed partial class MainWindow
         homeCue?.SetHint(MotionLook.Off,null);
         homeCue=null;
         cockpitCeremony?.Clear();
+        gauge?.ClearMotionDetail();
         draftReceiptInk?.Clear();
     }
 
@@ -193,7 +194,7 @@ internal sealed partial class MainWindow
             int x=24+i*192;
             var tile=new Canvas{Background=colors.Recess,Width=180,Height=130};
             Add(body,tile,x,258,180,130);
-            var sample=samples[i]=new MotionInk();
+            var sample=samples[i]=new MotionInk{DialDiameter=94};
             Add(tile,new Gauge(colors){Range=900,Angle=0,IsHitTestVisible=false},43,4,94,94);
             Add(tile,sample,1,0,178,102);
             Add(tile,Text(labels[i],13,colors.Muted,align:TextAlignment.Center),8,103,164,23);

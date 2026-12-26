@@ -194,7 +194,7 @@ internal sealed partial class MainWindow
         }
         gauge = new Gauge(colors) { Range = Map.PhoneHandheld ? GameProfile.PhoneHandheldRange : Current.Range };
         Add(stage, gauge, 324.5, 147, 396, 396);
-        cockpitCeremony=new MotionInk();
+        cockpitCeremony=new MotionInk{DialDiameter=396};
         Add(stage,cockpitCeremony,264.5,115,516,460);
         reflow += extra =>
         {
@@ -202,7 +202,7 @@ internal sealed partial class MainWindow
             gauge.Width = gauge.Height = size;
             Canvas.SetLeft(gauge, (1045 - size) * .5);
             Canvas.SetTop(gauge, (690 + extra - size) * .5);
-            cockpitCeremony.Width=size+120;cockpitCeremony.Height=size+64;
+            cockpitCeremony.Width=size+120;cockpitCeremony.Height=size+64;cockpitCeremony.DialDiameter=size;
             Canvas.SetLeft(cockpitCeremony,(1045-size-120)*.5);
             Canvas.SetTop(cockpitCeremony,(690+extra-size)*.5-32);
         };

@@ -57,6 +57,7 @@ internal sealed partial class MainWindow
         // blank its numeric value instead of snapping the wheel to straight ahead.
         gauge.Signal(s.Running && visible && s.Fresh, s.Live);
         if (!unavailable && gauge.Angle != degrees) gauge.Angle = degrees;
+        gauge.ShowMotionDetail(movingDisplay&&s.Running&&visible&&s.Fresh,degrees,Stopwatch.GetTimestamp());
         double opacity = unavailable ? 0.35 : 1;
         if (gauge.Opacity != opacity) gauge.Opacity = opacity;
         Set(angleCaption, unavailable ? "角度不可用 · 不输出" : preview ? "输入预览  /  尚未回中" : visible && !s.Live ? "输入预览  /  未输出" : "当前角度");

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -106,6 +107,16 @@ internal sealed class Gauge : FrameworkElement
     private readonly RotateTransform wheelPose = new(0, 304, 304);
     private readonly RotateTransform markerPose = new(0, 304, 304);
     private readonly DrawingGroup telemetryArc = new();
+    // Optional measured-motion detail retained separately from the exact dial.
+    private readonly DrawingGroup movementDetail = new();
+    private readonly GeometryDrawing movementGlow,movementCore,steerSheen;
+    private bool hasMotionAnchor;
+    private double lastMotionAngle, motionAnchor;
+    private int motionDirection;
+    private long motionAt;
+    private int motionHead=int.MinValue,motionTail=int.MinValue;
+    internal bool MotionDetailVisible => movementDetail.Opacity>0;
+    internal double MotionDetailExtent => motionHead==int.MinValue||motionTail==int.MinValue?0:Math.Abs(motionHead-motionTail)/4d;
     private DrawingGroup dial;
     private bool dialHighContrast;
     private readonly GeometryDrawing arcBroad, arcCore;
@@ -130,7 +141,7 @@ internal sealed class Gauge : FrameworkElement
     internal int Range
     {
         get => range;
-        set { if (range == value) return; range = value; Angle = degrees; InvalidateVisual(); }
+        set { if (range == value) return; range = value; ClearMotionDetail(); Angle = degrees; InvalidateVisual(); }
     }
     internal Gauge(Colorset palette)
     {
@@ -144,10 +155,18 @@ internal sealed class Gauge : FrameworkElement
         arcCore=new GeometryDrawing(null,pen(3.4,220),Geometry.Empty);
         telemetryArc.Children.Add(arcBroad);telemetryArc.Children.Add(arcCore);
         telemetryArc.Opacity=0;
+        movementGlow=new GeometryDrawing(null,pen(8,58),Geometry.Empty);
+        movementCore=new GeometryDrawing(null,pen(3.8,190),Geometry.Empty);
+        var soft=new Pen(CockpitPolish.Tint(colors.Ready,54),11){StartLineCap=PenLineCap.Round,EndLineCap=PenLineCap.Round};
+        soft.Freeze();
+        steerSheen=new GeometryDrawing(null,soft,Geometry.Empty);
+        movementDetail.Children.Add(steerSheen);movementDetail.Children.Add(movementGlow);movementDetail.Children.Add(movementCore);
+        movementDetail.Opacity=0;
     }
     internal void Signal(bool available,bool live)
     {
         bool actualLive=available&&live;
+        if(!available)ClearMotionDetail();
         if(arcAvailable==available&&arcLive==actualLive)return;
         arcAvailable=available;arcLive=actualLive;
         telemetryArc.Opacity=available&&!SystemParameters.HighContrast?(actualLive?1:.46):0;
@@ -171,6 +190,80 @@ internal sealed class Gauge : FrameworkElement
         }
         path.Freeze();arcBroad.Geometry=arcCore.Geometry=path;
     }
+    internal void ClearMotionDetail()
+    {
+        if(movementDetail.Opacity!=0)movementDetail.Opacity=0;
+        hasMotionAnchor=false;motionDirection=0;motionAt=0;
+        motionHead=motionTail=int.MinValue;
+    }
+
+    // Display-only. The trail endpoints lie between actual prior/current
+    // measured poses, clipped to 10 degrees (2.5 scale ticks). Neither the
+    // wheel, pointer, output nor numeric pose is delayed or interpolated.
+    internal void ShowMotionDetail(bool enabled,double measured,long now)
+    {
+        if(!enabled||!double.IsFinite(measured)||!arcAvailable||SystemParameters.HighContrast)
+        { ClearMotionDetail();return; }
+        double next=Math.Clamp(measured/(range/2.0),-1,1)*120;
+        if(!hasMotionAnchor)
+        {
+            lastMotionAngle=motionAnchor=next;hasMotionAnchor=true;motionAt=now;
+            return;
+        }
+        double delta=next-lastMotionAngle;
+        if(Math.Abs(delta)<.125)
+        {
+            // No free-running animation when pose stops changing. Any retained
+            // decoration is extinguished on the next ordinary visual refresh.
+            if(now-motionAt>=Stopwatch.Frequency/9)
+            {
+                movementDetail.Opacity=0;
+                motionAnchor=lastMotionAngle=next;
+                motionDirection=0;
+            }
+            return;
+        }
+        int direction=Math.Sign(delta);
+        if(direction!=motionDirection||now-motionAt>=Stopwatch.Frequency/9)
+            motionAnchor=lastMotionAngle;
+        // The anchor never goes beyond the measured segment. Saturated or
+        // reversed motion cannot send a fictitious sweep around the far side.
+        motionAnchor=direction>0?Math.Max(motionAnchor,next-10):Math.Min(motionAnchor,next+10);
+        motionDirection=direction;motionAt=now;lastMotionAngle=next;
+        // Quantize the decoration only. Inward rounding ensures it is bounded
+        // within the actual measured turn. The exact cursor remains untouched.
+        int head=direction>0?(int)Math.Floor(next*4):(int)Math.Ceiling(next*4);
+        int tail=direction>0?(int)Math.Ceiling(motionAnchor*4):(int)Math.Floor(motionAnchor*4);
+        if(direction*(head-tail)<=0)
+        {
+            movementDetail.Opacity=0;
+            motionHead=motionTail=int.MinValue;
+            return;
+        }
+        if(head!=motionHead||tail!=motionTail)
+        {
+            motionHead=head;motionTail=tail;
+            movementGlow.Geometry=movementCore.Geometry=MotionArc(286,tail/4d,head/4d);
+            // Directional brushed-metal sheen at the groove just inside the
+            // fixed scale, not a viewport/camera shift or a rotating light rig.
+            steerSheen.Geometry=MotionArc(253,Math.Max(-120,head/4d-14),Math.Min(120,head/4d+14));
+        }
+        movementDetail.Opacity=1;
+    }
+
+    private static Geometry MotionArc(double radius,double from,double to)
+    {
+        if(from==to)return Geometry.Empty;
+        var path=new StreamGeometry();
+        using(var c=path.Open())
+        {
+            c.BeginFigure(PointAt(radius,from),false,false);
+            c.ArcTo(PointAt(radius,to),new Size(radius,radius),0,false,
+                to>from?SweepDirection.Clockwise:SweepDirection.Counterclockwise,true,false);
+        }
+        path.Freeze();return path;
+    }
+
     private static Point PointAt(double radius, double angle)
     {
         double rad = angle * Math.PI / 180;
@@ -256,6 +349,7 @@ internal sealed class Gauge : FrameworkElement
         dc.PushTransform(wheelPose);
         dc.DrawDrawing(WheelArtwork.For(colors.Palette));
         dc.Pop();
+        if(!SystemParameters.HighContrast)dc.DrawDrawing(movementDetail);
         dc.PushTransform(markerPose);
         // A tapered blade reads cleanly against the thin etched scale even at the
         // smallest dashboard size; its tip lands on the exact (unquantized) pose.

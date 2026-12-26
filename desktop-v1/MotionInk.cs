@@ -21,6 +21,9 @@ public sealed class MotionInk : FrameworkElement
     internal Scene CurrentScene => scene;
     internal int Starts { get; private set; }
     internal bool InFlight => scene != Scene.None && Phase < 1;
+    // Actual fixed guide diameter; only the home ceremony & explicit preview
+    // set this. No state or input geometry is inferred from visual overlays.
+    internal double DialDiameter { get; set; }
 
     public MotionInk()
     {
@@ -61,7 +64,7 @@ public sealed class MotionInk : FrameworkElement
         if (effect is Scene.None or Scene.Hint || brush is not SolidColorBrush solid) return;
         Clear();
         scene=effect; hue=solid.Color;
-        Start(effect switch { Scene.Scan => 900, Scene.Link => 520, Scene.Center => 440, Scene.Live => 560, Scene.Receipt => 620, _ => 600 });
+        Start(effect switch { Scene.Scan => 900, Scene.Link => 620, Scene.Center => 560, Scene.Live => 680, Scene.Receipt => 620, _ => 600 });
     }
 
     // Only the isolated WPF verification host uses sampled phases to generate
@@ -124,6 +127,27 @@ public sealed class MotionInk : FrameworkElement
                     false,SweepDirection.Clockwise,true,false);
         }
         path.Freeze(); dc.DrawGeometry(null,stroke,path);
+    }
+
+    // A single continuous directional sweep along the fixed dial graduation.
+    // Reverse chooses a different start point, not fake reverse wheel motion.
+    private void Charge(DrawingContext d,Point c,double r,double start,double extent,double progress,double alpha,double unit,bool reverse)
+    {
+        double position=Math.Clamp(progress,0,1)*extent;
+        double tail=Math.Min(position,Math.PI*.2);
+        if(tail<.002||alpha<=0)return;
+        for(int j=0;j<7;j++)
+        {
+            double a=position-tail+tail*j/7,b=position-tail+tail*(j+1)/7;
+            double gain=(j+1)/7d;
+            double at=reverse?start-a-(b-a):start+a;
+            double length=b-a;
+            Arc(d,c,r,at,length,Pen(9*unit,alpha*.14*gain));
+            Arc(d,c,r,at,length,Pen(2.8*unit,alpha*.97*gain));
+        }
+        double tip=reverse?start-position:start+position;
+        d.DrawLine(Pen(1.9*unit,.92*alpha),Polar(c,r-7*unit,tip),Polar(c,r+4*unit,tip));
+        d.DrawEllipse(Brush(.75*alpha),null,Polar(c,r,tip),1.35*unit,1.35*unit);
     }
 
     protected override void OnRender(DrawingContext dc)
@@ -190,6 +214,11 @@ public sealed class MotionInk : FrameworkElement
         double radius=Math.Min(w,h)/2-11;
         double ease=Out(p), alpha=Math.Min(1,p*9)*Math.Min(1,(1-p)*5);
         double unit=Math.Clamp(radius/206, .46, 1.6);
+        // Match the dial drawing's native 608 coordinates. That scale occupies
+        // only ±120°, not a generic circle crossing text or controls.
+        double dialR=(DialDiameter>0?DialDiameter:Math.Min(w,h)*.86)*286/608;
+        double progress=p*p*(3-2*p);
+        const double top=-Math.PI/2, swing=2*Math.PI/3;
         if(scene==Scene.Scan)
         {
             // Two finite opposing search fingers, no radar/progress fiction.
@@ -205,8 +234,11 @@ public sealed class MotionInk : FrameworkElement
         }
         if(scene==Scene.Link)
         {
-            // Tangentially aligned spring fingers slide inward and seat. The
-            // shape never rotates: connection is not a steering movement.
+            // The finite receiver charge marks this exact input-ready edge;
+            // a single moving band follows the actual fixed dial, not a new
+            // full-circle colored celebration or a fake angle pointer.
+            Charge(dc,center,dialR,top-swing,2*swing,progress,alpha,unit,false);
+            // Tangentially aligned spring fingers slide inward and seat.
             double slide=(1-ease)*22*unit, r=radius-22*unit+slide;
             foreach(double sign in new[]{-1.0,1.0})
             {
@@ -241,6 +273,23 @@ public sealed class MotionInk : FrameworkElement
         {
             // Axial alignment, rather than another ring. These are lock-state
             // marks and never denote an interpolated angle or a fake correction.
+            // Illuminate only the measured alignment datum and its adjacent
+            // graduation. Metal highlights travel outward a short distance.
+            double span=(18+20*ease)*Math.PI/180;
+            double shimmer=Math.Sin(Math.PI*p)*alpha;
+            Arc(dc,center,dialR,top-span,span*2,Pen(9*unit,.13*shimmer));
+            Arc(dc,center,dialR,top-span,span*2,Pen(2.4*unit,.66*shimmer));
+            for(int i=-8;i<=8;i++)
+            {
+                double a=i*4*Math.PI/180;
+                if(Math.Abs(a)>span)continue;
+                double weight=Math.Max(0,1-Math.Abs(i)/9d);
+                dc.DrawLine(Pen((1.1+weight)*unit,shimmer*(.47+.5*weight)),
+                    Polar(center,dialR-(6+5*weight)*unit,top+a),Polar(center,dialR-2*unit,top+a));
+            }
+            // Two short opposing glints reflect the two closing datum marks.
+            Charge(dc,center,dialR,top,.63,progress,alpha,unit,true);
+            Charge(dc,center,dialR,top,.63,progress,alpha,unit,false);
             double y=center.Y-radius+46*unit;
             double offset=5*unit+20*(1-ease)*unit;
             foreach(double sign in new[]{-1.0,1.0})
@@ -255,8 +304,13 @@ public sealed class MotionInk : FrameworkElement
         }
         if(scene==Scene.Live)
         {
-            // A paired optical signal leaves the lower two corners and meets
-            // precisely at the edge of the wheel's common status area.
+            // Output is a different event: the center datum sends two
+            // optical signals along the fixed scale, one toward each limit.
+            // The sweep stops at the ends of the calibrated scale.
+            Charge(dc,center,dialR,top,swing,progress,alpha,unit,true);
+            Charge(dc,center,dialR,top,swing,progress,alpha,unit,false);
+            // Retain the original lower paired optical route, with a longer
+            // continuous streak around the cockpit's output position.
             foreach(double sign in new[]{-1.0,1.0})
             {
                 var points=new[]{new Point(center.X+sign*(radius-28*unit),center.Y+radius*.43),
@@ -270,8 +324,9 @@ public sealed class MotionInk : FrameworkElement
                 }
                 for(int i=0;i<8;i++)
                 {
-                    double f=i/8d, a=ease-.24*(1-f), b=a+.03;
-                    dc.DrawLine(Pen((1.1+1.1*f)*unit,alpha*(.18+.80*f)),At(a),At(b));
+                    double f=i/8d, a=progress-.40*(1-f), b=a+.05;
+                    dc.DrawLine(Pen(5*unit,alpha*.14*f),At(a),At(b));
+                    dc.DrawLine(Pen((1.2+1.7*f)*unit,alpha*(.18+.80*f)),At(a),At(b));
                 }
             }
         }
