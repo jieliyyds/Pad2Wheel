@@ -40,7 +40,9 @@ internal static partial class Verification
             var keys = new HashSet<string>();
             foreach (var p in PitPalette.Choices)
             {
-                Require(keys.Add(p.Key) && p.Accent != p.Bad && p.Bad != p.Warm && p.Warm != p.Good, "duplicated colors");
+                Require(keys.Add(p.Key) && p.Accent != p.Bad && p.Bad != p.Warm && p.Warm != p.Good && p.Bad != p.Good, "danger and protection remain distinct");
+                Require(p.Good == (p.Id == PitPalette.Classic ? p.Accent : p.Ready),
+                    p.Key + " normal health/output/throttle follows the selected finish, not a fixed green");
                 foreach (var surface in new[] { p.Canvas, p.Panel, p.Recess })
                     foreach (var text in new[] { p.Ink, p.Muted, p.Accent, p.Ready, p.Warm, p.Good, p.Bad })
                         Require(Contrast(text, surface) >= 4.5, p.Key + " text/background contrast: " + text);
@@ -76,7 +78,7 @@ internal static partial class Verification
             }
             Require(keys.Count == 6 && Directory.GetFiles(temp).All(f => (!Path.GetFileName(f).StartsWith("game-") || Path.GetFileName(f)=="game-defaults-v2") &&
                 Path.GetFileName(f) != "devices.json"), "theme must not write games or device map");
-            Console.WriteLine("PASS: six liveries, brightness migration, contrast tokens and isolated settings.");
+            Console.WriteLine("PASS: six liveries, theme-coherent healthy telemetry, distinct warning/fault contrast, brightness migration and isolated settings.");
         }
         finally { Directory.Delete(temp, true); }
     }

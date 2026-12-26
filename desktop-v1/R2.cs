@@ -111,14 +111,14 @@ internal sealed class Gauge : FrameworkElement
     private readonly RotateTransform wheelPose=new(0,304,304);
     private readonly RotateTransform markerPose=new(0,304,304);
     private readonly DrawingGroup telemetryArc=new(),movementDetail=new();
-    private readonly GeometryDrawing arcBroad,arcCore,motionTrail,motionGlow,motionEcho;
+    private readonly GeometryDrawing arcBroad,arcCore,motionTrail,motionGlow,motionEcho,motionDiffusion;
     private readonly Pen pointerHalo;
     private DrawingGroup dial;
     private bool dialHighContrast,arcAvailable,arcLive;
     private int arcStep;
     private double degrees;
     private int range=900;
-    private double lastPose,anchor;
+    private double lastPose,anchor,motionLevel;
     private int direction,lastHead=int.MinValue,lastTail=int.MinValue;
     private long motionAt;
     private bool hasAnchor;
@@ -159,11 +159,22 @@ internal sealed class Gauge : FrameworkElement
         arcBroad=new GeometryDrawing(null,Stroke(colors.Accent,20,28),Geometry.Empty);
         arcCore=new GeometryDrawing(null,Stroke(gradient,7.0),Geometry.Empty);
         pointerHalo=Stroke(colors.Accent,2,135);
-        motionGlow=new GeometryDrawing(null,Stroke(colors.Accent,12,32),Geometry.Empty);
-        motionTrail=new GeometryDrawing(null,Stroke(colors.Accent,4,212),Geometry.Empty);
-        motionEcho=new GeometryDrawing(null,Stroke(colors.Ready,2,100),Geometry.Empty);
+        motionGlow=new GeometryDrawing(null,Stroke(colors.Accent,15,65),Geometry.Empty);
+        motionTrail=new GeometryDrawing(null,Stroke(gradient,5.2),Geometry.Empty);
+        motionEcho=new GeometryDrawing(null,Stroke(colors.Ready,2.4,145),Geometry.Empty);
+        motionDiffusion=new GeometryDrawing(null,Stroke(colors.Accent,13,38),Geometry.Empty);
         telemetryArc.Children.Add(arcBroad);telemetryArc.Children.Add(arcCore);telemetryArc.Opacity=0;
-        movementDetail.Children.Add(motionEcho);movementDetail.Children.Add(motionGlow);movementDetail.Children.Add(motionTrail);
+        // Fixed-size optical bloom follows the EXACT existing cursor transform,
+        // not another animated or extrapolated marker. All materials are cached.
+        var optical=new RadialGradientBrush(Color.FromArgb(158,accent.R,accent.G,accent.B),
+            Color.FromArgb(0,accent.R,accent.G,accent.B));
+        optical.GradientStops.Insert(1,new GradientStop(Color.FromArgb(80,accent.R,accent.G,accent.B),.38));
+        optical.Freeze();
+        var cursorGlow=new DrawingGroup{Transform=markerPose};
+        var disc=new EllipseGeometry(PointAt(273,0),19,19);disc.Freeze();
+        cursorGlow.Children.Add(new GeometryDrawing(optical,null,disc));
+        movementDetail.Children.Add(motionDiffusion);movementDetail.Children.Add(motionEcho);
+        movementDetail.Children.Add(motionGlow);movementDetail.Children.Add(motionTrail);movementDetail.Children.Add(cursorGlow);
         movementDetail.Opacity=0;
     }
     internal void Signal(bool available,bool live)
@@ -184,7 +195,7 @@ internal sealed class Gauge : FrameworkElement
     internal void ClearMotionDetail()
     {
         if(movementDetail.Opacity!=0)movementDetail.Opacity=0;
-        hasAnchor=false;direction=0;motionAt=0;lastHead=lastTail=int.MinValue;
+        hasAnchor=false;direction=0;motionAt=0;motionLevel=0;lastHead=lastTail=int.MinValue;
     }
     // Pure presentation derived from consecutive actual measurements. At most
     // 10° on the fixed scale, not 10° of invented wheel angle or inertia.
@@ -197,10 +208,20 @@ internal sealed class Gauge : FrameworkElement
         double delta=next-lastPose;
         if(Math.Abs(delta)<.125)
         {
-            if(now-motionAt>=Stopwatch.Frequency/9)
-            {movementDetail.Opacity=0;anchor=lastPose=next;direction=0;}
+            // Real repeated poses fade the existing optical layer, never
+            // advance it. No timer or animation clock survives a quiet pose.
+            double age=Math.Max(0,(now-motionAt)/(Stopwatch.Frequency/9.0));
+            if(age>=1)
+            {movementDetail.Opacity=0;motionLevel=0;anchor=lastPose=next;direction=0;}
+            else if(movementDetail.Opacity>0)
+                movementDetail.Opacity=motionLevel*(1-age)*(1-age);
             return;
         }
+        // Compare two actual observed poses against their presentation time.
+        // Only light intensity changes; no displayed speed or angle is invented.
+        double elapsed=Math.Max(1d/120,(now-motionAt)/(double)Stopwatch.Frequency);
+        double energy=Math.Clamp(Math.Abs(delta)/(elapsed*105),0,1);
+        motionLevel=.60+.40*energy;
         int sign=Math.Sign(delta);
         if(sign!=direction||now-motionAt>=Stopwatch.Frequency/9)anchor=lastPose;
         anchor=sign>0?Math.Max(anchor,next-10):Math.Min(anchor,next+10);
@@ -212,10 +233,11 @@ internal sealed class Gauge : FrameworkElement
         {
             lastHead=h;lastTail=t;
             motionTrail.Geometry=motionGlow.Geometry=Arc(283,t/4d,h/4d);
-            // Subtle adjacent echo at exactly the same measured angular interval.
-            motionEcho.Geometry=Arc(251,t/4d,h/4d);
+            // Both optical layers span that same proven measured interval.
+            motionEcho.Geometry=Arc(253,t/4d,h/4d);
+            motionDiffusion.Geometry=Arc(264,t/4d,h/4d);
         }
-        movementDetail.Opacity=1;
+        movementDetail.Opacity=motionLevel;
     }
     internal static Point PointAt(double radius,double angle)
     {

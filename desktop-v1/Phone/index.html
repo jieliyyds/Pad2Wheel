@@ -185,10 +185,188 @@ html.touch-driving,html.touch-driving body{overflow:hidden;overscroll-behavior:n
 :root[data-phone-theme="mono-light"]{--canvas:#EAEAEA;--panel:#FFFFFF;--recess:#F4F4F4;--line:#ADADAD;--ice:#101010;--mute:#494949;--acid:#101010;--solid:#101010;--chosen:#FFFFFF;--inlay:#F6F6F6;--ready:#323232}
 :root[data-phone-theme="classic-light"]{--canvas:#E9EEF2;--panel:#FFFFFF;--recess:#E1E8EE;--line:#A9B8C5;--ice:#141A21;--mute:#455563;--acid:#315C00;--solid:#315C00;--chosen:#FFFFFF;--inlay:#D7F874;--ready:#16616B}
 :root[data-phone-theme$="-light"]{color-scheme:light}
+
+/* Modern race HUD. Every decoration sits inside the established control
+   geometry; no pointer targets, axis transforms, leases or timers change.
+   Flat light fields, typographic scale, and a true heading arc—not objects. */
+:root{
+ --brake:#FF895F;--hud-warning:#FFD36E;--hud-bg:var(--canvas);--hud-surface:var(--panel);
+ --hud-faint:color-mix(in srgb,var(--ice) 7%,transparent);
+ --hud-edge:color-mix(in srgb,var(--line) 75%,transparent);
+ --hud-wash:color-mix(in srgb,var(--acid) 8%,var(--canvas));
+ --hud-pulse:color-mix(in srgb,var(--acid) 45%,transparent);
+ --hud-field:color-mix(in srgb,var(--panel) 82%,var(--canvas));
+ --hud-data:var(--acid);--hud-throttle:var(--acid);--hud-brake:var(--ice);
+}
+:root[data-phone-theme$="-light"]{--brake:#AD3218;--hud-warning:#8A5200;--hud-faint:color-mix(in srgb,var(--ice) 6%,transparent);--hud-edge:color-mix(in srgb,var(--line) 80%,transparent)}
+body{background:var(--canvas);font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
+button{background:var(--solid);color:var(--chosen);box-shadow:none;border-radius:9px}
+button:active{transform:none}
+button:disabled{background:var(--recess);color:var(--mute)}
+button:focus-visible,input:focus-visible,.touch-pedal:focus-visible{outline-color:var(--acid)}
+#join{position:relative}
+#join h1{font-size:32px;letter-spacing:-.065em}
+#guide{color:var(--mute)}
+#pin{background:var(--recess);border-color:var(--line);color:var(--ice)}
+#hud-motion-label{display:flex;align-items:center;gap:10px;min-height:44px;color:var(--mute);font-size:13px;margin-top:10px}
+#hud-motion{accent-color:var(--acid);width:18px;height:18px;margin:0}
+#cockpit{background:radial-gradient(ellipse at 50% 8%,var(--hud-wash),transparent 72%),var(--canvas)}
+#cockpit:before{opacity:1;background:radial-gradient(ellipse at 50% 120%,var(--hud-faint),transparent 55%)}
+.haptic-toggle,#effect-choice,#touch-style,#touch-center{background:var(--panel);color:var(--ice);border:1px solid var(--hud-edge);border-radius:10px;font-weight:700}
+.haptic-toggle[aria-pressed=true],#touch-style[aria-pressed=true]{color:var(--acid);border-color:var(--acid)}
+#effect-picker{background:var(--panel);color:var(--ice);border-color:var(--line)}
+#effect-picker::backdrop{background:#000a}
+.effect-option,.effect-play,.effect-still{background:var(--recess);color:var(--ice);border-color:var(--line)}
+.effect-pick{background:none;color:var(--ice)}
+.effect-play span{background:var(--panel)}
+#effect-picker .picker-actions{background:var(--panel);border-color:var(--line)}
+#effect-cancel{background:var(--recess);color:var(--ice)}
+#link{color:var(--ready);letter-spacing:.065em}
+#link:before{box-shadow:none}
+#dial{background:radial-gradient(circle at 50% 52%,var(--panel),var(--canvas) 74%);box-shadow:inset 0 0 0 1px var(--hud-faint)}
+#dial svg circle,#dial svg path:not([id]){stroke:var(--line)}
+#dial svg path:last-child{fill:var(--ice)!important}
+#dial #sweep{stroke-width:5;stroke-linecap:round}
+#dial #arc{stroke-width:7;filter:none;stroke-linecap:round}
+#dial svg path:nth-child(2){stroke-width:6}
+#dial .caption{letter-spacing:.095em;color:var(--mute)}
+#rpm,#gear{color:var(--acid)}
+#msg{color:var(--mute)}
+#angle,#speed,#gear{font-style:normal;font-variant-numeric:tabular-nums}
+#gear{background:var(--hud-faint);border-color:var(--hud-edge)}
+#power{color:var(--ice)}
+.pedal{color:var(--hud-brake)}
+.pedal:last-child{color:var(--hud-throttle)}
+.pedal output{font-style:normal}
+.track{border-radius:999px;transform:none;background:var(--hud-faint)}
+.track i{border-radius:999px}
+.track:after{display:none}
+#touch-cockpit{
+ background:radial-gradient(ellipse at 50% 0%,var(--hud-wash),transparent 62%),var(--canvas);
+}
+#touch-cockpit::before{content:"";position:absolute;inset:0;pointer-events:none;z-index:-1;
+ background:radial-gradient(ellipse at 50% 105%,var(--hud-faint),transparent 50%);}
+#touch-top{position:relative}
+#touch-top .logo{font-weight:900;letter-spacing:-.055em}
+#touch-badge{position:relative;color:var(--mute);letter-spacing:.01em}
+#touch-badge::before{width:7px;height:7px;box-shadow:0 0 0 3px var(--hud-faint)}
+#touch-cockpit[data-ready=true] #touch-badge{color:var(--ready)}
+#touch-cockpit[data-ready=true] #touch-badge::before{background:var(--ready)}
+#touch-cockpit[data-live=true] #touch-badge{color:var(--acid)}
+#touch-cockpit[data-live=true] #touch-badge::before{background:var(--acid)}
+.touch-pedal{
+ /* Keep established border/padding/rows: no effect has layout authority. */
+ border-color:transparent;border-radius:15px;background:transparent;
+ --pedal-color:var(--hud-brake);isolation:isolate;
+}
+#touch-gas{--pedal-color:var(--hud-throttle)}
+.touch-pedal::before{content:"";position:absolute;inset:0;pointer-events:none;z-index:-1;
+ background:radial-gradient(ellipse at 50% 86%,color-mix(in srgb,var(--pedal-color) 22%,transparent),transparent 69%);
+ opacity:0}
+.touch-pedal[data-down=true]{border-color:transparent;background:transparent}
+.touch-pedal[data-down=true]::before{opacity:1}
+.touch-pedal[data-disabled=true]{opacity:.48}
+.touch-pedal-title{color:var(--ice);letter-spacing:-.015em;font-weight:740}
+.touch-pedal-title small{color:var(--mute);letter-spacing:.13em}
+.touch-pedal-meter{
+ border-color:transparent;border-radius:7px;
+ background:radial-gradient(ellipse at 50% 55%,var(--hud-faint),transparent 72%);isolation:isolate;
+}
+.touch-pedal-meter::before{content:"";position:absolute;inset:0;pointer-events:none;border-radius:7px;
+ /* Four open corners define the large touch field without a card silhouette. */
+ background:linear-gradient(var(--hud-edge),var(--hud-edge)) top left/11px 1px no-repeat,
+ linear-gradient(var(--hud-edge),var(--hud-edge)) top left/1px 11px no-repeat,
+ linear-gradient(var(--hud-edge),var(--hud-edge)) top right/11px 1px no-repeat,
+ linear-gradient(var(--hud-edge),var(--hud-edge)) top right/1px 11px no-repeat,
+ linear-gradient(var(--hud-edge),var(--hud-edge)) bottom left/11px 1px no-repeat,
+ linear-gradient(var(--hud-edge),var(--hud-edge)) bottom left/1px 11px no-repeat,
+ linear-gradient(var(--hud-edge),var(--hud-edge)) bottom right/11px 1px no-repeat,
+ linear-gradient(var(--hud-edge),var(--hud-edge)) bottom right/1px 11px no-repeat}
+.touch-pedal-fill{
+ opacity:1;border-radius:7px 7px 0 0;
+ background:radial-gradient(ellipse at 50% 0%,color-mix(in srgb,var(--pedal-color) 72%,transparent),transparent 73%),
+ linear-gradient(180deg,color-mix(in srgb,var(--pedal-color) 26%,transparent),transparent 95%);
+ /* Never interpolate the measured amplitude or a release. */
+}
+.touch-pedal-fill::before{content:"";position:absolute;top:0;left:6%;right:6%;height:2px;
+ background:linear-gradient(90deg,transparent,var(--pedal-color) 24%,var(--pedal-color) 76%,transparent);pointer-events:none;opacity:.95;
+ box-shadow:0 2px 10px color-mix(in srgb,var(--pedal-color) 30%,transparent)}
+.touch-pedal-meter:after{background:none}
+.touch-pedal-hint{color:var(--mute);font-weight:690;text-shadow:none;letter-spacing:.035em}
+.touch-pedal[data-down=true] .touch-pedal-hint{opacity:0}
+.touch-pedal-readoff{font-style:normal;letter-spacing:-.065em;font-weight:800}
+.touch-pedal-readoff:after{color:var(--mute);font-size:.48em}
+.touch-pedal[data-down=true] .touch-pedal-readoff{color:var(--pedal-color)}
+#touch-aim{position:relative;isolation:isolate}
+#touch-aim::before{content:"";position:absolute;z-index:-1;inset:12% -4% 5%;pointer-events:none;
+ background:radial-gradient(ellipse at 50% 22%,var(--hud-pulse),transparent 65%);opacity:0}
+#touch-cockpit[data-live=true] #touch-aim::before{opacity:.34}
+#touch-aim::after{content:"";position:absolute;z-index:-1;width:46%;height:78%;left:27%;top:1%;pointer-events:none;
+ background:radial-gradient(ellipse at 50% 20%,var(--hud-pulse),transparent 69%);
+ opacity:0;transform:translateX(var(--hud-heading-shift,0%))}
+#touch-cockpit[data-live=true] #touch-aim[data-heading=true]::after{opacity:.22}
+#touch-heading-hud{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:-1;overflow:visible}
+#touch-heading-base{fill:none;stroke:var(--hud-edge);stroke-width:1.1}
+#touch-heading-ticks{stroke:var(--line);stroke-width:1;fill:none}
+#touch-heading-point{stroke:var(--ice);stroke-width:1.3;fill:var(--acid)}
+#touch-heading-trace,#touch-heading-bloom{fill:none;stroke:var(--acid);stroke-linecap:round}
+#touch-heading-trace{stroke-width:3.5}
+#touch-heading-bloom{stroke-width:11;opacity:.15}
+#touch-heading-hud[data-known=false] #touch-heading-vector{visibility:hidden}
+#touch-angle-line{position:relative;z-index:1}
+#touch-angle{font-style:normal;color:var(--ice);font-weight:800;letter-spacing:-.065em}
+#touch-range{color:var(--mute)}
+#touch-rail{background:transparent;border-radius:999px}
+#touch-rail::before{display:none}
+#touch-needle{visibility:hidden;width:5px;border-radius:999px;box-shadow:none}
+#touch-race{display:none;align-items:center;justify-content:center;gap:12px;color:var(--ice);line-height:1}
+#touch-speed-block,#touch-gear-block{display:flex;align-items:baseline;gap:4px;white-space:nowrap}
+#touch-live-speed{font:bold clamp(25px,8.2vh,50px)/1 Arial,sans-serif;letter-spacing:-.06em}
+#touch-live-gear{font:bold clamp(18px,4.5vh,28px)/1 Arial,sans-serif;color:var(--acid)}
+#touch-race small{font:700 10px/1 system-ui,sans-serif;color:var(--mute);letter-spacing:.08em}
+#touch-gear-block{padding-inline-start:12px;border-inline-start:1px solid var(--hud-edge)}
+@media (min-height:345px) and (min-width:600px) and (orientation:landscape){
+ #touch-heading-hud{height:68%;top:0}
+ #touch-angle{font-size:clamp(30px,10vh,68px)}
+ #touch-angle-line{gap:7px}
+ #touch-race:not([hidden]){display:flex}
+ #touch-cockpit[data-race=true] #touch-diag{visibility:hidden}
+}
+#touch-status{color:var(--mute)}
+#touch-diag{color:var(--mute);letter-spacing:.01em}
+.touch-key{background:var(--panel);color:var(--ice);border-color:var(--hud-edge);border-radius:9px;font-weight:720}
+.touch-key strong{color:var(--acid)}
+.touch-key small{color:var(--mute)}
+.touch-key[data-down=true]{background:color-mix(in srgb,var(--acid) 17%,var(--panel));border-color:var(--acid);color:var(--ice)}
+.touch-key:disabled{background:var(--recess);color:var(--mute)}
+/* Finite, opacity-only decorative motion. Timing never affects the input,
+   current pedal amplitude, text, pointer target, or heading geometry. */
+@keyframes hud-entry{from{opacity:0}to{opacity:1}}
+@keyframes hud-link{0%{filter:brightness(1)}45%{filter:brightness(1.7)}100%{filter:brightness(1)}}
+@keyframes hud-touch-energy{0%{opacity:.12}100%{opacity:1}}
+@keyframes hud-heading-ready{0%{opacity:0}100%{opacity:.34}}
+:root[data-hud-motion="on"] #touch-cockpit:not([hidden]) #touch-heading-base,
+:root[data-hud-motion="on"] #touch-cockpit:not([hidden]) #touch-heading-ticks{animation:hud-entry .32s ease-out both}
+:root[data-hud-motion="on"] #touch-cockpit[data-ready=true] #touch-badge::before{animation:hud-link .5s ease-out}
+:root[data-hud-motion="on"] .touch-pedal[data-down=true]::before{animation:hud-touch-energy .14s ease-out both}
+:root[data-hud-motion="on"] #touch-cockpit[data-live=true] #touch-aim::before{animation:hud-heading-ready .35s ease-out}
+@supports not (color:color-mix(in srgb,red,transparent)){
+ :root{--hud-faint:var(--recess);--hud-edge:var(--line);--hud-wash:var(--panel);--hud-pulse:var(--acid)}
+ .touch-pedal-fill{background:linear-gradient(180deg,var(--pedal-color),transparent);opacity:.68}
+ .touch-pedal[data-down=true]::before{background:none}
+ .touch-key[data-down=true]{background:var(--panel)}
+}
+@media(prefers-reduced-motion:reduce),(forced-colors:active){
+ #touch-cockpit * ,#touch-cockpit *::before,#touch-cockpit *::after{animation:none!important;transition:none!important}
+}
+@media(forced-colors:active){
+ .touch-pedal-fill{background:Highlight}.touch-pedal-fill:before{background:HighlightText}
+ #touch-heading-trace,#touch-heading-point{stroke:Highlight}
+}
 </style>
 <section id="join"><h1 class="logo">PAD<b>2</b>WHEEL</h1><p id="guide">请关闭系统自动旋转，固定手机，屏幕朝向驾驶员。<br>转向需允许访问运动传感器。</p>
 <input id="pin" type="text" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="电脑上的配对码"><button id="connect">连接电脑</button>
-<details id="compat"><summary>转轴兼容设置</summary><label><input id="legacyAxis" type="checkbox">仅旧浏览器：以 α 代替 γ 作为屏幕转轴</label></details></section>
+<label id="hud-motion-label"><input id="hud-motion" type="checkbox" checked>驾驶界面动效</label><details id="compat"><summary>转轴兼容设置</summary><label><input id="legacyAxis" type="checkbox">仅旧浏览器：以 α 代替 γ 作为屏幕转轴</label></details></section>
 <section id="cockpit" hidden>
 <canvas id="effect-scene" aria-hidden="true" width="1" height="1" hidden></canvas>
 <header><span class="logo">PAD<b>2</b>WHEEL</span><span id="link">LINKED</span><label id="level" hidden><input id="upright" type="checkbox" checked>保持仪表水平</label><button type="button" id="effect-choice" aria-haspopup="dialog" title="仪表动效">动效 ▾</button><button type="button" id="haptic-toggle" class="haptic-toggle" aria-pressed="false" hidden>震动关</button></header>
@@ -228,9 +406,19 @@ html.touch-driving,html.touch-driving body{overflow:hidden;overscroll-behavior:n
    </div>
    <div id="touch-middle">
      <div id="touch-aim">
+       <svg id="touch-heading-hud" data-known="false" viewBox="0 0 280 104" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+         <path id="touch-heading-base" d="M33.06 80.13 A118 118 0 0 1 246.94 80.13"/>
+         <path id="touch-heading-ticks" d="M32.15 79.71L26.71 77.17 M41.90 59.16L38.66 56.82 M56.96 41.99L54.22 39.08 M74.99 27.95L72.84 24.58 M95.33 17.55L93.85 13.83 M117.26 11.16L116.51 7.23 M140.00 11.00L140.00 5.00 M162.74 11.16L163.49 7.23 M184.67 17.55L186.15 13.83 M205.01 27.95L207.16 24.58 M223.04 41.99L225.78 39.08 M238.10 59.16L241.34 56.82 M247.85 79.71L253.29 77.17"/>
+         <g id="touch-heading-vector">
+           <path id="touch-heading-bloom" d="M140 12 A118 118 0 0 1 246.94 80.13" pathLength="100" stroke-dasharray="0 100"/>
+           <path id="touch-heading-trace" d="M140 12 A118 118 0 0 1 246.94 80.13" pathLength="100" stroke-dasharray="0 100"/>
+           <circle id="touch-heading-point" cx="140" cy="12" r="3.5"/>
+         </g>
+       </svg>
        <div id="touch-angle-line"><span id="touch-angle">—</span><small id="touch-range" hidden>手持 ±90° 满舵</small></div>
        <div id="touch-rail" data-known="false"><i id="touch-needle"></i></div>
        <span id="touch-status" role="status">正在同步 · 先摆正手机</span>
+       <div id="touch-race" hidden><span id="touch-speed-block"><b id="touch-live-speed">—</b><small>KM/H</small></span><span id="touch-gear-block"><small>GEAR</small><b id="touch-live-gear">—</b></span></div>
      </div>
      <div id="touch-keys" aria-label="驾驶按键">
        <button type="button" class="touch-key" id="touch-shift-up" disabled><strong>+</strong> 升挡 <small>B2</small></button>
@@ -268,6 +456,49 @@ function applyPhoneTheme(value){
   phoneTheme=value;
   if(document.documentElement?.dataset)document.documentElement.dataset.phoneTheme=value;
 }
+// BEGIN MODERN HUD PRESENTATION
+const hudMotionToggle=$('hud-motion');
+let hudMotion=true;
+try{hudMotion=localStorage.getItem('pad2wheel.hud-motion.v1')!=='off'}catch{}
+hudMotionToggle.checked=hudMotion;
+function setHudMotion(enabled){
+  hudMotion=enabled;
+  if(document.documentElement?.dataset)document.documentElement.dataset.hudMotion=enabled?'on':'off';
+}
+setHudMotion(hudMotion);
+hudMotionToggle.addEventListener('change',()=>{
+  setHudMotion(hudMotionToggle.checked);
+  try{localStorage.setItem('pad2wheel.hud-motion.v1',hudMotion?'on':'off')}catch{}
+});
+let hudHeadingLast=null;
+function paintHudHeading(pose,half){
+  const known=Number.isFinite(pose),hud=$('touch-heading-hud'),aim=$('touch-aim');
+  const n=known?Math.max(-1,Math.min(1,pose/half)):null;
+  const flag=String(known);
+  if(hud.dataset.known!==flag)hud.dataset.known=flag;
+  if(aim.dataset.heading!==flag)aim.dataset.heading=flag;
+  if(!known){hudHeadingLast=null;return}
+  if(n===hudHeadingLast)return;
+  hudHeadingLast=n;
+  aim.style.setProperty?.('--hud-heading-shift',(n*70)+'%');
+  const degrees=n*65;
+  const dash=(Math.abs(n)*100)+' 100',mirror=n<0?'translate(280 0) scale(-1 1)':'';
+  for(const id of ['touch-heading-trace','touch-heading-bloom']){
+    $(id).setAttribute('stroke-dasharray',dash);
+    $(id).setAttribute('transform',mirror);
+  }
+  $('touch-heading-point').setAttribute('transform','rotate('+degrees+' 140 130)');
+}
+function paintHudTelemetry(race){
+  const visible=race!=null,panel=$('touch-race');
+  if(panel.hidden===visible)panel.hidden=!visible;
+  const set=(node,value)=>{if(node.textContent!==value)node.textContent=value};
+  set($('touch-live-speed'),visible?String(Math.round(race.kmh)):'—');
+  set($('touch-live-gear'),visible?(race.gear===0?'R':race.gear===11?'N':String(race.gear)):'—');
+  const key=String(visible);
+  if($('touch-cockpit').dataset.race!==key)$('touch-cockpit').dataset.race=key;
+}
+// END MODERN HUD PRESENTATION
 if(!needsMotion)$('guide').textContent='独立仪表盘 · 无需开启运动权限。';
 $('compat').hidden=!needsMotion;
 let legacyAxis=false;
@@ -429,7 +660,7 @@ const effectCanvas=$('effect-scene'), effectChooser=$('effect-choice'),effectPic
 const reduceFx=globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
 const forcedFx=globalThis.matchMedia?.('(forced-colors: active)');
 let fxChoice='classic',fxFrame=0,fxAt=0,fxDraw=0,fxMode=0,fxCtx=null,fxSlow=0,fxLimited=false,fxSizeDirty=true;
-let fxState=effectInput(null),fxFlow=effectStep({},fxState,0),fxPainted=false,fxDirty=false;
+let fxState=effectInput(null),fxFlow=effectStep({},fxState,0),fxPainted=false,fxDirty=false,fxTheme=phoneTheme;
 try{fxChoice=effectKey(localStorage.getItem('pad2wheel.effect.v1'))}catch{}
 const effectNames={classic:'默认',warp:'星空',off:'关闭动效'};
 function effectCurrent(){effectChooser.setAttribute('aria-label','仪表动效，当前：'+effectNames[fxChoice]);effectChooser.dataset.current=fxChoice}
@@ -481,21 +712,29 @@ function renderEffects(now){
 function setEffectSnapshot(m){
   const next=effectInput(m);
   fxAt=performance.now();
-  const changed=fxState.mode!==next.mode||fxState.turn!==next.turn||fxState.gas!==next.gas||fxState.brake!==next.brake;
-  fxState=next;
+  const changed=fxState.mode!==next.mode||fxState.turn!==next.turn||fxState.gas!==next.gas||fxState.brake!==next.brake||fxTheme!==phoneTheme;
+  fxState=next;fxTheme=phoneTheme;
   if(!fxOn())return;
   if(next.mode===0 && changed){stopEffects(true);return}
   if(changed||!fxPainted||fxSizeDirty){
     fxDirty=true;if(!fxFrame)fxFrame=requestAnimationFrame(renderEffects);
   }
 }
+const PHONE_THEME_PAINT={
+ 'apex-dark':['#C7D1DE','#FF8793','#8997A7','#8391A3','#ECF0F5','#B45264','#FFD3D9'],
+ 'mono-dark':['#E0E0E0','#C4C4C4','#858585','#999999','#FFFFFF','#B7B7B7','#F4F4F4'],
+ 'classic-dark':['#D7F874','#F1C0A0','#83CCDA','#8DACAE','#E6F9B8','#C98778','#FFD1B1'],
+ 'apex-light':['#364150','#B80D29','#68717F','#576778','#202630','#9F263D','#69172B'],
+ 'mono-light':['#323232','#494949','#727272','#676767','#151515','#494949','#202020'],
+ 'classic-light':['#315C00','#775100','#16616B','#657B7B','#234100','#927548','#654117']
+};
 function paintEffect(c,w,h,s,f,low){
   c.clearRect(0,0,w,h);
   const turn=s.turn??0,br=s.brake??0,energy=f.energy;
   const strength=s.mode===1?.55:s.mode===2?.73:1;
   const scale=Math.max(.65,Math.min(w,h)/410);
   c.lineCap='round';
-  const ice='#94d6fe',warm='#ffbf8b',chrome='#9bacbd';
+  const [ice,warm,chrome,mid,end,brakeMid,brakeEnd]=PHONE_THEME_PAINT[phoneTheme];
   for(let i=0;i<(low?19:27);i++){
     const [x,y,z0,size]=fxStars[i],z=(z0+f.phase*2)%1,az=Math.atan2(y,x),ridge=Math.hypot(x,y);
     const at=(d)=>{
@@ -509,8 +748,8 @@ function paintEffect(c,w,h,s,f,low){
     const d=energy*(.14+size*.142)*(1-.86*br);
     if(d>.018){
       const [tx,ty]=at(Math.max(.04,z-d)),gradient=c.createLinearGradient(tx,ty,px,py);
-      gradient.addColorStop(0,'transparent');gradient.addColorStop(.52,br>.12?'#ce8e83':'#7a9fc6');
-      gradient.addColorStop(1,br>.12?'#ffcfab':'#deefff');
+      gradient.addColorStop(0,'transparent');gradient.addColorStop(.52,br>.12?brakeMid:mid);
+      gradient.addColorStop(1,br>.12?brakeEnd:end);
       c.beginPath();c.moveTo(tx,ty);c.lineTo(px,py);
       if(!low&&i%9===0){c.globalAlpha=a*.23;c.lineWidth=4*scale;c.strokeStyle=gradient;c.stroke()}
       c.globalAlpha=a*(.55+.45*energy);c.lineWidth=(.6+size*z*.55)*scale;c.strokeStyle=gradient;c.stroke();
@@ -709,6 +948,7 @@ function touchRender(values=touchValues()){
   }
   const visibleReady=touchReady&&!touchQueueReleased&&stable;
   set($('touch-cockpit').dataset,'ready',String(visibleReady));
+  set($('touch-cockpit').dataset,'live',String(visibleReady&&touchWasLive));
   set($('touch-center'),'textContent',$('center').textContent);
   set($('touch-center'),'disabled',$('center').disabled || !!(values.gas||values.brake||values.keys)||!stable||touchQueueReleased);
   set($('touch-badge'),'textContent',visibleReady?(touchWasLive?'输出中':'已就绪'):'未就绪');
@@ -794,7 +1034,7 @@ function stopTouch(){
   if(active&&echo)touchSend(TOUCH_ZERO,true);
   touchSeq=0;touchInitialSent=false;touchWasLive=false;touchLayoutReady=false;touchLayoutCentered=false;
   touchLayout=null;touchLayoutHoldUntil=0;touchQueueSince=touchLastSent=null;touchQueueReleased=touchSentNonZero=false;touchFailure='';
-  $('touch-cockpit').dataset.ready='false';$('touch-cockpit').hidden=true;document.documentElement.classList.remove('touch-driving');
+  $('touch-cockpit').dataset.ready='false';$('touch-cockpit').dataset.live='false';paintHudHeading(null,90);paintHudTelemetry(null);$('touch-cockpit').hidden=true;document.documentElement.classList.remove('touch-driving');
   touch=false;touchPedals=false;touchButtons=false;touchHandheldRange=0;
 }
 function setTouchStyle(analog){
@@ -812,7 +1052,7 @@ function startTouch(){
   $('touch-gas').style.visibility=$('touch-brake').style.visibility=touchPedals?'visible':'hidden';
   $('touch-keys').hidden=!touchButtons;
   $('touch-angle').textContent='—';$('touch-status').textContent='正在同步 · 先摆正手机';
-  $('touch-rail').dataset.known='false';$('touch-diag').textContent='— Hz · — ms';
+  $('touch-rail').dataset.known='false';paintHudHeading(null,90);paintHudTelemetry(null);$('touch-diag').textContent='— Hz · — ms';
   setTouchStyle(false);touchRender();
   touchTimer=setInterval(()=>touchSendCurrent(),50);
 }
@@ -872,7 +1112,9 @@ function updateTouchDisplay(m,pose){
   const v=Number.isFinite(pose)?pose:null;
   $('touch-angle').textContent=v==null?'—':v.toFixed(1)+'°';
   $('touch-rail').dataset.known=String(v!=null);
-  if(v!=null){const half=touchHandheldRange===180?90:450;$('touch-needle').style.left=(50+50*Math.max(-1,Math.min(1,v/half)))+'%';}
+  const half=touchHandheldRange===180?90:450;
+  if(v!=null){$('touch-needle').style.left=(50+50*Math.max(-1,Math.min(1,v/half)))+'%';}
+  paintHudHeading(v,half);
   let status=$('msg').textContent;
   if(!touchLandscape())status='请横持手机';
   else if(!touchLayoutStable())status='正在调整控制区 · 请松开触控后重新按下';
@@ -883,6 +1125,7 @@ function updateTouchDisplay(m,pose){
   const race=m.race;
   const realTelemetry=dashboard&&race?.state==='live'&&[race.kmh,race.rpm,race.limit,race.gear].every(Number.isFinite)&&
     race.kmh>=0&&race.rpm>=0&&race.limit>0&&Number.isInteger(race.gear)&&race.gear>=0&&race.gear<=11;
+  paintHudTelemetry(realTelemetry?race:null);
   $('touch-diag').textContent=realTelemetry?(Math.round(race.kmh)+' KM/H · '+(race.gear===0?'R':race.gear===11?'N':race.gear)+' 档'):$('stats').textContent;
   touchRender();
 }
@@ -1056,7 +1299,7 @@ function updateInstruments(race,pose=null){
   $('sweep').style.transform=turn && pose<0?'translateX(400px) scaleX(-1)':'';
   const fraction=live?Math.min(1,race.rpm/race.limit):0;
   $('arc').style.strokeDasharray=(100*fraction)+' 100';
-  $('arc').style.stroke=fraction>=.94?'#ff795b':fraction>=.82?'#ffd36e':'#d4fa58';
+  $('arc').style.stroke=fraction>=.94?'var(--brake)':fraction>=.82?'var(--hud-warning)':'var(--acid)';
   $('feed').textContent=live?'FH4  /  实时':({paused:'游戏暂停',busy:'遥测端口不可用',stale:'游戏数据中断',waiting:'等待 FH4 数据'})[race?.state]||'暂无游戏数据';
 }
 function clearInstruments(){
@@ -1079,7 +1322,7 @@ function pauseDisplay(){
   if(touch){
     clearTouchInput();
     if(!active)return;
-    $('touch-angle').textContent='—';$('touch-rail').dataset.known='false';
+    $('touch-angle').textContent='—';$('touch-rail').dataset.known='false';paintHudHeading(null,90);paintHudTelemetry(null);$('touch-diag').textContent='— Hz · — ms';
     $('touch-status').textContent='同步暂停 · 恢复后请回中';$('touch-center').disabled=true;
   }
   fxState=effectInput(null);stopEffects(true);

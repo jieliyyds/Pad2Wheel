@@ -1,14 +1,17 @@
 namespace G7Pro;
 
 // Persistence uses stable strings, never translated display names or enum ordinals.
-// Accent is for small type and thin strokes. Solid is for action surfaces; the
-// leather badge has its own dark substrate even in daylight mode.
+// Accent identifies actions and the steering scale. Solid is for action
+// surfaces; Ready provides a calm, high-contrast telemetry color.
 internal sealed record PitPalette(string Id, string Name, bool Light, string Canvas, string Panel, string Recess,
     string Edge, string Ink, string Muted, string Accent, string Solid, string SelectedInk, string Inlay, string Ready)
 {
     internal const string Red = "apex", Mono = "mono", Classic = "classic";
     internal static string Normalize(string id) => id is Mono or Classic ? id : Red;
-    internal string Good => Light ? "#086448" : "#68DFAB";
+    // Healthy telemetry is not a separate green theme. Red and monochrome
+    // remain neutral, while the original fluorescent finish keeps its accent.
+    // Warning/protection and fault colors stay distinct from healthy states.
+    internal string Good => Id == Classic ? Accent : Ready;
     internal string Warm => Light ? "#775100" : "#F2D572";
     internal string Bad => Light ? "#9D104D" : "#FFA4B7";
     internal string Key => Id + (Light ? "-light" : "-dark");
@@ -16,7 +19,7 @@ internal sealed record PitPalette(string Id, string Name, bool Light, string Can
 
     internal static readonly IReadOnlyList<PitPalette> Choices = Array.AsReadOnly<PitPalette>(
     [
-        // Canonical website V8: carbon shell, steel face, ruby action/anodized inlay.
+        // Canonical website V8 palette, retained for the abstract HUD.
         new(Red, "竞速红", false, "#0D0F13", "#181B20", "#101318", "#41464F",
             "#F1F3F5", "#ADB3BE", "#FF6775", "#C92941", "#FFFFFF", "#FF6775", "#C7D1DE"),
         new(Mono, "黑白", false, "#080808", "#191919", "#101010", "#454545",

@@ -82,6 +82,11 @@ jobs:
           Invoke-P2WTest '--verify-g7-1004-ui' 'g7-1004-ui.txt'
           Invoke-P2WTest '--verify-input-report' 'input-report-smoke.txt'
           Invoke-P2WTest '--verify-game-catalog-ui' 'game-catalog-ui.txt'
+          foreach ($name in 'cockpit-polish.txt','motion-v2.txt','draft-leave.txt','guide-progress-focus.txt','startup-update-notice.txt','phone-theme-wpf.txt') {
+            $report = Join-Path $env:P2W_RELEASE_RESULTS $name
+            if (!(Test-Path -LiteralPath $report) -or (Get-Content -LiteralPath $report -Raw) -notmatch '(?m)^PASS') { throw "Missing or failed WPF sub-verification: $name" }
+            Get-Content -LiteralPath $report
+          }
           Invoke-P2WTest '--verify-8k-probe' 'g7-8k-probe-smoke.txt'
           Invoke-P2WTest '--verify-game-profile-share' 'game-profile-share.txt'
           Invoke-P2WTest '--verify-fh4-platforms' 'fh4-platforms.txt'
@@ -115,8 +120,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Full source regression failed' }
           dotnet run --project tests/Phone/PhoneTests.csproj -c Release --no-build -- --phone-wss-race
           if ($LASTEXITCODE -ne 0) { throw 'Phone WSS race regression failed' }
+          dotnet run --project tests/Phone/PhoneTests.csproj -c Release --no-build -- --phone-haptics
+          if ($LASTEXITCODE -ne 0) { throw 'Android opt-in haptics / actual FH4 and WSS regression failed' }
+          dotnet run --project tests/Phone/PhoneTests.csproj -c Release --no-build -- --phone-full-controls
+          if ($LASTEXITCODE -ne 0) { throw 'Full phone control WSS regression failed' }
+          dotnet run --project tests/Phone/PhoneTests.csproj -c Release --no-build -- --phone-steering-only
+          if ($LASTEXITCODE -ne 0) { throw 'Legacy steering-only WSS regression failed' }
       - name: Verify the phone full-control browser contract (candidate only)
-        if: github.ref == 'refs/heads/release/v1.3.4-phone-full-control-candidate' || github.ref == 'refs/heads/release/v1.3.4-phone-v4-unified-candidate' || github.ref == 'refs/heads/release/v1.3.4-website-first-update-candidate'
+        if: github.ref == 'refs/heads/release/v1.3.4-phone-full-control-candidate' || github.ref == 'refs/heads/release/v1.3.4-phone-v4-unified-candidate' || github.ref == 'refs/heads/release/v1.3.4-website-first-update-candidate' || github.ref == 'refs/heads/release/v1.3.4-modern-unified-candidate'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -134,8 +145,29 @@ jobs:
           New-Item -ItemType Directory -Path $env:PHONE_TOUCH_SHOTS | Out-Null
           node tests/Phone/touch-browser.test.cjs
           if ($LASTEXITCODE -ne 0) { throw 'Full phone actual Chromium synthetic multitouch and layout failed' }
+          # Compare against the exact frozen functional HTML, before any
+          # modern phone visual changes. Keep the fixture sensor pump free of
+          # screenshot stalls while all three contacts remain pressed.
+          $env:BASELINE_PHONE_HTML = Join-Path $env:RUNNER_TEMP 'phone-functional-baseline.html'
+          node -e "require('node:fs').writeFileSync(process.argv[1],require('node:child_process').execFileSync('git',['show','HEAD^:desktop-v1/Phone/index.html']))" $env:BASELINE_PHONE_HTML
+          if ($LASTEXITCODE -ne 0 -or (git hash-object $env:BASELINE_PHONE_HTML).Trim() -ne 'd0fe3b273e6172678e0be588be2ba4600b6e3ae7') { throw 'Phone functional baseline identity mismatch' }
+          node tests/Phone/modern-hud-browser.test.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Modern phone HUD six themes / 8 viewports / actual dynamic driving failed' }
+          node tests/Phone/haptics-browser.test.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Phone actual Chromium opt-in haptics / 16 layouts failed' }
+          node tests/Phone/layout.test.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Legacy dashboard layout failed' }
+          node tests/Phone/effects-browser.test.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Legacy actual Canvas and effect control failed' }
+          $env:PHONE_TEST_BIN = (Resolve-Path tests/Phone/bin/Release/net10.0/PhoneTests.dll).Path
+          node tests/Phone/reconnect.test.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Actual dashboard and real WSS reconnect regression failed' }
+          node tests/Phone/reconnect.test.cjs --steering-only
+          if ($LASTEXITCODE -ne 0) { throw 'Actual steering-only browser and WSS reconnect failed' }
+          node tests/Phone/theme-loopback.test.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Actual browser six-theme WSS and held touch regression failed' }
           $manifest = Get-Content -LiteralPath artifacts/source-identity.json -Raw | ConvertFrom-Json
-          $manifest.automatic_tests += @('Phone full-control C# source and real loopback WSS','Phone full-control real Chromium synthetic input / touch contracts / landscape layout')
+          $manifest.automatic_tests += @('Phone full-control C# source and real loopback WSS','Phone full-control real Chromium synthetic input / touch contracts / landscape layout','WPF actual desktop theme selections through authenticated loopback status','Actual embedded browser same-WSS six-theme and held touch','Android opt-in haptics via FH4 telemetry and native browser API spy (no physical motor)','Modern abstract HUD six themes, eight viewports, real animated steering/touch and dashboard reconnect/canvas/geometry')
           $manifest | ConvertTo-Json | Set-Content -LiteralPath artifacts/source-identity.json -Encoding utf8
       - name: Upload exact tested Windows ZIP (not public release)
         uses: actions/upload-artifact@v4

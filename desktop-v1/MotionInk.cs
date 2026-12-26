@@ -130,8 +130,8 @@ public sealed class MotionInk : FrameworkElement
         {
             double u=head-tail+tail*i/6,v=head-tail+tail*(i+1)/6;
             double strength=(i+1)/6d,start=backwards?a-v:a+u;
-            Arc(d,c,radius,start,v-u,Pen(13*unit,alpha*.10*strength));
-            Arc(d,c,radius,start,v-u,Pen((1.5+2.8*strength)*unit,alpha*strength,true));
+            Arc(d,c,radius,start,v-u,Pen(16*unit,alpha*.15*strength));
+            Arc(d,c,radius,start,v-u,Pen((1.6+3.2*strength)*unit,alpha*strength,true));
         }
         double point=backwards?a-head:a+head;
         d.DrawEllipse(Brush(alpha*.95,true),null,Polar(c,radius,point),2.4*unit,2.4*unit);
@@ -224,6 +224,13 @@ public sealed class MotionInk : FrameworkElement
             // the 240-degree fixed scale and dissipates, never moves the pose.
             Arc(dc,center,r,top-swing,2*swing*fill,Pen(1.8*unit,alpha*.24));
             Wave(dc,center,r,top-swing,2*swing,fill,alpha,unit);
+            // Optical echo uses the same confirmed link event and scale, just
+            // delayed within this one finite clock. Never a second sensor.
+            if(p>.16)
+            {
+                double follow=(p-.16)/.84;
+                Wave(dc,center,r-15*unit,top-swing,2*swing,follow,alpha*.58,unit);
+            }
             // Two short peripheral lanes emphasize the input endpoint without
             // a physical latch, additional knob or clickable element.
             foreach(double side in new[]{-1.0,1.0})
@@ -247,8 +254,9 @@ public sealed class MotionInk : FrameworkElement
                 dc.DrawLine(Pen(3.1*unit,alpha*.93,true),Polar(center,r-10*unit,a),Polar(center,r+7*unit,a));
             }
             double bloom=(18+39*fill)*Math.PI/180;
-            Arc(dc,center,r,top-bloom,2*bloom,Pen(12*unit,alpha*.09));
-            Arc(dc,center,r,top-bloom,2*bloom,Pen(2.1*unit,alpha*.57,true));
+            Arc(dc,center,r,top-bloom,2*bloom,Pen(16*unit,alpha*.12));
+            Arc(dc,center,r,top-bloom,2*bloom,Pen(2.5*unit,alpha*.68,true));
+            Arc(dc,center,r-17*unit,top-bloom,2*bloom,Pen(1.4*unit,alpha*.31,true));
             if(p>.44)
             {
                 double reveal=(p-.44)/.56;
@@ -269,8 +277,8 @@ public sealed class MotionInk : FrameworkElement
             if(p>.23)
             {
                 double echo=Math.Clamp((p-.23)/.77,0,1);
-                Wave(dc,center,r-17*unit,top,swing,echo,alpha*.54,unit,false);
-                Wave(dc,center,r-17*unit,top,swing,echo,alpha*.54,unit,true);
+                Wave(dc,center,r-17*unit,top,swing,echo,alpha*.69,unit,false);
+                Wave(dc,center,r-17*unit,top,swing,echo,alpha*.69,unit,true);
             }
         }
     }
