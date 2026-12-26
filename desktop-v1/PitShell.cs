@@ -145,8 +145,8 @@ internal sealed partial class MainWindow
         lastHeaderVisualState=state;
         headerStatusPlate.Background=SystemParameters.HighContrast ? colors.Recess : CockpitPolish.Tint(color,15);
         headerStatusPlate.BorderBrush=SystemParameters.HighContrast ? color : CockpitPolish.Tint(color,49);
-        headerStatusGlow.Background=CockpitPolish.Tint(color,35);
-        headerStatusGlow.BorderBrush=CockpitPolish.Tint(color,135);
+        headerStatusGlow.Background=Brushes.Transparent;
+        headerStatusGlow.BorderBrush=CockpitPolish.Tint(colors.Ready,105);
         CockpitPolish.Pulse(headerStatusGlow,changed && freshSignal && CanAnimateCockpit(),440,.6);
     }
     private StackPanel identity;

@@ -61,7 +61,15 @@ public sealed class MotionInk : FrameworkElement
         if (effect is Scene.None or Scene.Hint || brush is not SolidColorBrush solid) return;
         Clear();
         scene=effect; hue=solid.Color;
-        Start(effect switch { Scene.Scan => 1680, Scene.Receipt => 960, _ => 1160 });
+        Start(effect switch { Scene.Scan => 900, Scene.Link => 520, Scene.Center => 440, Scene.Live => 560, Scene.Receipt => 620, _ => 600 });
+    }
+
+    // Only the isolated WPF verification host uses sampled phases to generate
+    // labelled design-study frames. Production still runs finite native clocks.
+    internal void VerificationFrame(Scene effect,Brush brush,double phase)
+    {
+        if(brush is not SolidColorBrush solid)throw new ArgumentException(nameof(brush));
+        Clear();scene=effect;hue=solid.Color;SetValue(PhaseProperty,Math.Clamp(phase,0,1));InvalidateVisual();
     }
 
     private void Start(int ms)
@@ -176,67 +184,96 @@ public sealed class MotionInk : FrameworkElement
             dc.DrawRectangle(sweep,null,new Rect(x,2,band,h-4));dc.Pop();
             return;
         }
-        // A short "system online" / centered / output burst outside the gauge.
-        // It is independent of the exact dial/marker and never simulates a turn.
+        // Machined engagement collar. The live wheel pose and its scale are
+        // independent retained drawings, never interpolated by this ceremony.
         var center=new Point(w/2,h/2);
-        double radius=Math.Min(w,h)/2-7, ease=Out(p);
+        double radius=Math.Min(w,h)/2-11;
+        double ease=Out(p), alpha=Math.Min(1,p*9)*Math.Min(1,(1-p)*5);
+        double unit=Math.Clamp(radius/206, .46, 1.6);
         if(scene==Scene.Scan)
         {
-            // Original projected particle orbit, visual inspiration from a
-            // rotating dotted sphere. It only means "waiting for real input"
-            // (not progress, not data sampling, never a fake connection).
-            double fade=Math.Min(1,p*7)*Math.Pow(1-p,.65);
-            double t=p*Math.PI*1.35;
-            for(int lane=0;lane<3;lane++)
+            // Two finite opposing search fingers, no radar/progress fiction.
+            double extent=.44+ease*.96;
+            foreach(double side in new[]{-1.0,1.0})
             {
-                for(int i=0;i<18;i++)
-                {
-                    double a=i*Math.PI*2/18+t*(lane==1?-1:1)+lane*.19;
-                    double z=Math.Sin(a),x=Math.Cos(a);
-                    double rr=radius*(.81+lane*.068);
-                    double depth=.5+.5*z;
-                    Point point=new(center.X+x*rr,center.Y+Math.Sin(a+lane*.32)*rr*(.75+lane*.095));
-                    dc.DrawEllipse(Brush((.24+.60*depth)*fade,lane==2),null,point,
-                        1.2+2.0*depth,1.2+2.0*depth);
-                }
+                double a=side>0 ? .18 + extent : Math.PI-.18-extent;
+                Arc(dc,center,radius-5*unit,a,.29,Pen(2.7*unit,.77*alpha));
+                dc.DrawLine(Pen(1.4*unit,.48*alpha),Polar(center,radius-15*unit,a),
+                    Polar(center,radius-1*unit,a));
             }
-            Arc(dc,center,radius*.98,-Math.PI/2+t,.62,Pen(4,.8*fade,true));
             return;
         }
-        double fadeIn=Math.Min(1,p*9), fadeOut=Math.Pow(1-p,.65);
-        double alpha=fadeIn*fadeOut;
-        double r1=radius*(.80+.16*ease),r2=radius*(.89+.10*ease);
-        double phase=-Math.PI/2+ease*Math.PI*1.24;
-        dc.DrawEllipse(null,Pen(2.3,.38*alpha),center,r2,r2);
-        dc.DrawEllipse(null,Pen(7,.09*alpha,true),center,r1,r1);
-        int lanes=scene==Scene.Link?4:scene==Scene.Center?2:3;
-        for(int i=0;i<lanes;i++)
+        if(scene==Scene.Link)
         {
-            double a=phase+i*Math.PI*2/lanes;
-            double length=(scene==Scene.Center?1.25:1.02)*Math.PI/lanes;
-            Arc(dc,center,r2,a,length,Pen(10,.085*alpha));
-            Arc(dc,center,r2,a,length,Pen(3.6,.94*alpha,true));
-            Arc(dc,center,r1,a+.1,length*.76,Pen(1.6,.60*alpha));
+            // Tangentially aligned spring fingers slide inward and seat. The
+            // shape never rotates: connection is not a steering movement.
+            double slide=(1-ease)*22*unit, r=radius-22*unit+slide;
+            foreach(double sign in new[]{-1.0,1.0})
+            {
+                double x=center.X+sign*r, y=center.Y, depth=17*unit;
+                var g=new StreamGeometry();
+                using(var c=g.Open())
+                {
+                    c.BeginFigure(new Point(x-sign*depth,y-39*unit),true,true);
+                    c.PolyLineTo([new Point(x,y-30*unit),new Point(x,y-14*unit),
+                        new Point(x-sign*8*unit,y-8*unit),new Point(x-sign*8*unit,y+8*unit),
+                        new Point(x,y+14*unit),new Point(x,y+30*unit),new Point(x-sign*depth,y+39*unit),
+                        new Point(x+sign*12*unit,y+27*unit),new Point(x+sign*15*unit,y+21*unit),
+                        new Point(x+sign*15*unit,y-21*unit),new Point(x+sign*12*unit,y-27*unit)],true,false);
+                }
+                g.Freeze();
+                var milled=new LinearGradientBrush(Brush(.13*alpha).Color,Brush(.06*alpha).Color,0);
+                milled.GradientStops.Insert(1,new GradientStop(Brush(.32*alpha).Color,.5));
+                milled.GradientStops.Insert(2,new GradientStop(Brush(.11*alpha).Color,.61));
+                milled.Freeze();
+                dc.DrawGeometry(milled,Pen(7*unit,.09*alpha),g);
+                dc.DrawGeometry(null,Pen(2.4*unit,.87*alpha),g);
+                for(int i=0;i<4;i++)
+                {
+                    double yy=y+(i-1.5)*13*unit;
+                    dc.DrawLine(Pen(1.4*unit,.65*alpha),new Point(x+sign*5*unit,yy),
+                        new Point(x+sign*10*unit,yy));
+                }
+            }
+            return;
         }
         if(scene==Scene.Center)
         {
-            // Four precision-lock brackets converge on the existing rim, not
-            // the pointer or any interactive element.
-            double q=radius*(.88+.1*(1-ease)),length=14+10*(1-ease);
-            foreach(double sx in new[]{-1.0,1.0})
-                foreach(double sy in new[]{-1.0,1.0})
-                {
-                    Point corner=new(center.X+sx*q*.73,center.Y+sy*q*.73);
-                    var mark=Pen(2.5,.9*alpha,true);
-                    dc.DrawLine(mark,corner,new Point(corner.X-sx*length,corner.Y));
-                    dc.DrawLine(mark,corner,new Point(corner.X,corner.Y-sy*length));
-                }
+            // Axial alignment, rather than another ring. These are lock-state
+            // marks and never denote an interpolated angle or a fake correction.
+            double y=center.Y-radius+46*unit;
+            double offset=5*unit+20*(1-ease)*unit;
+            foreach(double sign in new[]{-1.0,1.0})
+            {
+                double x=center.X+sign*offset;
+                dc.DrawLine(Pen(2.3*unit,.96*alpha),new Point(x,y-12*unit),new Point(x,y+14*unit));
+                dc.DrawLine(Pen(1.9*unit,.83*alpha),new Point(x,y+14*unit),new Point(x-sign*5*unit,y+18*unit));
+                dc.DrawLine(Pen(1.1*unit,.6*alpha),new Point(x,y-12*unit),new Point(x+sign*11*unit,y-12*unit));
+            }
+            if(p>.58)dc.DrawLine(Pen(2.2*unit,.9*alpha),new Point(center.X,y-9*unit),new Point(center.X,y+10*unit));
+            return;
         }
-        for(int i=0;i<16;i++)
+        if(scene==Scene.Live)
         {
-            double a=i*Math.PI/8+phase*.13;
-            double r=radius*(.87+.045*(i%3)+.075*ease);
-            dc.DrawLine(Pen(1.8,.65*alpha,true),Polar(center,r-3,a),Polar(center,r+3+7*(i%3==0?1:0)*alpha,a));
+            // A paired optical signal leaves the lower two corners and meets
+            // precisely at the edge of the wheel's common status area.
+            foreach(double sign in new[]{-1.0,1.0})
+            {
+                var points=new[]{new Point(center.X+sign*(radius-28*unit),center.Y+radius*.43),
+                    new Point(center.X+sign*radius*.5,center.Y+radius*.79),
+                    new Point(center.X+sign*23*unit,center.Y+radius*.79)};
+                Point At(double f)
+                {
+                    double clamped=Math.Clamp(f,0,1)*2;
+                    int index=Math.Min(1,(int)clamped);
+                    return points[index]+(points[index+1]-points[index])*(clamped-index);
+                }
+                for(int i=0;i<8;i++)
+                {
+                    double f=i/8d, a=ease-.24*(1-f), b=a+.03;
+                    dc.DrawLine(Pen((1.1+1.1*f)*unit,alpha*(.18+.80*f)),At(a),At(b));
+                }
+            }
         }
     }
 }

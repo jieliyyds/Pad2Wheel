@@ -297,8 +297,8 @@ internal sealed partial class MainWindow
         {
             bool changed=lastHomeVisualState!=null;
             lastHomeVisualState=status;
-            homeStatusGlow.Background=CockpitPolish.Tint(color,26);
-            homeStatusGlow.BorderBrush=CockpitPolish.Tint(color,134);
+            homeStatusGlow.Background=Brushes.Transparent;
+            homeStatusGlow.BorderBrush=CockpitPolish.Tint(colors.Ready,105);
             CockpitPolish.Pulse(homeStatusGlow,changed && s.Running && s.Fresh && CanAnimateCockpit(),480,.62);
         }
         var guidance = OnboardingProgress.Read(s,inputReport.Current,Current,false,RoutingCleanupUnconfirmed);

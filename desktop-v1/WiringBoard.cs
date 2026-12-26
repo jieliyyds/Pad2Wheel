@@ -16,6 +16,8 @@ internal sealed partial class MainWindow
     private void DrawBoard()
     {
         bool expanded = !inspectorOpen && editingSource == null;
+        var savedSockets=savedRouteCue;
+        savedRouteCue=null;
         var board = Panel(canvas, 42, 112, expanded ? 1516 : 872, 601);
         StretchPanel(board);
         int targetX = expanded ? 539 : 470;
@@ -45,9 +47,9 @@ internal sealed partial class MainWindow
         Identify(ghost, "cable-preview");
         var locations = new Dictionary<string, int>();
         var dropZones = new List<(Button Button, Role Role, int Slot)>();
-        var lines = new List<(string Key, Role Role, int Target, bool Changed)>();
+        var lines = new List<(string Key, Role Role, int Target, bool Changed, int Slot)>();
         double vertical = 0;
-        void Draw(string highlight = null)
+        void Draw(string highlight = null,bool committedCue=false)
         {
             gutter.Children.Clear();
             foreach (var edge in lines.OrderBy(l => l.Key == highlight || highlight == null && l.Role == focusRole))
@@ -60,6 +62,20 @@ internal sealed partial class MainWindow
                 var curve = Cable(new Point(0, start), new Point(gap, end), brush, edge.Changed);
                 curve.Opacity = lit ? 1 : .5;
                 gutter.Children.Add(curve);
+                if(committedCue&&!edge.Changed&&savedSockets?.Contains((edge.Role,edge.Slot))==true)
+                {
+                    try
+                    {
+                        var shine=new MechanicalTrace(curve.Data,colors.Ready);
+                        Add(gutter,shine,0,0,gap,gutter.Height);
+                        _=Dispatcher.InvokeAsync(()=>
+                        {
+                            if(shine.IsLoaded&&ReferenceEquals(shine.Parent,gutter)&&CanAnimateCockpit())
+                                RegisterTrace(shine);
+                        },System.Windows.Threading.DispatcherPriority.Loaded);
+                    }
+                    catch(Exception error){System.Diagnostics.Debug.WriteLine(error);}
+                }
                 foreach (var (x, y) in new[] { (0d, start), ((double)gap - 8, (double)end) })
                     Add(gutter, new System.Windows.Shapes.Ellipse { Fill = brush }, x, y - 4, 8, 8);
             }
@@ -239,7 +255,7 @@ internal sealed partial class MainWindow
                     curve.Data = Curve(joint, new Point(1111, 244 + .4 * extra));
                 };
             }
-            foreach (var o in origins) lines.Add((o, role, n * 69 + 30, changed));
+            foreach (var o in origins) lines.Add((o, role, n * 69 + 30, changed,slot));
             bool compatible = wire == null || wire.Available(Work, role, slot);
             var target = PitAction(board, label, () => SelectTarget(wire, role, slot), targetX, y, 292, 60);
             AnchorY(target, (n + .25) / 6);
@@ -282,6 +298,18 @@ internal sealed partial class MainWindow
             Add(panel, Text(Short(origin, 23), 13, colors.Muted), 6, 30, 262, 23);
         }
         Draw();
+        // Let the persisted map and restored scroll offset paint first. Scope
+        // the finite cue to this exact instance and clear it on redraw.
+        if(savedSockets?.Count>0)
+        {
+            bool shown=false;
+            board.Loaded+=(_,_)=>_ = Dispatcher.InvokeAsync(()=>
+            {
+                if(shown)return;shown=true;
+                if(board.IsLoaded&&gutter.IsVisible&&page=="devices"&&draft?.Dirty!=true&&CanAnimateCockpit())
+                    Draw(committedCue:true);
+            },System.Windows.Threading.DispatcherPriority.ContextIdle);
+        }
         if (expanded)
         {
             var output = PitAction(board, "虚拟方向盘", ShowOutputs, 1111, 152, 332, 184);

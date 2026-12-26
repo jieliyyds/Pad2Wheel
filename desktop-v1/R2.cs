@@ -180,7 +180,7 @@ internal sealed class Gauge : FrameworkElement
     private static readonly Geometry PointerBlade = CreatePointerBlade();
     private static Geometry CreatePointerBlade()
     {
-        var blade = Geometry.Parse("M304,16 L307,23 L305,44 L303,44 L301,23 Z");
+        var blade = Geometry.Parse("M304,13 L311,23 L307,36 L304,43 L301,36 L297,23 Z");
         blade.Freeze();
         return blade;
     }
@@ -216,9 +216,15 @@ internal sealed class Gauge : FrameworkElement
 
                 // Machined recess carries the scale; the thin outer groove stays
                 // neutral so the crimson (or selected livery) only tracks steering.
-                d.DrawGeometry(null, new Pen(CockpitPolish.Tint(colors.Recess, 213), 15.0), ScaleArc(273));
-                d.DrawGeometry(null, new Pen(CockpitPolish.Tint(colors.Edge, 170), 1.25), ScaleArc(280));
-                d.DrawGeometry(null, new Pen(CockpitPolish.Tint(colors.Muted, 61), 1), ScaleArc(286));
+                // Two fine machined faces inside the existing 608x608 dial.
+                // Discrete bevels and engraved index marks remain cached.
+                d.DrawGeometry(null, new Pen(CockpitPolish.Tint(colors.Recess, 242), 27), ScaleArc(273));
+                d.DrawGeometry(null, new Pen(CockpitPolish.Finish(colors.Edge), 2.8), ScaleArc(284.5));
+                d.DrawGeometry(null, new Pen(CockpitPolish.Tint(colors.Ink, 65), 1), ScaleArc(287));
+                d.DrawGeometry(null, new Pen(CockpitPolish.Tint(colors.Muted, 54), 1.6), ScaleArc(257.5));
+                foreach(int index in new[]{-100,-60,-20,20,60,100})
+                    d.DrawLine(new Pen(CockpitPolish.Tint(colors.Ready,77),1.4),
+                        PointAt(286,index),PointAt(289,index));
             }
             var minor = new Pen(highContrast ? colors.Muted : CockpitPolish.Tint(colors.Muted, 138), 1.25);
             var major = new Pen(colors.Muted, 2.0);
@@ -229,6 +235,11 @@ internal sealed class Gauge : FrameworkElement
                 double inner = angle == 0 ? 260 : graduation ? 264 : 272;
                 d.DrawLine(angle == 0 ? datum : graduation ? major : minor,
                     PointAt(inner, angle), PointAt(280, angle));
+                if(angle==0&&!highContrast)
+                {
+                    d.DrawLine(new Pen(colors.Ready,2),PointAt(251,-1.3),PointAt(256,-1.3));
+                    d.DrawLine(new Pen(colors.Ready,2),PointAt(251,1.3),PointAt(256,1.3));
+                }
             }
             if (highContrast) d.DrawGeometry(null, new Pen(colors.Edge, 1), ScaleArc(280));
         }
@@ -249,6 +260,8 @@ internal sealed class Gauge : FrameworkElement
         // A tapered blade reads cleanly against the thin etched scale even at the
         // smallest dashboard size; its tip lands on the exact (unquantized) pose.
         dc.DrawGeometry(colors.Accent, null, PointerBlade);
+        if(!SystemParameters.HighContrast)
+            dc.DrawLine(new Pen(colors.Ink,1.6),new Point(304,22),new Point(304,37));
         dc.Pop();
         foreach (int factor in new[] { -5, -3, 3, 5 })
         {

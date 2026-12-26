@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using Microsoft.Win32;
 
 namespace G7Pro;
@@ -146,6 +147,12 @@ internal sealed partial class MainWindow
             }
             catch(Exception e){path=null; if(useName!=null)useName.IsChecked=false; ShowPath(); note.Text=ConfigError(e);}
         }
+        MechanicalTrace foundTrace=null;
+        void ClearFoundTrace()
+        {
+            if(foundTrace==null)return;
+            foundTrace.Clear();panel.Children.Remove(foundTrace);foundTrace=null;
+        }
         Button scan=null;
         scan=Action("自动查找（当前平台）",()=>_ = Scan());
         Identify(scan,"game-target-scan");
@@ -204,11 +211,35 @@ internal sealed partial class MainWindow
         void OutputLabel() => save.Content=allow.IsChecked==true?"允许输出并进入配置":"暂不输出，进入配置";
         allow.Checked+=(_,_)=>OutputLabel();
         allow.Unchecked+=(_,_)=>OutputLabel();
-        foreach(var option in platforms)option.Checked+=(_,_)=>{candidates.ItemsSource=null;path=null;useName.IsChecked=false;ShowPath();Update();};
+        foreach(var option in platforms)option.Checked+=(_,_)=>{ClearFoundTrace();candidates.ItemsSource=null;path=null;useName.IsChecked=false;ShowPath();Update();};
         ShowPath();Update();OutputLabel();
+        void ShowDiscoveryTrace()
+        {
+            // Reflect the currently visible results only. Decorative failures
+            // can't overwrite the successful real discovery message.
+            try
+            {
+                if(!panel.IsLoaded||page!="game-setup"||pendingGame!=current.Id||
+                    candidates.Items.Count<1||!CanAnimateCockpit())return;
+                int selected=Array.FindIndex(platforms,opt=>opt.IsChecked==true);
+                if(selected<0)return;
+                ClearFoundTrace();
+                var line=new LineGeometry(new System.Windows.Point(0,2),new System.Windows.Point(316,2));
+                line.Freeze();
+                var indication=foundTrace=new MechanicalTrace(line,colors.Ready);
+                Add(panel,indication,36+selected*334,118,316,6);
+                _=Dispatcher.InvokeAsync(()=>
+                {
+                    if(ReferenceEquals(foundTrace,indication)&&panel.IsLoaded&&CanAnimateCockpit())
+                        RegisterTrace(indication);
+                },System.Windows.Threading.DispatcherPriority.Loaded);
+            }
+            catch(Exception error){System.Diagnostics.Debug.WriteLine(error);}
+        }
         async Task Scan()
         {
             var platform=Platform();
+            ClearFoundTrace();
             scan.IsEnabled=false;
             try
             {
@@ -216,6 +247,11 @@ internal sealed partial class MainWindow
                 if(page!="game-setup"||pendingGame!=current.Id||Platform()!=platform)return;
                 candidates.ItemsSource=found;UpdateEmpty();
                 note.Text=found.Length==0?"未找到匹配主程序。"+GameExecutable.TargetHelp(current):"找到 "+found.Length+" 个候选；请核对来源及完整路径，再确认其中一个。";
+                if(found.Length>0)
+                    _=Dispatcher.InvokeAsync(()=>
+                    {
+                        if(ReferenceEquals(candidates.ItemsSource,found)&&Platform()==platform)ShowDiscoveryTrace();
+                    },System.Windows.Threading.DispatcherPriority.Loaded);
             }
             catch(Exception error){if(page=="game-setup")note.Text=ConfigError(error);}
             finally{if(page=="game-setup"&&Platform()==platform)scan.IsEnabled=true;}

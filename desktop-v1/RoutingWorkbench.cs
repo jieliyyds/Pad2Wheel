@@ -22,6 +22,29 @@ internal sealed partial class MainWindow
     private readonly List<(Role role, TextBlock label, bool changed, bool incomplete)> roleStatus = [];
     private readonly List<FrameworkElement> routeCues = [];
     private DeviceMap beforeEdit;
+    private HashSet<(Role Role,int Slot)> savedRouteCue;
+    private readonly List<MechanicalTrace> pathTraces=[];
+    private void ClearPathTraces()
+    {
+        foreach(var trace in pathTraces)trace.Clear();
+        pathTraces.Clear();
+    }
+    private void RegisterTrace(MechanicalTrace trace)
+    {
+        try
+        {
+            pathTraces.RemoveAll(x=>!x.IsLoaded);
+            pathTraces.Add(trace);
+            trace.Play();
+        }
+        catch(Exception error)
+        {
+            // Visual failure must never abort or alter a real discovery/save.
+            System.Diagnostics.Debug.WriteLine(error);
+            trace.Clear();
+            pathTraces.Remove(trace);
+        }
+    }
     private string historyCue;
     private Border draftReceiptGlow;
 
@@ -47,6 +70,7 @@ internal sealed partial class MainWindow
     {
         foreach (var mark in routeCues) mark.BeginAnimation(OpacityProperty, null);
         routeCues.Clear();
+        ClearPathTraces();
     }
 
     private void DrawEdit(DeviceMap before, string history = null)
@@ -382,8 +406,23 @@ internal sealed partial class MainWindow
                 confirm.IsEnabled = back.IsEnabled = true;
             }
             if (!committed) return;
+            // A successful commit alone earns a path trace. An unchanged or
+            // removed socket never invents a route. The cue is display-only.
+            savedRouteCue=null;
+            if(!enable)
+            {
+                try
+                {
+                    savedRouteCue=RoutingDraft.Sockets.Where(x=>x.Changed(pending.Original,proposed)&&x.Origins(proposed).Length>0)
+                        .Select(x=>(x.Role,x.Slot)).ToHashSet();
+                }
+                catch(Exception error) { System.Diagnostics.Debug.WriteLine(error); }
+            }
             popup.Close();
             Rebuild();
+            // List mode has no wiring canvas; do not replay this cue if the user
+            // navigates to the diagram after the save.
+            savedRouteCue=null;
             historyCue = "设备分配已保存";
             RefreshDevices(Snapshot);
             if(!enable)
@@ -394,7 +433,7 @@ internal sealed partial class MainWindow
                     if(ReferenceEquals(receipt,draftReceiptInk)&&historyCue=="设备分配已保存"&&CanAnimateCockpit())
                     {
                         CockpitPolish.Pulse(draftReceiptGlow,true,520,.82);
-                        receipt?.Play(MotionInk.Scene.Receipt,colors.Good);
+                        receipt?.Play(MotionInk.Scene.Receipt,colors.Ready);
                     }
                 },System.Windows.Threading.DispatcherPriority.Loaded);
             }
