@@ -33,6 +33,7 @@ static HWND mainWindow{},intro{},progress{},dataBox{},startButton{},cancelButton
 static HANDLE cancelEvent{},decisionEvent{};
 static std::atomic<bool> active{false},approved{false},queryAttempted{false};
 static std::thread worker;
+static bool uiNoDeviceTest=false;
 static HDEVNOTIFY notification{};
 static GUID hidGuid{};
 static std::wstring finalReport,lastError;
@@ -271,10 +272,10 @@ static constexpr std::array<Phase,13> phases={{
  {L"后段复测",L"左右再转一下，各压放一次两个扳机",8000}
 }};
 struct StreamStats{
- unsigned malformed{},checksumBad{},tailZero{},zeroSix{},shortUnknown{},suspectDrops{},holdSeen{},holdRecovered{},phantomRt{},valid{};
- ULONGLONG last{},maxGap{},holdGap{};bool wasHold{},dropPending{};
+ unsigned malformed{},checksumBad{},tailZero{},zeroSix{},crcZeroMatched{},suspectDrops{},holdSeen{},holdRecovered{},phantomRt{},valid{};
+ ULONGLONG last{},maxGap{},holdGap{},holdStart{},holdLongest{};bool wasHold{},dropPending{};
  bool Gap(ULONGLONG now){if(!last)return false;maxGap=std::max(maxGap,now-last);return now-last>250;}
- void Hold(bool held,ULONGLONG now){if(held){++holdSeen;if(dropPending&&now-holdGap<=100)++holdRecovered;dropPending=false;}else if(wasHold&&!dropPending){++suspectDrops;dropPending=true;holdGap=now;}wasHold=held;}
+ void Hold(bool held,ULONGLONG now){if(held){++holdSeen;if(!wasHold)holdStart=now;holdLongest=std::max(holdLongest,now-holdStart);if(dropPending&&now-holdGap<=100)++holdRecovered;dropPending=false;}else if(wasHold&&!dropPending){++suspectDrops;dropPending=true;holdGap=now;}wasHold=held;}
 };
 static bool Capture(HANDLE h,const Identity&id,size_t index,PhaseStats& stat,FreezeWatch& watch,StreamStats& all,bool strict){
  // Continuous read: no potentially slow PnP re-enumeration between phases. The open exclusive handle cannot retarget; device change notifications cancel.
@@ -288,7 +289,7 @@ static bool Capture(HANDLE h,const Identity&id,size_t index,PhaseStats& stat,Fre
   if(io!=Io::Complete)return Fail(L"StateReadError");
   auto kind=Classify(r,n);if(kind==Packet::Malformed){++all.malformed;continue;}
   if(kind==Packet::Reply)return Fail(L"UnexpectedControlReplyDuringTest");if(kind!=Packet::State)continue;
-  if(!Checksum(r))++all.checksumBad;if(TailZero(r))++all.tailZero;
+  if(!Checksum(r))++all.checksumBad;else if(r[32]==0&&!TailZero(r))++all.crcZeroMatched;if(TailZero(r))++all.tailZero;
   auto s=DecodeState(r);if(ZeroSix(s.motion))++all.zeroSix;
   if(!ValidFrame(r,strict))continue;
   all.last=now;++all.valid;bool stale=watch.Add(s.motion,now);stat.Add(s,stale,watch.gyroUnchanged);
@@ -317,7 +318,7 @@ static void Run(){
  lastError.clear();unsigned attempts=0,sent=0;StreamStats all{};std::wostringstream log;
  log<<L"Pad2Wheel • 黑武士5 Pro 原生输入独立诊断（内部候选）\r\n不修改配置、接管、驱动、配对、固件或输出。最多三个不同的只读查询，各一次；无维持会话操作。\r\n报告仅采集汇总、型号与固件，不含设备路径、MAC、序列号及原始帧。\r\n";
  auto done=[&](const wchar_t* why){
-  log<<L"\r\n有效帧="<<all.valid<<L"；异常头="<<all.malformed<<L"；校验不匹配="<<all.checksumBad<<L"；尾清零="<<all.tailZero<<L"；全零六轴="<<all.zeroSix<<L"；观察到的最长有效帧间隔ms="<<all.maxGap<<L"\r\n静置RT>8帧="<<all.phantomRt<<L"；长按A有效按住帧="<<all.holdSeen<<L"；观察到松开变化="<<all.suspectDrops<<L"；100ms内重新按下="<<all.holdRecovered<<L"（玩家实际动作未知，仅作为疑似误释放）\r\n";
+  log<<L"\r\n有效帧="<<all.valid<<L"；异常头="<<all.malformed<<L"；校验不匹配="<<all.checksumBad<<L"；CRC末字节0且匹配（真实线长无法确定）="<<all.crcZeroMatched<<L"；尾清零="<<all.tailZero<<L"；全零六轴="<<all.zeroSix<<L"；观察到的最长有效帧间隔ms="<<all.maxGap<<L"\r\n静置RT>8帧="<<all.phantomRt<<L"；长按A有效按住帧="<<all.holdSeen<<L"；最长连续按住ms="<<all.holdLongest<<L"；观察到松开变化="<<all.suspectDrops<<L"；100ms内重新按下="<<all.holdRecovered<<L"（玩家实际动作未知，仅作为疑似误释放）\r\n";
   log<<why<<L"\r\n";if(!lastError.empty())log<<L"原因="<<lastError<<L"\r\n";
   log<<L"查询尝试="<<attempts<<L"/3；本结果不是游戏适配或正式支持证明。\r\n";ReportDone(log);
  };
@@ -364,9 +365,9 @@ static void Run(){
  bool motion=gravity&&DirectionEvidence(stats[1],stats[3])&&PoseEvidence(stats[4])&&changed[0]==3&&changed[1]==3&&!watch.frozen;
  bool lt=stats[6].lt.Analog()&&stats[6].rt.high<=8,rt=stats[7].rt.Analog()&&stats[7].lt.high<=8;
  bool both=stats[8].bothMid>=3&&stats[8].lt.last<=8&&stats[8].rt.last<=8;
- bool keys=(stats[9].seenButtons&0x90)==0x90&&stats[9].buttonChanges>=4&&all.holdSeen>0;
+ bool keys=(stats[9].seenButtons&0x90)==0x90&&stats[9].buttonChanges>=4&&all.holdLongest>=10000&&stats[10].n&&all.holdSeen>=stats[10].n*7/10;
  bool late=stats[12].lt.high>8&&stats[12].rt.high>8&&(stats[12].Span(0)>20||stats[12].Span(1)>20||stats[12].Span(2)>20);
- bool clean=all.tailZero==0&&all.zeroSix==0&&all.malformed==0&&(!strict||all.checksumBad==0)&&all.holdRecovered==0&&all.phantomRt==0;
+ bool clean=all.tailZero==0&&all.zeroSix==0&&all.malformed==0&&(!strict||all.checksumBad==0)&&all.suspectDrops==0&&all.holdRecovered==0&&all.phantomRt==0;
  log<<L"静止重力="<<gravity<<L"；左右/姿态/六字段变化="<<motion<<L"；LT独立="<<lt<<L"；RT独立="<<rt<<L"；双扳机="<<both<<L"；按键="<<keys<<L"；后段复测="<<late<<L"；异常未见="<<clean<<L"\r\n";
  log<<L"现代Win32固定33字节只能检查完整填充缓冲区的CRC，不能证明线上真实31/32长度。旧版本不把CRC缺失当错误。主机时间不是硬件延迟；原始六轴符号/量纲待确认；模拟中间值不是全物理线性验证。\r\n";
  done(motion&&lt&&rt&&both&&keys&&late&&clean?L"本轮候选输入证据完整，仍须开发者复核，未验证正式适配。":L"本轮有异常或部分证据不足，交开发者核查。");
@@ -399,7 +400,7 @@ static int SelfTest(){
  StreamStats stream;stream.last=60000;if(stream.Gap(60250)||!stream.Gap(60251)||!stream.Gap(61000)||stream.maxGap!=1000)return 20;
  FreezeWatch fw;Six zero{0,0,0,0,0,4096};if(fw.Add(zero,100)||fw.Add(zero,1000))return 21;
  DWORD duration=0;for(auto&p:phases)duration+=p.ms;if(duration<90000||duration>120000)return 22;
- StreamStats held;held.Hold(true,100);held.Hold(false,120);held.Hold(false,121);held.Hold(true,130);held.Hold(false,150);held.Hold(true,280);if(held.suspectDrops!=2||held.holdRecovered!=1||held.holdSeen!=3)return 23;
+ StreamStats held;held.Hold(true,100);held.Hold(false,120);held.Hold(false,121);held.Hold(true,130);held.Hold(false,150);held.Hold(true,280);if(held.suspectDrops!=2||held.holdRecovered!=1||held.holdSeen!=3||held.holdLongest!=0)return 23;held.Hold(true,10280);if(held.holdLongest!=10000)return 24;
  lastError.clear();return 0;
 }
 static int NativeNoDevice(){Handle event(CreateEventW(nullptr,TRUE,FALSE,nullptr));if(!event)return 1;cancelEvent=event.value;HidD_GetHidGuid(&hidGuid);Identity candidate;bool ready=Gate(candidate);return !ready&&lastError==L"NoVaderReceiver37D7_2401"?0:2;}
@@ -436,7 +437,7 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
     case WM_COMMAND:
         if(LOWORD(w)==1&&!active.load()&&!queryAttempted.load()){
             if(worker.joinable())worker.join();finalReport.clear();SetWindowTextW(dataBox,L"");
-            if(!notification){SetWindowTextW(progress,L"无法订阅设备变更，已拒绝查询。");return 0;}
+            if(!notification){SetWindowTextW(progress,L"无法订阅设备变更，已拒绝查询。");if(uiNoDeviceTest)PostQuitMessage(4);return 0;}
             ResetEvent(cancelEvent);ResetEvent(decisionEvent);approved=false;active=true;SetWorking(true);
             worker=std::thread([]{try{Run();}catch(...){auto t=new std::wstring(L"诊断异常结束。已停止后续请求；本报告无法确认尝试次数。");if(!PostMessageW(mainWindow,MSG_DONE,0,(LPARAM)t))delete t;}});return 0;
         }
@@ -444,12 +445,13 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         if(LOWORD(w)==3&&!active.load())Copy();if(LOWORD(w)==4&&!active.load())Save();return 0;
     case MSG_TEXT:{auto p=(std::wstring*)l;if(!Cancelled())SetWindowTextW(progress,p->c_str());delete p;return 0;}
     case MSG_APPROVE:
+        if(uiNoDeviceTest){approved=false;SetEvent(cancelEvent);SetEvent(decisionEvent);return 0;}
         if(!Cancelled()){
             int a=MessageBoxW(hwnd,L"已核实单一接收器厂商接口。允许本次分别查询型号固件、协议架构、当前报告状态（最多三条，各一次）？\r\n不切换模式、不接管、不改变任何设置。没有有效的既有原生数据流即停止。",Title,MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2);
             approved=a==IDYES&&!Cancelled();
         }
         if(!approved.load())SetEvent(cancelEvent);SetEvent(decisionEvent);return 0;
-    case MSG_DONE:{auto p=(std::wstring*)l;finalReport=*p;delete p;active=false;SetWindowTextW(dataBox,finalReport.c_str());SetWindowTextW(progress,SaveAuto()?L"检测已结束。报告已自动保存在程序所在文件夹。\r\n将 Vader5-Report 开头的文件发给开发者即可。":L"检测已结束。未能自动保存；请点击复制报告或保存报告。\r\n不自动联网、不启用游戏输出。");SetWorking(false);return 0;}
+    case MSG_DONE:{auto p=(std::wstring*)l;finalReport=*p;delete p;active=false;SetWindowTextW(dataBox,finalReport.c_str());bool saved=SaveAuto();SetWindowTextW(progress,saved?L"检测已结束。报告已自动保存在程序所在文件夹。\r\n将 Vader5-Report 开头的文件发给开发者即可。":L"检测已结束。未能自动保存；请点击复制报告或保存报告。\r\n不自动联网、不启用游戏输出。");SetWorking(false);if(uiNoDeviceTest){bool pass=saved&&Includes(finalReport,L"NoVaderReceiver37D7_2401")&&Includes(finalReport,L"查询尝试=0/3")&&!queryAttempted.load();PostQuitMessage(pass?0:3);}return 0;}
     case WM_DEVICECHANGE:
         if(active.load()&&(w==DBT_DEVICEARRIVAL||w==DBT_DEVICEREMOVECOMPLETE)&&l){auto p=(DEV_BROADCAST_HDR*)l;if(p->dbch_devicetype==DBT_DEVTYP_DEVICEINTERFACE){auto d=(DEV_BROADCAST_DEVICEINTERFACE_W*)l;auto name=Up(d->dbcc_name);if(Includes(name,L"HID#VID_37D7&PID_2401"))SetEvent(cancelEvent);}}
         return TRUE;
@@ -460,11 +462,12 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
 }
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int show){
     if(args&&wcscmp(args,L"--selftest")==0)return SelfTest();if(args&&wcscmp(args,L"--native-no-device")==0)return NativeNoDevice();
+    if(args&&wcscmp(args,L"--ui-no-device-test")==0){uiNoDeviceTest=true;if(NativeNoDevice()!=0)return 2;}
     Handle single(CreateMutexW(nullptr,TRUE,L"Local\\FlydigiVader5.NativeDiagnostic.Single"));if(!single||GetLastError()==ERROR_ALREADY_EXISTS)return 1;
     Handle cancel(CreateEventW(nullptr,TRUE,FALSE,nullptr)),decision(CreateEventW(nullptr,TRUE,FALSE,nullptr));if(!cancel||!decision)return 1;cancelEvent=cancel.value;decisionEvent=decision.value;
     SetProcessDPIAware();dpi=(int)GetDpiForSystem();if(dpi<=0)dpi=96;
     HidD_GetHidGuid(&hidGuid);WNDCLASSW c{};c.hInstance=instance;c.lpfnWndProc=Wnd;c.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);c.lpszClassName=L"NativeVader5Diagnostic";c.hCursor=LoadCursorW(nullptr,IDC_ARROW);c.hIcon=LoadIconW(nullptr,IDI_APPLICATION);if(!RegisterClassW(&c))return 1;
     DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX;RECT r{0,0,D(744),D(527)};AdjustWindowRectEx(&r,style,FALSE,0);
-    HWND h=CreateWindowW(c.lpszClassName,Title,style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,nullptr,nullptr,instance,nullptr);if(!h)return 1;ShowWindow(h,show);UpdateWindow(h);
+    HWND h=CreateWindowW(c.lpszClassName,Title,style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,nullptr,nullptr,instance,nullptr);if(!h)return 1;ShowWindow(h,show);UpdateWindow(h);if(uiNoDeviceTest)PostMessageW(h,WM_COMMAND,1,0);
     MSG msg{};while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}if(worker.joinable()){SetEvent(cancelEvent);worker.join();}return (int)msg.wParam;
 }
