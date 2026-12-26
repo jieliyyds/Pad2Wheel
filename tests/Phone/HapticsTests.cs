@@ -18,11 +18,21 @@ internal static partial class Verification
         // Diagnostics.Write stub and no Windows/real user installation.
         System.IO.Directory.CreateDirectory(Diagnostics.Root);
         string summaryPath = System.IO.Path.Combine(Diagnostics.Root, PhoneHapticTrace.FileName);
-        System.IO.File.WriteAllText(summaryPath, new string('x',128*1024-5));
-        PhoneHapticTrace.Write(0,"FH4 phone haptics fixture bounded rollover");
-        Require(SpinWait.SpinUntil(()=>Diagnostics.HapticLines.Any(x=>x.Contains("fixture bounded rollover")),1000)&&
-            System.IO.File.Exists(summaryPath+".previous")&&new System.IO.FileInfo(summaryPath).Length<=128*1024,
-            "dedicated actual summary file rolls independently at 128KiB");
+        string oldSummary = new string('x',128*1024-5);
+        System.IO.File.WriteAllText(summaryPath, oldSummary);
+        // On Windows, every reader must allow delete sharing for a rename.
+        // Hold an actual compatible reader through rollover, and only poll the
+        // new file once the previous file exists. Never block the writer ourselves.
+        using (var oldReader = new System.IO.FileStream(summaryPath,System.IO.FileMode.Open,
+            System.IO.FileAccess.Read,System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete))
+        {
+            PhoneHapticTrace.Write(0,"FH4 phone haptics fixture bounded rollover");
+            Require(SpinWait.SpinUntil(()=>System.IO.File.Exists(summaryPath+".previous")&&
+                Diagnostics.HapticLines.Any(x=>x.Contains("fixture bounded rollover")),1000)&&
+                System.IO.File.ReadAllText(summaryPath+".previous")==oldSummary&&
+                new System.IO.FileInfo(summaryPath).Length<=128*1024,
+                "dedicated actual summary file rolls independently at 128KiB with a compatible open reader");
+        }
         var sample = new RacePacket(1,new RaceStatus("live",80,2000,6000,3),20,1.3f);
         var kinds = new List<string>();
         var effect = new RumbleEffects((_,_)=>{}, kind=>kinds.Add(kind));

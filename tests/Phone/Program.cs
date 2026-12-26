@@ -31,7 +31,7 @@ namespace G7Pro
                 try
                 {
                     using var file = new System.IO.FileStream(System.IO.Path.Combine(Root,PhoneHapticTrace.FileName),
-                        System.IO.FileMode.Open,System.IO.FileAccess.Read,System.IO.FileShare.ReadWrite);
+                        System.IO.FileMode.Open,System.IO.FileAccess.Read,System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete);
                     using var reader = new System.IO.StreamReader(file);
                     return reader.ReadToEnd().Split(Environment.NewLine,StringSplitOptions.RemoveEmptyEntries);
                 }
