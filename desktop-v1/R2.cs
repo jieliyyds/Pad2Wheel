@@ -111,6 +111,7 @@ internal sealed class Gauge : FrameworkElement
     private readonly Colorset colors;
     private readonly RotateTransform wheelPose=new(0,304,304);
     private readonly RotateTransform entityPose=new(0,304,304);
+    private readonly TransformGroup entityTransform=new();
     private readonly DrawingGroup entityDrawing=new();
     private bool observedWheel,previousStage4,readyInStage,wheelPresented;
     private int previousCenterEpoch,revealStarts,clockGeneration;
@@ -124,6 +125,7 @@ internal sealed class Gauge : FrameworkElement
     internal bool WheelRevealInFlight=>wheelPresented&&RevealPhase<1;
     internal int WheelRevealStarts=>revealStarts;
     internal double EntityAngle=>entityPose.Angle;
+    internal Point EntityPoint(Point point)=>entityTransform.Transform(point);
     private readonly RotateTransform markerPose=new(0,304,304);
     private readonly DrawingGroup telemetryArc=new(),movementDetail=new();
     private readonly GeometryDrawing arcBroad,arcCore,motionTrail,motionGlow,motionEcho,motionDiffusion;
@@ -167,7 +169,12 @@ internal sealed class Gauge : FrameworkElement
     internal Gauge(Colorset palette)
     {
         colors=palette;
-        entityDrawing.Transform=entityPose;
+        // Uniform visual size only; the raw angle still drives the same
+        // unmodified centered rotation. Reveal and body share this one transform.
+        var bodySize=new ScaleTransform(PitMetrics.WheelVisualScale,PitMetrics.WheelVisualScale,304,304);
+        bodySize.Freeze();
+        entityTransform.Children.Add(bodySize);entityTransform.Children.Add(entityPose);
+        entityDrawing.Transform=entityTransform;
         entityDrawing.Children.Add(WheelArtwork.For(colors.Palette));
         Unloaded+=(_,_)=>{pendingRevealEpoch=null;FinishWheelReveal();};
         var accent=((SolidColorBrush)colors.Accent).Color;
@@ -349,35 +356,24 @@ internal sealed class Gauge : FrameworkElement
         var face=new DrawingGroup();
         using(var d=face.Open())
         {
-            var center=new Point(304,304);
+            // Quiet, unlit machined scale like the accepted original. Leave
+            // the wheel's transparent aperture open to the actual panel;
+            // all themed light comes only from measured/finite events.
             if(!highContrast)
             {
-                // Atmospheric color, flat translucent layers, no 3D texture,
-                // sheen simulating leather, drop shadow, rim, hub or screw.
-                var a=((SolidColorBrush)colors.Accent).Color;
-                var glow=new RadialGradientBrush{Center=new Point(.5,.5),GradientOrigin=new Point(.5,.46),
-                    RadiusX=.5,RadiusY=.5};
-                glow.GradientStops.Add(new GradientStop(Color.FromArgb(colors.Light?(byte)16:(byte)32,a.R,a.G,a.B),0));
-                glow.GradientStops.Add(new GradientStop(Color.FromArgb(colors.Light?(byte)9:(byte)15,a.R,a.G,a.B),.62));
-                glow.GradientStops.Add(new GradientStop(Color.FromArgb(0,a.R,a.G,a.B),1));
-                glow.Freeze();d.DrawEllipse(glow,null,center,272,272);
-                d.DrawEllipse(null,Stroke(colors.Edge,1.1,105),center,212,212);
-                d.DrawGeometry(null,Stroke(colors.Edge,1,96),Arc(253,-120,120));
-                d.DrawGeometry(null,Stroke(colors.Muted,7,30),Arc(273,-120,120));
+                d.DrawGeometry(null,Stroke(colors.Recess,15,213),Arc(273,-120,120));
+                d.DrawGeometry(null,Stroke(colors.Edge,1.25,170),Arc(280,-120,120));
+                d.DrawGeometry(null,Stroke(colors.Muted,1,61),Arc(PitMetrics.DialOuterRadius,-120,120));
             }
-            else d.DrawGeometry(null,Stroke(colors.Edge,5),Arc(273,-120,120));
-            // Deliberate sparse hierarchy: 21 graduations on the complete
-            // scale, with only four range labels; not a fake telemetry grid.
-            for(int a=-120;a<=120;a+=12)
+            else d.DrawGeometry(null,Stroke(colors.Edge,2),Arc(280,-120,120));
+            for(int a=-120;a<=120;a+=4)
             {
-                bool major=a%60==0;
-                double inner=major?256:263;
-                var tick=Stroke(a==0?colors.Ink:colors.Muted,major?2.7:1.35,
-                    highContrast?(byte)255:major?(byte)204:(byte)104);
-                d.DrawLine(tick,PointAt(inner,a),PointAt(269,a));
+                bool major=a%20==0;
+                double inner=a==0?260:major?264:272;
+                var tick=Stroke(a==0?colors.Ink:colors.Muted,a==0?2.5:major?2:1.25,
+                    highContrast?(byte)255:major?(byte)204:(byte)138);
+                d.DrawLine(tick,PointAt(inner,a),PointAt(280,a));
             }
-            // Fixed top datum and brand: distinct from the real moving cursor.
-            d.DrawLine(Stroke(colors.Ink,1.8,200),PointAt(278,0),PointAt(286,0));
         }
         face.Freeze();return dial=face;
     }
@@ -388,7 +384,7 @@ internal sealed class Gauge : FrameworkElement
         bool hc=SystemParameters.HighContrast;
         d.DrawDrawing(DialFace(hc));
         // Before actual calibration preserve the existing optical spectrum.
-        // Afterwards draw a distinct flat D wheel at the exact raw true angle.
+        // Afterwards draw the original wheel at the exact raw true angle.
         if(wheelPresented)
         {
             double phase=RevealPhase;
@@ -396,7 +392,7 @@ internal sealed class Gauge : FrameworkElement
             d.PushOpacity(alpha);d.DrawDrawing(entityDrawing);d.Pop();
             if(phase<1&&!hc)
             {
-                d.PushTransform(entityPose);WheelArtwork.Reveal(d,colors.Palette,phase);d.Pop();
+                d.PushTransform(entityTransform);WheelArtwork.Reveal(d,colors.Palette,phase);d.Pop();
             }
         }
         else if(!hc)

@@ -13,8 +13,19 @@ internal static partial class Verification
                 double extension = PitMetrics.Extra(w, h);
                 double zoom = Math.Min(w / 1600, h / (824 + extension));
                 double size = PitMetrics.Diameter(extension);
-                double top = (690 + extension - size) / 2;
-                Require(zoom > 0 && top >= 147 && top + size * 20 / 608 > 158 && top + size <= 547 + extension, "wheel centered, clear of status");
+                double center=PitMetrics.DialCenter(extension);
+                double outer=size*PitMetrics.DialOuterRadius/PitMetrics.DialNative;
+                double wheel=PitMetrics.WheelInkRadius(size);
+                Require(zoom>0&&outer-wheel>=28&&
+                    center-outer-(PitMetrics.DialReadoutTop(extension)+PitMetrics.DialReadoutHeight)>=5&&
+                    PitMetrics.DialReadoutTop(extension)-PitMetrics.DialCaptionHeight>=69&&
+                    PitMetrics.DialStatusTop+extension-center-wheel>=11,
+                    "actual wheel ink, fixed scale, angle and status clear with all-angle margin");
+                if(scale==1&&height==900&&width is 1440 or 1600)
+                    Require(2*outer*zoom is >=420 and <=440&&
+                        PitMetrics.WheelInkWidth(size)*zoom is >=358 and <=365&&
+                        (PitMetrics.DialStatusTop+extension-center-wheel)*zoom>=14,
+                        "wide and narrow same-height dials preserve the 360px legacy wheel and clear scale");
                 Require(230 + extension * .4 + 184 <= 450 + 5.25 / 6 * extension, "output branch clear of display");
                 Require(77 + 5 * 69 + 60 + 5.25 / 6 * extension < 514 + extension, "last socket before instructions");
                 Require(730 + 72 + extension <= 824 + extension && (Math.Abs(h - (824 + extension) * zoom) < .01 || extension == 480), "footer remains visible");

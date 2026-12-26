@@ -339,7 +339,7 @@ internal static partial class Verification
                         .Single(panel => panel.Children.OfType<Gauge>().Any());
                     var gauge = stage.Children.OfType<Gauge>().Single();
                     var note = stage.Children.OfType<TextBlock>().Single(t => t.Text.StartsWith("当前没有白名单游戏"));
-                    Require(Canvas.GetTop(gauge) + gauge.ActualHeight <= Canvas.GetTop(note), "盘面与底部状态说明不重叠");
+                    Require(Canvas.GetTop(gauge)+gauge.ActualHeight/2+PitMetrics.WheelInkRadius(gauge.ActualHeight)+11 <= Canvas.GetTop(note), "真实轮体任意角度均与底部状态说明留白");
                     var angle = canvas.Children.OfType<CutPanel>().SelectMany(p => ((Canvas)p.Child).Children.OfType<TextBlock>())
                         .Single(t => t.Text == "-450.0°");
                     var digits = new FormattedText(angle.Text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
@@ -347,7 +347,7 @@ internal static partial class Verification
                         angle.FontSize, angle.Foreground, dpi / 96.0);
                     Require(digits.WidthIncludingTrailingWhitespace < angle.ActualWidth, "满舵数字有间距");
                     Require(Math.Abs(Canvas.GetLeft(gauge)+gauge.ActualWidth/2-stage.ActualWidth/2)<0.1 &&
-                        Math.Abs(Canvas.GetTop(gauge)+gauge.ActualHeight/2-stage.ActualHeight/2)<0.1,"原盘面轴心在面板正中");
+                        Math.Abs(Canvas.GetTop(gauge)+gauge.ActualHeight/2-PitMetrics.DialCenter(stage.ActualHeight-690))<0.1,"盘面光学轴心在固定居中轨道");
                 }
                 var bitmap = new RenderTargetBitmap(width, height, dpi, dpi, PixelFormats.Pbgra32);
                 bitmap.Render(viewport);

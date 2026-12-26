@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
 namespace G7Pro;
@@ -58,6 +59,56 @@ internal static partial class Verification
                     "live directional arc and independent exact pedal bytes");
                 State("方向盘输出中", frame.Pit);
                 return frame.Wheel;
+            }
+            // Same real production shell as the user's supplied 1600×900
+            // and 1440×900 images, and minimum supported window. The synthetic
+            // input is calibrated preview, not an asserted real driver/game.
+            Palette(PitPalette.Choices.Single(p => !p.Light && p.Id == PitPalette.Red));
+            var ready=live with {Live=false,Game="",Foreground="",Throttle=0,Brake=0};
+            var layoutPage=(Canvas)win.VerifyPage("home",ready);
+            var layoutStage=layoutPage.Children.OfType<CutPanel>().Select(p=>(Canvas)p.Child)
+                .Single(p=>p.Children.OfType<Gauge>().Any());
+            var view=(FrameworkElement)win.Content;
+            var layoutStatus=layoutStage.Children.OfType<Border>().First(b=>b.Width==869&&b.Height==83);
+            foreach(var (width,height) in new[]{(1600,900),(1440,900),(900,570)})
+            {
+                view.Measure(new Size(width,height));view.Arrange(new Rect(0,0,width,height));view.UpdateLayout();
+                Require(Math.Abs(view.ActualWidth-width)<.1&&Math.Abs(view.ActualHeight-height)<.1,"exact WPF client viewport");
+                foreach(double raw in new[]{0d,13.8,45,90})
+                {
+                    var frame=win.VerifyCockpitFrame(ready with{Angle=raw});
+                    view.UpdateLayout();
+                    var g=frame.Wheel;
+                    Require(g.WheelPresented&&g.EntityAngle==raw&&g.Angle==raw,"exact true raw angle at size "+width+"/"+raw);
+                    var number=layoutStage.Children.OfType<TextBlock>().Single(t=>t.Text==frame.Angle);
+                    var caption=layoutStage.Children.OfType<TextBlock>().Single(t=>t.Text==frame.Caption);
+                    double center=Canvas.GetTop(g)+g.ActualHeight/2;
+                    double outer=g.ActualHeight*PitMetrics.DialOuterRadius/PitMetrics.DialNative;
+                    var pivot=g.EntityPoint(new Point(304,304));
+                    var marker=g.EntityPoint(new Point(304,104));
+                    double radians=raw*Math.PI/180;
+                    Require((pivot-new Point(304,304)).Length<.001&&
+                        (marker-new Point(304+200*PitMetrics.WheelVisualScale*Math.Sin(radians),304-200*PitMetrics.WheelVisualScale*Math.Cos(radians))).Length<.001,
+                        "actual composed WPF transform retains centered 1:1 angle, only uniform size");
+                    Require(center-outer-(Canvas.GetTop(number)+number.ActualHeight)>=4.99&&
+                        Canvas.GetTop(number)>=Canvas.GetTop(caption)+caption.ActualHeight-.01&&
+                        Canvas.GetTop(layoutStatus)-center-PitMetrics.WheelInkRadius(g.ActualHeight)>=10.99&&
+                        outer-PitMetrics.WheelInkRadius(g.ActualHeight)>=27.99,
+                        "visible scale, wheel, fixed readout and status have measured clearances");
+                    var realBounds=g.TransformToAncestor(view).TransformBounds(new Rect(g.RenderSize));
+                    if(width>900)
+                    {
+                        double scaleDiameter=realBounds.Width*2*PitMetrics.DialOuterRadius/PitMetrics.DialNative;
+                        Require(scaleDiameter>=420&&scaleDiameter<=440&&
+                            PitMetrics.WheelInkWidth(realBounds.Width) is >=358 and <=365&&
+                            (Canvas.GetTop(layoutStatus)-center-PitMetrics.WheelInkRadius(g.ActualHeight))*realBounds.Width/g.ActualWidth>=14,
+                            "same-height client windows preserve the approx. 360px wheel, 430px scale and clear status");
+                    }
+                    var bitmap=new RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);bitmap.Render(view);
+                    var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                    string label=raw.ToString("0.0",System.Globalization.CultureInfo.InvariantCulture);
+                    using var img=File.Create(Path.Combine(folder,$"game-entry-cockpit-room-{width}x{height}-{label}.png"));encoder.Save(img);
+                }
             }
             // Full application shell, all existing six palettes, no mockup renderer.
             foreach (var p in PitPalette.Choices)

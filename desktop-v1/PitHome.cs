@@ -97,16 +97,16 @@ internal sealed partial class MainWindow
         {
             // Fixed numerical HUD above the rotating wheel, not a rotated hub
             // value. Existing angle TextBlock and every real datum are retained.
-            double top=(690+homeAngleExtra-PitMetrics.Diameter(homeAngleExtra))*.5;
-            angle.FontSize=43;angle.Height=53;
-            Canvas.SetTop(angle,top-42);
-            angleCaption.Height=25;Canvas.SetTop(angleCaption,top-59);
+            double top=PitMetrics.DialReadoutTop(homeAngleExtra);
+            angle.FontSize=39;angle.Height=PitMetrics.DialReadoutHeight;
+            Canvas.SetTop(angle,top);
+            angleCaption.Height=PitMetrics.DialCaptionHeight;Canvas.SetTop(angleCaption,top-PitMetrics.DialCaptionHeight);
         }
         else
         {
             angle.FontSize=64;angle.Height=79;
-            Canvas.SetTop(angle,(690+homeAngleExtra)*.5-45);
-            angleCaption.Height=32;Canvas.SetTop(angleCaption,(690+homeAngleExtra)*.5+35);
+            Canvas.SetTop(angle,PitMetrics.DialCenter(homeAngleExtra)-45);
+            angleCaption.Height=32;Canvas.SetTop(angleCaption,PitMetrics.DialCenter(homeAngleExtra)+35);
         }
     }
 
@@ -201,7 +201,6 @@ internal sealed partial class MainWindow
         limitsInfo = Text("", 14, colors.Muted);
         Add(stage, rangeInfo, 690, 27, 148, 29);
         Add(stage, deadzoneInfo, 847, 27, 165, 29);
-        Add(stage, new Border { Background = colors.Edge }, 30, 82, 985, 1);
         StretchPanel(stage);
         if (store.Settings.Effect == EffectLook.Classic)
         {
@@ -216,18 +215,19 @@ internal sealed partial class MainWindow
             Grow(effects);
         }
         gauge = new Gauge(colors) { Range = Map.PhoneHandheld ? GameProfile.PhoneHandheldRange : Current.Range };
-        Add(stage, gauge, 324.5, 147, 396, 396);
-        cockpitCeremony=new MotionInk{DialDiameter=396};
-        Add(stage,cockpitCeremony,264.5,115,516,460);
+        double nominal=PitMetrics.Diameter(0), nominalTop=PitMetrics.DialTop(0);
+        Add(stage, gauge, (1045-nominal)*.5, nominalTop, nominal, nominal);
+        cockpitCeremony=new MotionInk{DialDiameter=nominal};
+        Add(stage,cockpitCeremony,(1045-nominal-120)*.5,nominalTop-32,nominal+120,nominal+64);
         reflow += extra =>
         {
             double size = PitMetrics.Diameter(extra);
             gauge.Width = gauge.Height = size;
             Canvas.SetLeft(gauge, (1045 - size) * .5);
-            Canvas.SetTop(gauge, (690 + extra - size) * .5);
+            Canvas.SetTop(gauge, PitMetrics.DialTop(extra));
             cockpitCeremony.Width=size+120;cockpitCeremony.Height=size+64;cockpitCeremony.DialDiameter=size;
             Canvas.SetLeft(cockpitCeremony,(1045-size-120)*.5);
-            Canvas.SetTop(cockpitCeremony,(690+extra-size)*.5-32);
+            Canvas.SetTop(cockpitCeremony,PitMetrics.DialTop(extra)-32);
         };
         // Keep the existing real data TextBlocks, placing them in the abstract
         // dial's negative space. Reflow stays centered at every supported DPI.
@@ -248,9 +248,9 @@ internal sealed partial class MainWindow
             CornerRadius = new CornerRadius(4),
             BorderBrush = colors.Accent,
             BorderThickness = new Thickness(3, 0, 0, 0)
-        }, 88, 547, 869, 83);
+        }, 88, PitMetrics.DialStatusTop, 869, 83);
         homeStatusGlow=new Border{CornerRadius=new CornerRadius(4),BorderThickness=new Thickness(1.5),Opacity=0,IsHitTestVisible=false};
-        Add(stage,homeStatusGlow,88,547,869,83);
+        Add(stage,homeStatusGlow,88,PitMetrics.DialStatusTop,869,83);
         lastHomeVisualState=null;
         pitState = Text("", 17, strong: true);
         Add(stage, pitState, 106, 556, 500, 26);
