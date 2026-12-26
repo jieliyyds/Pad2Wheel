@@ -363,6 +363,23 @@ internal static partial class Verification
                 Require(!physical.MotionDetailVisible&&physical.Angle==15,
                     "loss immediately removes optional trail; does not change retained last pose");
             }
+            // The accepted legacy artwork must genuinely be drawn by WPF,
+            // in original asset coordinates and at the same 608px dial extent.
+            static IEnumerable<Drawing> ArtworkParts(Drawing drawing)
+            {
+                yield return drawing;
+                if(drawing is DrawingGroup group)
+                    foreach(var child in group.Children)
+                        foreach(var part in ArtworkParts(child))yield return part;
+            }
+            var originalWheel=WheelArtwork.For(PitPalette.Resolve(store.Settings));
+            var originalImage=ArtworkParts(originalWheel).OfType<ImageDrawing>().Single();
+            Require(originalImage.ImageSource is BitmapImage originalBitmap&&
+                originalBitmap.UriSource.OriginalString=="pack://application:,,,/Assets/Wheel.png"&&
+                originalBitmap.PixelWidth==800&&originalBitmap.PixelHeight==800&&originalBitmap.IsFrozen&&
+                originalImage.Rect==new Rect(0,0,800,800)&&
+                Math.Abs(originalWheel.Bounds.Width-608)<.01&&Math.Abs(originalWheel.Bounds.Height-608)<.01&&
+                originalWheel.IsFrozen,"retained original bitmap, native 800px extent and cached exact 608px dial scaling");
             // This sample sequence is explicitly synthetic input. Render exact
             // production WPF geometry at fixed phases independently of runner
             // speed; the earlier checks exercise the real advancing clocks.
@@ -383,7 +400,7 @@ internal static partial class Verification
                 {
                     dc.DrawImage(raw,new Rect(0,0,1600,1000));
                     dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(225,13,15,19)),null,new Rect(1050,950,515,35),5,5);
-                    var caption=new FormattedText("APEX Vector D  /  模拟输入  /  "+label,
+                    var caption=new FormattedText("APEX Original  /  模拟输入  /  "+label,
                         System.Globalization.CultureInfo.InvariantCulture,FlowDirection.LeftToRight,
                         new Typeface("Microsoft YaHei UI"),16,Brushes.White,1);
                     dc.DrawText(caption,new Point(1062,957));
@@ -425,7 +442,7 @@ internal static partial class Verification
             Shot("vector-wheel-real-pose-synthetic");
             // Actual WPF samples from the same in-place entity, no reconstructed
             // animation in post. Preserve the full real signed multi-turn angle.
-            foreach(double v in new[]{0d,90,180,270,360,450,360,270,180,90,0,-90,-180,-270,-360,-450})
+            foreach(double v in new[]{0d,45,90,180,270,360,450,360,270,180,90,0,-90,-180,-270,-360,-450})
             {
                 var sample=live with{Angle=v,FrameAt=Stopwatch.GetTimestamp()};
                 Exact(sample,win.VerifyCockpitFrame(sample));
@@ -435,7 +452,7 @@ internal static partial class Verification
             win.VerifyCockpitFrame(lost);
             Study("断流 · 无输出");
             File.WriteAllText(Path.Combine(folder,"motion-vector-wheel-study.txt"),
-                "Synthetic input, actual production WPF drawing at sampled phases. 0 idle; 1-6 link; 7 turn; 8-13 center; 14-19 live; 20-35 true raw multi-turn poses; 36 loss. This is a visual study, not hardware or elapsed timing evidence.");
+                "Synthetic input, actual production WPF drawing at sampled phases. 0 idle; 1-6 link; 7 turn; 8-13 center; 14-19 live; 20-36 true raw multi-turn poses (includes 0/45/90); 37 loss. This is a visual study, not hardware or elapsed timing evidence.");
             File.WriteAllText(Path.Combine(folder,"motion-v2.txt"),
                 "PASS: actual WPF UI, real finite animation clock mid/settled frames, sequential guide, click ripple removed, real waiting/link/center/output edges (synthetic input), static on rebuild, loss cancellation, actual page navigation, calibration row decoration, synthetic save receipt, native click setting persistence, reduced/off, exact pose/pedals, no route or other preference rewrite. No physical controller/driver/game/performance benchmark.");
         }

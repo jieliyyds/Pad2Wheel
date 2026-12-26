@@ -120,11 +120,11 @@ internal static partial class Verification
             await Send($"[{echo},3,1,1]");
             var on=await Status(h=>On(h,1),input:false);
             Require(host.Input.Diagnostic?.Sequence==motionBefore,"optional toggle does not refresh motion");
-            Require(!Ready(on),"wait for actual FH4 telemetry");
+            Require(!Ready(on)&&on.GetProperty("eligible").GetBoolean(),"valid actual live gate without received FH4 telemetry only waits");
             Require(SpinWait.SpinUntil(()=>hub.Endpoint!=null,1000),"haptics reuses one existing FH4 receiver despite no dashboard/physical pad");
             Packet(100,3,1.3f);
             var prime=await Status(h=>On(h,1)&&Ready(h));
-            Require(EventId(prime)==0,"initial gear and already-active slip only prime");
+            Require(EventId(prime)==0&&prime.GetProperty("source").GetString()=="live","FH4 received independently of dashboard; initial gear and already-active slip only prime");
             Packet(101,3,.8f);
             Packet(102,4,.8f);
             var shift=await Status(h=>On(h,1)&&EventId(h)>0);
@@ -134,7 +134,7 @@ internal static partial class Verification
             for(int i=0;i<2;i++){var h=await Status(x=>true);Require(EventId(h)==0||EventId(h)==eventId,"duplicate FH4 frame ignored");}
             Volatile.Write(ref current,valid with {Live=false});
             var lost=await Status(h=>h.GetProperty("revoked").GetBoolean());
-            Require(!Ready(lost)&&EventId(lost)==0,"loss revokes generation, not merely transient pause");
+            Require(!Ready(lost)&&EventId(lost)==0&&lost.GetProperty("resumable").GetBoolean()&&!lost.GetProperty("eligible").GetBoolean(),"loss revokes this generation; only same owner may safely request a replacement");
             Volatile.Write(ref current,valid);
             Packet(103,5,.8f);
             for(int i=0;i<2;i++){var h=await Status(x=>true);Require(!Ready(h)&&h.GetProperty("revoked").GetBoolean(),"no automatic revival");}
@@ -166,6 +166,7 @@ internal static partial class Verification
             await Motion(true);
             Require(SpinWait.SpinUntil(()=>host.Input.ReadControls(Now()).Pad.Throttle==100,1000),"nonzero touch state before lease test");
             await Send($"[{echo},3,4,0]");
+            Require(SpinWait.SpinUntil(()=>hub.Endpoint==null,1000),"accepted explicit off releases last FH4 UDP demand even while drive remains live");
             await Task.Delay(280,ct);
             Require(!host.Input.ReadControls(Now()).Connected&&host.Connected,"haptic packet cannot extend touch lease");
             Console.WriteLine("PASS: real authenticated WSS/loopback FH4, no default demand/motor, stale/duplicate/revoked events, opt-in generation and untouched motion/touch leases.");
@@ -186,7 +187,7 @@ internal static partial class Verification
         Packet(200,2,.8f);
         Require(SpinWait.SpinUntil(()=>newer.Haptics(ReadView(),Now()).Ready,1000),"old disposal cannot revoke newer demand");
         older.Read(false,true,101);
-        Require(older.Haptics(ReadView(),Now()).Revoked,"older demand cannot reclaim newer owner");
+        Require(older.Haptics(ReadView(),Now()).Revoked&&!older.Haptics(ReadView(),Now()).Resumable,"older demand cannot reclaim newer owner or request a recoverable generation");
         older.Read(false);
         Packet(201,3,.8f);
         Require(SpinWait.SpinUntil(()=>newer.Haptics(ReadView(),Now()).Event?.Kind=="shift",1000),"newer demand retains real event after late older cleanup");

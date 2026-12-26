@@ -1,11 +1,12 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace G7Pro;
 
-// VECTOR D / original flat game-HUD geometry. No bitmap, leather, metal,
-// bevel, 3D hub, screws or pretend telemetry. 608x608 fixed native coordinates.
+// Original shipped Wheel.png, exact 800x800 drawing/pivot and familiar P2W
+// inlays preserved. Only the finite assembly contour follows the asset outline.
 internal static class WheelArtwork
 {
     private const int Count=72;
@@ -15,11 +16,9 @@ internal static class WheelArtwork
     {
         var g=Geometry.Parse(value);g.Freeze();return g;
     }
-    private static readonly Geometry Outer=Shape("M304,76 C406,76 479,120 514,205 C540,271 533,333 499,394 Q474,443 429,470 H179 Q134,443 109,394 C75,333 68,271 94,205 C129,120 202,76 304,76 Z");
-    private static readonly Geometry Inner=Shape("M304,111 C392,111 453,151 481,218 C503,273 496,326 468,378 Q448,415 409,435 H199 Q160,415 140,378 C112,326 105,273 127,218 C155,151 216,111 304,111 Z");
-    private static readonly Geometry LeftSpoke=Shape("M116,251 L207,276 Q231,282 252,294 L252,321 Q226,319 203,325 L119,344 Z");
-    private static readonly Geometry RightSpoke=Shape("M492,240 L405,268 Q380,276 356,294 L356,321 Q380,316 407,322 L490,340 Z");
-    private static readonly Geometry LowerSpoke=Shape("M254,343 L280,342 L277,373 L255,435 H218 L250,382 Z M328,342 L354,343 L358,382 L390,435 H353 L331,373 Z");
+    // Fitted to the existing 800px bitmap's exterior alpha contour, projected
+    // to the original 608px dial. This is only the assembly-particle target.
+    private static readonly Geometry Outer=Shape("M304,116.3 C416.5,116.3 470.2,120.6 521.1,165.2 C557.9,206 558,248.7 558,304 C558,359.3 557.9,402 521.1,442.8 C470.2,487.4 416.5,491.7 304,491.7 C191.5,491.7 137.8,487.4 86.9,442.8 C50.1,402 50,359.3 50,304 C50,248.7 50.1,206 86.9,165.2 C137.8,120.6 191.5,116.3 304,116.3 Z");
     private static readonly Geometry[] RevealTraces=BuildTraces();
     private static readonly Point[] Targets=Contour();
     private static Point[] Contour()
@@ -68,44 +67,51 @@ internal static class WheelArtwork
     }
     internal static DrawingGroup For(PitPalette theme)
     {
-        if(Artwork.TryGetValue(theme.Key,out var old))return old;
-        var drawing=new DrawingGroup();
-        var ready=Colorset.Brush(theme.Ready);var ink=Colorset.Brush(theme.Ink);
-        var accent=Colorset.Brush(theme.Accent);var recess=Colorset.Brush(theme.Recess);
-        var edge=Stroke(ready,theme.Light?2.8:2.6,213);
-        var body=new CombinedGeometry(GeometryCombineMode.Exclude,Outer,Inner);body.Freeze();
-        // Flat translucent color plane communicates the D silhouette, not a
-        // simulated physical grip. No rendered light direction or depth.
-        var from=((SolidColorBrush)ready).Color;var ac=((SolidColorBrush)accent).Color;
-        var plane=new LinearGradientBrush(Color.FromArgb(theme.Light?(byte)46:(byte)52,from.R,from.G,from.B),
-            Color.FromArgb(theme.Light?(byte)26:(byte)35,ac.R,ac.G,ac.B),0);plane.Freeze();
-        using(var d=drawing.Open())
+        // Light and dark share the same leather substrate and badge.
+        if (!Artwork.TryGetValue(theme.Inlay, out var drawing))
+            Artwork.Add(theme.Inlay, drawing = Create(theme.Inlay));
+        return drawing;
+    }
+
+    private static BitmapImage bitmap;
+    private static BitmapImage Original()
+    {
+        if(bitmap is not null)return bitmap;
+        var original=new BitmapImage();
+        original.BeginInit();
+        original.UriSource=new Uri("pack://application:,,,/Assets/Wheel.png");
+        original.CacheOption=BitmapCacheOption.OnLoad;
+        original.EndInit();
+        original.Freeze();
+        return bitmap=original;
+    }
+    private static DrawingGroup Create(string inlay)
+    {
+        var wheel = new DrawingGroup();
+        var original = Original();
+        using (var dc = wheel.Open())
         {
-            d.DrawGeometry(plane,null,body);
-            d.DrawGeometry(null,edge,Outer);
-            d.DrawGeometry(null,Stroke(ready,1.45,146),Inner);
-            // Long horizontal shoulders and a lower open Y-fork form a clearly
-            // recognisable non-symmetric wheel even at a quarter rotation.
-            var spoke=CockpitPolish.Tint(ready,theme.Light?(byte)50:(byte)64);
-            var spokeEdge=Stroke(ready,1.8,174);
-            foreach(var g in new[]{LeftSpoke,RightSpoke,LowerSpoke})d.DrawGeometry(spoke,spokeEdge,g);
-            // Minimal central aperture with flat status lettering. Its asymmetry
-            // is orientation, never the fixed angle scale or the numeric readout.
-            var hub=Shape("M257,268 H351 L374,292 V331 L350,355 H258 L234,331 V292 Z");
-            d.DrawGeometry(CockpitPolish.Tint(recess,224),Stroke(ready,1.7,183),hub);
-            var label=new FormattedText("P2W",CultureInfo.InvariantCulture,FlowDirection.LeftToRight,
-                new Typeface("Segoe UI"),31,ink,1);
-            d.DrawText(label,new Point(304-label.Width/2,311-label.Height/2));
-            d.DrawLine(Stroke(ready,1.7,184),new Point(288,340),new Point(320,340));
-            // Three distinctive orienting marks: a wide 12:00 accent bar,
-            // asymmetric right twin lines and a left single line.
-            d.DrawLine(Stroke(accent,6),new Point(268,80),new Point(340,80));
-            d.DrawLine(Stroke(accent,2.5,186),new Point(281,98),new Point(327,98));
-            d.DrawLine(Stroke(accent,3.2,230),new Point(112,288),new Point(123,307));
-            d.DrawLine(Stroke(ready,2.7,220),new Point(491,270),new Point(505,285));
-            d.DrawLine(Stroke(ready,2,185),new Point(486,277),new Point(500,292));
+            // Author the badge in the asset's native 800 × 800 coordinates. All four
+            // edges are solid #202A34, clear of the lower stripe, screws and frame.
+            dc.PushTransform(new ScaleTransform(608.0 / 800, 608.0 / 800));
+            dc.DrawImage(original, new Rect(0, 0, 800, 800));
+            // Mask the two small contrast inlays only. The bitmap, leather texture,
+            // screws, silhouette, spokes, lighting and pivot stay exactly as shipped.
+            var accent = Colorset.Brush(inlay);
+            var hub = Colorset.Brush("#202A34");
+            dc.DrawGeometry(Colorset.Brush("#0C1015"), null, Geometry.Parse("M366 159H436L422 194H380Z"));
+            dc.DrawGeometry(accent, null, Geometry.Parse("M376 160H426L417 182H385Z"));
+            dc.DrawLine(new Pen(Colorset.Brush("#70FFFFFF"), 2), new Point(379, 163), new Point(423, 163));
+            dc.DrawRectangle(hub, null, new Rect(345, 374, 110, 79));
+            dc.DrawGeometry(Colorset.Brush("#53606B"), null, Geometry.Parse("M360 442H445L439 448H354Z"));
+            dc.DrawGeometry(accent, null, Geometry.Parse("M360 442H388L382 448H354Z"));
+            var mark = new FormattedText("P2W", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+                new Typeface("Bahnschrift"), 46, accent, 1);
+            dc.DrawText(mark, new Point(400 - mark.Width / 2, 404 - mark.Height / 2));
+            dc.Pop();
         }
-        drawing.Freeze();Artwork.Add(theme.Key,drawing);return drawing;
+        if (wheel.CanFreeze) wheel.Freeze();
+        return wheel;
     }
     // Finite, deterministic contour assembly. The drawing is already rotated
     // by the true entity transform; particles never drive that transform.
@@ -118,7 +124,7 @@ internal static class WheelArtwork
             for(int i=0;i<points.Length;i++)points[i]=CockpitPolish.Tint(i>5?ink:a,(byte)(i*30));
             paint=(points,Stroke(a,3.8,231),Stroke(a,10,38));RevealPaint.Add(theme.Key,paint);
         }
-        // Two guided fronts from the unique top position trace the real D edge,
+        // Two guided fronts from the unique top position trace the original wheel edge,
         // then close at the bottom. Cache all partial geometries up front.
         double progress=Math.Clamp((p-.09)/.75,0,1);
         int index=Math.Clamp((int)Math.Round(progress*Count/2),0,Count/2);
@@ -141,7 +147,7 @@ internal static class WheelArtwork
             // Sources start just outside the wheel edge but never outside the
             // dial; all points converge to actual cached contour positions.
             var normal=v;normal.Normalize();
-            var start=c+normal*Math.Min(250,v.Length+17+(i%4)*8);
+            var start=c+normal*Math.Min(269,v.Length+17+(i%4)*8);
             var point=start+(target-start)*smooth;
             double intensity=Math.Sin(Math.PI*q)*.82+Math.Max(0,1-Math.Abs(q-.92)*7)*.90;
             intensity*=Math.Min(1,(1-p)*5);

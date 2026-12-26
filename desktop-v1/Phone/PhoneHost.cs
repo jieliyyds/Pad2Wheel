@@ -568,12 +568,15 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
             bool wantsHaptic = steering && haptic.Enabled && hold == 0;
             var race = demand?.Read(RaceEnabled, wantsHaptic, haptic.Id);
             long now = Stopwatch.GetTimestamp();
-            var phoneMotion = wantsHaptic ? Input.Diagnostic : null;
-            var phoneEffect = steering && phoneMotion is { } current && current.At >= feedback.Gate &&
-                Frame.Seconds(now, current.At) is >= 0 and < .20 ? demand?.Haptics(view, now) ?? default : default;
+            var phoneMotion = steering && raceHub != null ? Input.Diagnostic : null;
+            bool phoneMotionFresh = phoneMotion is { } current && current.At >= feedback.Gate &&
+                Frame.Seconds(now, current.At) is >= 0 and < .20;
+            bool phoneEligible = hold == 0 && phoneMotionFresh && RaceHub.PhoneHapticSafe(view, now);
+            var phoneEffect = wantsHaptic && phoneMotionFresh ? demand?.Haptics(view, now) ?? default : default;
             var haptics = steering && raceHub != null ? new
             {
-                request = haptic.Id, enabled = wantsHaptic, ready = wantsHaptic && phoneEffect.Ready, revoked = phoneEffect.Revoked,
+                request = haptic.Id, enabled = wantsHaptic, eligible = phoneEligible, source = demand?.HapticSource ?? "off",
+                ready = phoneEligible && wantsHaptic && phoneEffect.Ready, revoked = phoneEffect.Revoked, resumable = phoneEffect.Resumable,
                 seq = phoneEffect.Event?.Sequence, kind = phoneEffect.Event?.Kind,
                 ageMs = phoneEffect.Event != null ? (int?)phoneEffect.AgeMs : null
             } : null;

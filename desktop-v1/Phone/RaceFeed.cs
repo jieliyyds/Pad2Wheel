@@ -225,7 +225,7 @@ internal sealed class RumbleEffects
 // One latest, ephemeral event. Sequence and subscription generation never
 // belong to the IMU/touch input protocol. No queue or replay.
 internal sealed record PhoneHapticEvent(long Generation, long Sequence, string Kind, long At);
-internal readonly record struct PhoneHapticStatus(bool Ready, PhoneHapticEvent Event, int AgeMs, bool Revoked = false);
+internal readonly record struct PhoneHapticStatus(bool Ready, PhoneHapticEvent Event, int AgeMs, bool Revoked = false, bool Resumable = false);
 
 // The physical target must match the slot already bound by the input mixer.
 internal sealed class RaceHub(int port = RaceFeed.Port, Func<int> soleSlot = null, Func<uint,ushort,uint> motor = null,
@@ -290,11 +290,12 @@ internal sealed class RaceHub(int port = RaceFeed.Port, Func<int> soleSlot = nul
             }
             return enabled ? hub.status : null;
         }
+        internal string HapticSource => haptics ? hub.status.State : "off";
         internal PhoneHapticStatus Haptics(Telemetry view, long now)
         {
             if (!haptics) return default;
-            if (generation == 0 || generation != Volatile.Read(ref hub.hapticGeneration) ||
-                generation == Volatile.Read(ref hub.hapticRevokedGeneration)) return new(false, null, 0, true);
+            if (generation == 0 || generation != Volatile.Read(ref hub.hapticGeneration)) return new(false, null, 0, true);
+            if (generation == Volatile.Read(ref hub.hapticRevokedGeneration)) return new(false, null, 0, true, true);
             if (generation != Volatile.Read(ref hub.hapticReadyGeneration) || !PhoneHapticSafe(view, now)) return default;
             var evt = hub.latestHaptic;
             if (evt == null || evt.Generation != generation || now < evt.At ||
