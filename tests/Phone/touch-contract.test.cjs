@@ -120,9 +120,15 @@ async function fixture({dashboard=false,pedals=true,buttons=true}={}){
   assert.equal(f.closed.at(-1),4211);assert.equal(fields['touch-cockpit'].hidden,true);
   await f.connect();values(0,0,0);assert.equal(f.last()[2],1);
   pointer(19,'touch-gas');values(255,0,0);f.events.get('blur')();values(0,0,0);assert.equal(f.closed.at(-1),4201);
-  await f.connect();pointer(20,'touch-gas');values(255,0,0);f.ctx.innerWidth=390;f.ctx.innerHeight=844;f.events.get('resize')();values(0,0,0);assert.equal(f.closed.at(-1),4210);
+  await f.connect();pointer(20,'touch-gas');values(255,0,0);f.ctx.innerWidth=390;f.ctx.innerHeight=844;
+  status();values(0,0,0); // Status before resize must clear, but still remember old driving layout.
+  f.events.get('resize')();assert.equal(f.closed.at(-1),4210);
   await f.connect();values(0,0,0);assert.equal(fields['touch-cockpit'].dataset.ready,'false');
-  f.ctx.innerWidth=844;f.ctx.innerHeight=390;f.events.get('resize')();status();pointer(21,'touch-gas');values(255,0,0);
+  f.ctx.innerWidth=844;f.ctx.innerHeight=390;const beforeRotate=f.closed.length;
+  status();assert.equal(fields['touch-cockpit'].dataset.ready,'false');
+  pointer(21,'touch-gas');values(0,0,0); // Geometry updated, resize not consumed yet.
+  f.events.get('resize')();assert.equal(f.closed.length,beforeRotate,'first portrait-to-landscape must not disconnect');
+  status();pointer(22,'touch-gas');values(255,0,0);
   f.hidden();values(0,0,0);assert.equal(f.closed.at(-1),4201);
   assert.equal(f.classes.has('touch-driving'),false);
   f.verifySequence();

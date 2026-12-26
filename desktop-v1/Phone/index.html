@@ -506,12 +506,14 @@ window.addEventListener('resize',()=>{
 // latched edge. The host independently applies its 250 ms freshness watchdog.
 const TOUCH_KEYS={'touch-shift-up':2,'touch-shift-down':4,'touch-handbrake':1,'touch-menu':64};
 const TOUCH_MASK=0x47,TOUCH_PULSE_MS=60;
-let touchSeq=0,touchTimer=0,touchPulseTimer=0,touchReady=false,touchWasLive=false;
+let touchSeq=0,touchTimer=0,touchPulseTimer=0,touchReady=false,touchWasLive=false,touchLayoutReady=false;
 let touchWidth=0,touchHeight=0,touchAnalog=false,touchInitialSent=false;
 let touchContacts=new Map(),touchPulses=new Map();
 const touchLandscape=()=>innerWidth>innerHeight && innerWidth>440;
+const touchGeometryChanged=(w=innerWidth,h=innerHeight)=>
+  (touchWidth>touchHeight)!==(w>h) || Math.abs(w-touchWidth)>24 || Math.abs(h-touchHeight)>24;
 function touchPermitted(kind){
-  return touch && active && touchReady && !syncSince && touchLandscape() &&
+  return touch && active && touchReady && !syncSince && touchLandscape() && !touchGeometryChanged() &&
     !document.hidden && performance.now()-lastStatus<250 &&
     (kind==='key'?touchButtons:touchPedals);
 }
@@ -539,10 +541,11 @@ function touchRender(values=touchValues()){
     const b=$(id);b.disabled=!touchPermitted('key');b.dataset.down=String((values.keys&mask)!==0);
     b.setAttribute('aria-pressed',b.dataset.down);
   }
-  $('touch-cockpit').dataset.ready=String(touchReady&&touchLandscape());
+  const visibleReady=touchReady&&touchLandscape()&&!touchGeometryChanged();
+  $('touch-cockpit').dataset.ready=String(visibleReady);
   $('touch-center').textContent=$('center').textContent;
-  $('touch-center').disabled=$('center').disabled || !!(values.gas||values.brake||values.keys) || !touchLandscape();
-  $('touch-badge').textContent=touchReady&&touchLandscape()?(touchWasLive?'输出中':'已就绪'):'未就绪';
+  $('touch-center').disabled=$('center').disabled || !!(values.gas||values.brake||values.keys) || !touchLandscape() || touchGeometryChanged();
+  $('touch-badge').textContent=visibleReady?(touchWasLive?'输出中':'已就绪'):'未就绪';
 }
 function touchDropContacts(){
   const contacts=Array.from(touchContacts.values());
@@ -570,7 +573,7 @@ function touchFail(){
 }
 function touchSendCurrent(){
   if(!touch||!active||!echo)return;
-  if(!touchReady||syncSince||document.hidden||!touchLandscape()||performance.now()-lastStatus>=250){
+  if(!touchReady||syncSince||document.hidden||!touchLandscape()||touchGeometryChanged()||performance.now()-lastStatus>=250){
     touchReady=false;touchDropContacts();
   }
   let values=touchValues();
@@ -594,8 +597,8 @@ function stopTouch(){
   touchTimer=0;touchReady=false;touchDropContacts();
   // Reset always closes the socket; attempt release without recursive reset.
   if(active&&echo)touchSend({gas:0,brake:0,keys:0});
-  touchSeq=0;touchInitialSent=false;touchWasLive=false;
-  $('touch-cockpit').hidden=true;document.documentElement.classList.remove('touch-driving');
+  touchSeq=0;touchInitialSent=false;touchWasLive=false;touchLayoutReady=false;
+  $('touch-cockpit').dataset.ready='false';$('touch-cockpit').hidden=true;document.documentElement.classList.remove('touch-driving');
   touch=false;touchPedals=false;touchButtons=false;touchHandheldRange=0;
 }
 function setTouchStyle(analog){
@@ -606,7 +609,7 @@ function setTouchStyle(analog){
 }
 function startTouch(){
   if(!touch)return;
-  touchSeq=0;touchInitialSent=false;touchReady=false;touchWasLive=false;
+  touchSeq=0;touchInitialSent=false;touchReady=false;touchWasLive=false;touchLayoutReady=false;
   touchWidth=innerWidth;touchHeight=innerHeight;touchDropContacts();
   $('touch-cockpit').hidden=false;document.documentElement.classList.add('touch-driving');
   $('touch-style').hidden=!touchPedals;$('touch-range').hidden=touchHandheldRange!==180;
@@ -620,10 +623,12 @@ function startTouch(){
 function resizeTouch(){
   if(!touch||!active)return;
   const w=innerWidth,h=innerHeight;
-  const changed=(touchWidth>touchHeight)!==(w>h) || Math.abs(w-touchWidth)>24 || Math.abs(h-touchHeight)>24;
-  if(!changed)return;
-  const wasReady=touchReady||touchContacts.size>0||touchPulses.size>0;
-  touchWidth=w;touchHeight=h;
+  if(!touchGeometryChanged(w,h))return;
+  // A server status may arrive after geometry changed but BEFORE resize.
+  // The safety decision belongs to the previously acknowledged layout,
+  // not the newly measured viewport's prematurely computed readiness.
+  const wasReady=touchLayoutReady||touchContacts.size>0||touchPulses.size>0;
+  touchWidth=w;touchHeight=h;touchLayoutReady=false;
   if(wasReady){
     reset('屏幕方向或尺寸变化，触控已停止。请横持手机、重新连接并回中。',4210);return;
   }
@@ -633,7 +638,11 @@ function touchStatus(m){
   if(!touch||!active)return;
   const live=m.live===true,drop=touchWasLive&&!live;
   const allowed=m.ready===true&&m.fresh===true&&m.stage===4&&m.running!==false&&!syncSince&&!document.hidden;
-  const next=allowed&&touchLandscape();
+  const layoutCurrent=!touchGeometryChanged();
+  const next=allowed&&touchLandscape()&&layoutCurrent;
+  // Never re-arm a different set of touch targets until resize has consumed
+  // the geometry change. Preserve the old-layout state for its safety gate.
+  if(layoutCurrent)touchLayoutReady=next;
   if(drop||(touchReady&&!next)){
     clearTouchInput();if(!active||!touch)return;
   }
@@ -651,6 +660,7 @@ function updateTouchDisplay(m,pose){
   if(v!=null){const half=touchHandheldRange===180?90:450;$('touch-needle').style.left=(50+50*Math.max(-1,Math.min(1,v/half)))+'%';}
   let status=$('msg').textContent;
   if(!touchLandscape())status='请横持手机';
+  else if(touchGeometryChanged())status='正在调整控制区 · 请松开触控';
   else if(!m.fresh&&!pending)status=m.running===false?'请在电脑首页启动':'等待传感器 · 请停稳';
   else if(m.ready===true&&m.stage===4&&!pending&&!(notice&&performance.now()<showUntil))status=m.live?'转向及触控已就绪':'已就绪 · 可在游戏中绑定';
   $('touch-status').textContent=status;

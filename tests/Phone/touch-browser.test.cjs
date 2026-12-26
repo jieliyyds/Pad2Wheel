@@ -107,6 +107,23 @@ async function fixture(browser,opts={}){
     await waitValues(255,255,0);
     await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
     await waitValues(0,0,0);
+    // Actual trusted CDP pointers: inject a capture failure on gas while a
+    // different real finger holds brake. A refused capture must not latch.
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{...a,id:11}]});
+    await waitValues(0,255,0);
+    await p.evaluate(()=>{
+      window.captureFailed=false;
+      document.querySelector('#touch-gas').setPointerCapture=()=>{window.captureFailed=true;throw Error('fixture denied capture')};
+    });
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{...a,id:11},{...b,id:12}]});
+    await p.waitForFunction(()=>captureFailed===true);
+    await waitValues(0,0,0);
+    const afterFailedCapture=await p.evaluate(()=>framesSent.length);
+    await p.waitForTimeout(130);
+    assert.ok(await p.evaluate(n=>framesSent.slice(n).length>=2&&framesSent.slice(n).every(x=>x.p.slice(3).join(',')==='0,0,0'),afterFailedCapture),'capture failure keeps every control neutral while fingers are still held');
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    await p.evaluate(()=>delete document.querySelector('#touch-gas').setPointerCapture);
+    await p.waitForFunction(()=>document.querySelector('#touch-cockpit').dataset.ready==='true'&&!document.querySelector('#touch-cockpit').hidden);
     // Three-finger chord; releasing one never changes another input.
     await pointer(101,'#touch-gas');await pointer(102,'#touch-brake');await pointer(103,'#touch-shift-up');
     await waitValues(255,255,2);
@@ -176,8 +193,10 @@ async function fixture(browser,opts={}){
     await p.setViewportSize({width:390,height:844});await p.waitForSelector('#join:not([hidden])');
     await waitValues(0,0,0);
     await f.connect();assert.equal(await p.locator('#touch-rotate').isVisible(),true);
+    const closesBeforeLandscape=await p.evaluate(()=>closes.length);
     await p.setViewportSize({width:844,height:390});
-    await p.waitForFunction(()=>document.querySelector('#touch-cockpit').dataset.ready==='true');
+    await p.waitForFunction(()=>document.querySelector('#touch-cockpit').dataset.ready==='true'&&!document.querySelector('#touch-cockpit').hidden);
+    assert.equal(await p.evaluate(()=>closes.length),closesBeforeLandscape,'first portrait-to-landscape does not reconnect');
     await pointer(503,'#touch-gas');await waitValues(255,0,0);
     await p.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
     await p.waitForSelector('#join:not([hidden])');await waitValues(0,0,0);
@@ -188,7 +207,7 @@ async function fixture(browser,opts={}){
     for(const [width,height] of [[844,390],[667,375],[568,320],[640,280],[740,320],[1024,768],[896,414],[812,375]]){
       await g.status({ready:false,stage:3});await q.setViewportSize({width,height});
       await g.status({ready:true,stage:4});
-      await q.waitForFunction(()=>document.querySelector('#touch-cockpit').dataset.ready==='true');
+      await q.waitForFunction(()=>document.querySelector('#touch-cockpit').dataset.ready==='true'&&!document.querySelector('#touch-cockpit').hidden);
       const errors=await q.evaluate(()=>{
         const ids=['touch-cockpit','touch-top','touch-brake','touch-gas','touch-angle','touch-status','touch-shift-up','touch-shift-down','touch-handbrake','touch-menu','touch-center','touch-style','touch-diag'];
         const errors=[];
