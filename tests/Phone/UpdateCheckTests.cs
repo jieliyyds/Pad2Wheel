@@ -146,13 +146,13 @@ internal static partial class Verification
         await Backup("1.3.1",UpdateState.NoStableRelease,Tagged("v2.0.0-beta.1"));
         await Backup("1.3.1",UpdateState.NoStableRelease,()=>Simulate(HttpStatusCode.NotFound),()=>Simulate(HttpStatusCode.OK,"[]"));
         await Backup("1.3.1",UpdateState.NoStableRelease,()=>Simulate(HttpStatusCode.NotFound),
-            ()=>Simulate(HttpStatusCode.OK,"[{"tag_name":"v2.0.0-beta.1","draft":false,"prerelease":true}]"));
+            ()=>Simulate(HttpStatusCode.OK,"""[{"tag_name":"v2.0.0-beta.1","draft":false,"prerelease":true}]"""));
         foreach(var list in new[]
         {
-            "not-json","{}","[null]","[{"tag_name":"v2.0.0"}]",
-            "[{"tag_name":"v2.0.0","draft":false,"prerelease":false}]",
-            "[{"tag_name":"v2.0.0-beta.1","draft":false,"prerelease":true,"draft":true}]",
-            "[{"tag_name":"v2.0.0-beta.1","draft":false,"prerelease":true},{}]"
+            "not-json","{}","[null]","""[{"tag_name":"v2.0.0"}]""",
+            """[{"tag_name":"v2.0.0","draft":false,"prerelease":false}]""",
+            """[{"tag_name":"v2.0.0-beta.1","draft":false,"prerelease":true,"draft":true}]""",
+            """[{"tag_name":"v2.0.0-beta.1","draft":false,"prerelease":true},{}]"""
         })
             await Backup("1.3.1",UpdateState.Unavailable,()=>Simulate(HttpStatusCode.NotFound),()=>Simulate(HttpStatusCode.OK,list));
         await Backup("1.3.1",UpdateState.Unavailable,()=>Simulate(HttpStatusCode.NotFound),()=>Simulate(HttpStatusCode.OK,"[]","text/html"));
