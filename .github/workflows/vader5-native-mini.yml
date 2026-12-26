@@ -37,7 +37,7 @@ jobs:
           @{
             source_commit=(git rev-parse HEAD).Trim(); tree=(git rev-parse 'HEAD^{tree}').Trim(); file=$file.Name
             bytes=$file.Length; sha256=$hash; hardware_verified=$false; publication=$false
-            selftest='PASS 22 policy/decoder groups; native Windows no-device gate; exact three read query types; architecture, identity, CRC, tail-zero, topology, analog, static gravity, gap, phase duration'
+            selftest='PASS 23 policy/decoder groups; native Windows no-device gate; exact three read query types; architecture, identity, CRC, tail-zero, topology, analog, static gravity, gap, phase duration and held-drop evidence'
           } | ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath artifacts/source-identity.json
       - name: Upload exact tested standalone diagnostic
         uses: actions/upload-artifact@v4
