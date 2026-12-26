@@ -221,10 +221,15 @@ async function fixture(browser,opts={}){
       await z.waitValues(0,0,0);assert.deepEqual(z.errors,[]);await z.page.close();
     }
     // Real layout measurement at small and large screens, normal and analog.
-    const g=await fixture(browser,{dashboard:true}),q=g.page;
+    // Each starts a fresh intended-size pairing. Do not reuse an already
+    // centered socket and fake an instantaneous recenter before resize has
+    // been acknowledged; the genuine orientation tests above exercise that
+    // safety interlock separately.
+    let g;
     for(const [width,height] of [[844,390],[667,375],[568,320],[640,280],[740,320],[1024,768],[896,414],[812,375]]){
-      await g.status({ready:false,stage:3,live:false});await q.setViewportSize({width,height});
-      await g.status({ready:true,stage:4,live:true});
+      if(g){assert.deepEqual(g.errors,[]);await g.page.close()}
+      g=await fixture(browser,{dashboard:true,viewport:{width,height}});
+      const q=g.page;
       await q.waitForFunction(()=>document.querySelector('#touch-cockpit').dataset.ready==='true'&&!document.querySelector('#touch-cockpit').hidden);
       const errors=await q.evaluate(()=>{
         const ids=['touch-cockpit','touch-top','touch-brake','touch-gas','touch-angle','touch-status','touch-shift-up','touch-shift-down','touch-handbrake','touch-menu','touch-center','touch-style','touch-diag'];
@@ -244,6 +249,7 @@ async function fixture(browser,opts={}){
       assert.deepEqual(errors,[],width+'x'+height+' '+errors);
       if(process.env.PHONE_TOUCH_SHOTS)await q.screenshot({path:process.env.PHONE_TOUCH_SHOTS+'/touch-'+width+'x'+height+'.png'});
     }
+    const q=g.page;
     await g.status({race:{state:'live',kmh:184,rpm:6870,limit:8050,gear:5}});
     assert.equal(await q.locator('#touch-diag').textContent(),'184 KM/H · 5 档');
     await g.status({race:{state:'stale'}});
