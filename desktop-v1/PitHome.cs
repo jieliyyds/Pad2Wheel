@@ -72,11 +72,11 @@ internal sealed partial class MainWindow
     {
         string data = role switch
         {
-            Role.Pedals => "M3 20L6 6H12L9 20Z M14 20L17 3H22L19 20Z M7 9H9 M6 12H8 M5 15H7 M18 7H19 M17 11H18",
+            Role.Pedals => "M5 4V20 M10 9V20 M15 4V20 M20 13V20",
             Role.Buttons => "M10 5A2 2 0 1 0 14 5A2 2 0 1 0 10 5 M10 19A2 2 0 1 0 14 19A2 2 0 1 0 10 19 M3 12A2 2 0 1 0 7 12A2 2 0 1 0 3 12 M17 12A2 2 0 1 0 21 12A2 2 0 1 0 17 12",
             Role.Auxiliary => "M5 4V20 M12 4V20 M19 4V12H5 M3 4H7 M10 4H14 M17 4H21",
             Role.Dashboard => "M2 5H22V19H2Z M6 15A6 6 0 0 1 18 15 M12 15L15 11",
-            _ => "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12 M10 12H2 M14 12H22 M12 14V22 M14 12A2 2 0 1 1 10 12A2 2 0 1 1 14 12"
+            _ => "M4 18A10 10 0 1 1 20 18 M12 2V6 M12 8L17 13 M12 13A1 1 0 1 1 12.01 13"
         };
         return new Border
         {
@@ -194,7 +194,7 @@ internal sealed partial class MainWindow
         }
         gauge = new Gauge(colors) { Range = Map.PhoneHandheld ? GameProfile.PhoneHandheldRange : Current.Range };
         Add(stage, gauge, 324.5, 147, 396, 396);
-        cockpitCeremony=new MotionInk();
+        cockpitCeremony=new MotionInk{DialDiameter=396};
         Add(stage,cockpitCeremony,264.5,115,516,460);
         reflow += extra =>
         {
@@ -202,15 +202,23 @@ internal sealed partial class MainWindow
             gauge.Width = gauge.Height = size;
             Canvas.SetLeft(gauge, (1045 - size) * .5);
             Canvas.SetTop(gauge, (690 + extra - size) * .5);
-            cockpitCeremony.Width=size+120;cockpitCeremony.Height=size+64;
+            cockpitCeremony.Width=size+120;cockpitCeremony.Height=size+64;cockpitCeremony.DialDiameter=size;
             Canvas.SetLeft(cockpitCeremony,(1045-size-120)*.5);
             Canvas.SetTop(cockpitCeremony,(690+extra-size)*.5-32);
         };
-        angleCaption = Text("", 15, colors.Muted, align: TextAlignment.Center);
-        Add(stage, angleCaption, 312.5, 88, 420, 23);
-        angle = Text("—", 43, colors.Ink, true, true, TextAlignment.Center);
-        angle.TextWrapping = TextWrapping.NoWrap;
-        Add(stage, angle, 332.5, 105, 380, 53);
+        // Keep the existing real data TextBlocks, placing them in the abstract
+        // dial's negative space. Reflow stays centered at every supported DPI.
+        angleCaption=Text("",15,colors.Muted,align:TextAlignment.Center);
+        Add(stage,angleCaption,312.5,380,420,32);
+        angle=Text("—",64,colors.Ink,true,true,TextAlignment.Center);
+        angle.FontFamily=new FontFamily("Segoe UI Variable Display, Segoe UI");
+        angle.TextWrapping=TextWrapping.NoWrap;
+        Add(stage,angle,332.5,300,380,79);
+        reflow+=extra=>
+        {
+            Canvas.SetTop(angle,(690+extra)*.5-45);
+            Canvas.SetTop(angleCaption,(690+extra)*.5+35);
+        };
         Add(stage, statusStrip = new Border
         {
             Background = colors.Recess,
@@ -297,8 +305,8 @@ internal sealed partial class MainWindow
         {
             bool changed=lastHomeVisualState!=null;
             lastHomeVisualState=status;
-            homeStatusGlow.Background=CockpitPolish.Tint(color,26);
-            homeStatusGlow.BorderBrush=CockpitPolish.Tint(color,134);
+            homeStatusGlow.Background=Brushes.Transparent;
+            homeStatusGlow.BorderBrush=CockpitPolish.Tint(colors.Accent,124);
             CockpitPolish.Pulse(homeStatusGlow,changed && s.Running && s.Fresh && CanAnimateCockpit(),480,.62);
         }
         var guidance = OnboardingProgress.Read(s,inputReport.Current,Current,false,RoutingCleanupUnconfirmed);
@@ -331,8 +339,8 @@ internal sealed partial class MainWindow
                 visual.icon.Background=neutral||SystemParameters.HighContrast?CockpitPolish.Finish(colors.Recess):CockpitPolish.Tint(signalColor,26);
                 visual.icon.BorderBrush=neutral?colors.Edge:SystemParameters.HighContrast?signalColor:CockpitPolish.Tint(signalColor,112);
                 if(visual.icon.Child is System.Windows.Shapes.Path path)path.Stroke=neutral?colors.Ink:signalColor;
-                visual.glow.Background=CockpitPolish.Tint(signalColor,40);
-                visual.glow.BorderBrush=CockpitPolish.Tint(signalColor,190);
+                visual.glow.Background=Brushes.Transparent;
+                visual.glow.BorderBrush=CockpitPolish.Tint(colors.Ready,155);
                 // Initial paints and unavailable channels are static; only an observed recovery lights this rim.
                 CockpitPolish.Pulse(visual.glow,previous!=null && state.Tone=="good" && CanAnimateCockpit(),410,.62);
             }

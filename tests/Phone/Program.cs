@@ -53,11 +53,12 @@ namespace G7Pro
 
         static async Task Main(string[] args)
         {
-            if (args is ["--browser-fixture" or "--browser-fixture-steering-only"])
+            if (args is ["--browser-fixture" or "--browser-fixture-steering-only" or "--browser-fixture-theme-touch"])
             {
-                await BrowserFixture(dashboard: args[0] == "--browser-fixture");
+                await BrowserFixture(dashboard: args[0] == "--browser-fixture", touch: args[0] == "--browser-fixture-theme-touch");
                 return;
             }
+            if (args is ["--phone-haptics"]) { await TestPhoneHaptics(); return; }
             if (args is ["--phone-wss-race"]) { await TestWssRace(); return; }
             if (args is ["--phone-full-controls"]) { TestPhoneControls([]); await TestFullPhoneWss(); return; }
             if (args is ["--phone-steering-only"])
@@ -199,6 +200,8 @@ namespace G7Pro
                 using (var other = await Connect(key)) Require(await Read(other) == "", "second simultaneous client refused");
                 var dashboard = JsonDocument.Parse(await Read(conn)).RootElement;
                 Require(auth.GetProperty("dashboard").GetBoolean() == showDashboard, "independent dashboard capability");
+                Require(auth.GetProperty("theme").GetString()=="apex-dark"&&dashboard.GetProperty("theme").GetString()=="apex-dark",
+                    "auth and initial status carry the actual default visual palette, including the legacy modes");
                 if (!steering)
                 {
                     Require(host.Connected && !dashboard.GetProperty("running").GetBoolean() &&
@@ -234,8 +237,9 @@ namespace G7Pro
                             WebSocketMessageType.Text, true, ct);
                         dashboard = JsonDocument.Parse(await Read(conn)).RootElement;
                     } while (dashboard.GetProperty("steeringState").GetString() != "centered");
-                    Require(dashboard.EnumerateObject().Count() == 3 && dashboard.GetProperty("running").GetBoolean(),
-                        "current-session recenter visible without leaking dashboard telemetry");
+                    Require(dashboard.EnumerateObject().Select(x=>x.Name).Order().SequenceEqual(new[]{"echo","running","steeringState","theme"}) &&
+                        dashboard.GetProperty("running").GetBoolean(),
+                        "current-session recenter and fixed palette visible without leaking dashboard telemetry");
                 }
                 long stamp = dashboard.GetProperty("echo").GetInt64();
                 async Task Send(string text) => await conn.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, true, ct);

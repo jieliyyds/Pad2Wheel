@@ -21,6 +21,7 @@ public sealed class MotionInk : FrameworkElement
     internal Scene CurrentScene => scene;
     internal int Starts { get; private set; }
     internal bool InFlight => scene != Scene.None && Phase < 1;
+    internal double DialDiameter {get;set;}
 
     public MotionInk()
     {
@@ -61,7 +62,7 @@ public sealed class MotionInk : FrameworkElement
         if (effect is Scene.None or Scene.Hint || brush is not SolidColorBrush solid) return;
         Clear();
         scene=effect; hue=solid.Color;
-        Start(effect switch { Scene.Scan => 1680, Scene.Receipt => 960, _ => 1160 });
+        Start(effect switch { Scene.Scan => 1000, Scene.Link=>680,Scene.Center=>620,Scene.Live=>740,Scene.Receipt=>650,_=>620 });
     }
 
     private void Start(int ms)
@@ -116,6 +117,32 @@ public sealed class MotionInk : FrameworkElement
                     false,SweepDirection.Clockwise,true,false);
         }
         path.Freeze(); dc.DrawGeometry(null,stroke,path);
+    }
+
+    // A single smooth luminous band, bounded by the dial's actual fixed
+    // scale. It is a presentation event (confirmed milestone), not a sensor.
+    private void Wave(DrawingContext d,Point c,double radius,double a,double extent,double progress,double alpha,double unit,bool backwards=false)
+    {
+        double head=Math.Clamp(progress,0,1)*extent;
+        double tail=Math.Min(head,1.02);
+        if(tail<=.001||alpha<=0)return;
+        for(int i=0;i<6;i++)
+        {
+            double u=head-tail+tail*i/6,v=head-tail+tail*(i+1)/6;
+            double strength=(i+1)/6d,start=backwards?a-v:a+u;
+            Arc(d,c,radius,start,v-u,Pen(13*unit,alpha*.10*strength));
+            Arc(d,c,radius,start,v-u,Pen((1.5+2.8*strength)*unit,alpha*strength,true));
+        }
+        double point=backwards?a-head:a+head;
+        d.DrawEllipse(Brush(alpha*.95,true),null,Polar(c,radius,point),2.4*unit,2.4*unit);
+    }
+
+    // Used only in the synthetic WPF specimen sequence; normal presentation
+    // uses the native finite animation clocks and actual milestone gate.
+    internal void VerificationFrame(Scene effect,Brush brush,double phase)
+    {
+        if(brush is not SolidColorBrush solid)throw new ArgumentException(nameof(brush));
+        Clear();scene=effect;hue=solid.Color;SetValue(PhaseProperty,Math.Clamp(phase,0,1));InvalidateVisual();
     }
 
     protected override void OnRender(DrawingContext dc)
@@ -176,67 +203,75 @@ public sealed class MotionInk : FrameworkElement
             dc.DrawRectangle(sweep,null,new Rect(x,2,band,h-4));dc.Pop();
             return;
         }
-        // A short "system online" / centered / output burst outside the gauge.
-        // It is independent of the exact dial/marker and never simulates a turn.
+        // APEX spectrum, no physical metal/rim/perspective, no full-screen
+        // flashes or animated text, and no celebration of unavailable input.
         var center=new Point(w/2,h/2);
-        double radius=Math.Min(w,h)/2-7, ease=Out(p);
+        double diameter=DialDiameter>0?DialDiameter:Math.Min(w,h)*.86;
+        double r=diameter*273/608;
+        double unit=Math.Clamp(diameter/396,.34,1.7);
+        double fill=p*p*(3-2*p), alpha=Math.Min(1,p*9)*Math.Min(1,(1-p)*4.6);
+        const double top=-Math.PI/2,swing=2*Math.PI/3;
         if(scene==Scene.Scan)
         {
-            // Original projected particle orbit, visual inspiration from a
-            // rotating dotted sphere. It only means "waiting for real input"
-            // (not progress, not data sampling, never a fake connection).
-            double fade=Math.Min(1,p*7)*Math.Pow(1-p,.65);
-            double t=p*Math.PI*1.35;
-            for(int lane=0;lane<3;lane++)
-            {
-                for(int i=0;i<18;i++)
-                {
-                    double a=i*Math.PI*2/18+t*(lane==1?-1:1)+lane*.19;
-                    double z=Math.Sin(a),x=Math.Cos(a);
-                    double rr=radius*(.81+lane*.068);
-                    double depth=.5+.5*z;
-                    Point point=new(center.X+x*rr,center.Y+Math.Sin(a+lane*.32)*rr*(.75+lane*.095));
-                    dc.DrawEllipse(Brush((.24+.60*depth)*fade,lane==2),null,point,
-                        1.2+2.0*depth,1.2+2.0*depth);
-                }
-            }
-            Arc(dc,center,radius*.98,-Math.PI/2+t,.62,Pen(4,.8*fade,true));
+            // Quiet, short search glints. They indicate waiting, not progress.
+            Wave(dc,center,r,top-swing,1.16,fill,alpha,unit);
+            Wave(dc,center,r,top+swing,1.16,fill,alpha,unit,true);
             return;
         }
-        double fadeIn=Math.Min(1,p*9), fadeOut=Math.Pow(1-p,.65);
-        double alpha=fadeIn*fadeOut;
-        double r1=radius*(.80+.16*ease),r2=radius*(.89+.10*ease);
-        double phase=-Math.PI/2+ease*Math.PI*1.24;
-        dc.DrawEllipse(null,Pen(2.3,.38*alpha),center,r2,r2);
-        dc.DrawEllipse(null,Pen(7,.09*alpha,true),center,r1,r1);
-        int lanes=scene==Scene.Link?4:scene==Scene.Center?2:3;
-        for(int i=0;i<lanes;i++)
+        if(scene==Scene.Link)
         {
-            double a=phase+i*Math.PI*2/lanes;
-            double length=(scene==Scene.Center?1.25:1.02)*Math.PI/lanes;
-            Arc(dc,center,r2,a,length,Pen(10,.085*alpha));
-            Arc(dc,center,r2,a,length,Pen(3.6,.94*alpha,true));
-            Arc(dc,center,r1,a+.1,length*.76,Pen(1.6,.60*alpha));
+            // Confirmed source: a single arc of connected light sweeps across
+            // the 240-degree fixed scale and dissipates, never moves the pose.
+            Arc(dc,center,r,top-swing,2*swing*fill,Pen(1.8*unit,alpha*.24));
+            Wave(dc,center,r,top-swing,2*swing,fill,alpha,unit);
+            // Two short peripheral lanes emphasize the input endpoint without
+            // a physical latch, additional knob or clickable element.
+            foreach(double side in new[]{-1.0,1.0})
+            {
+                double at=side>0?.30:Math.PI-.30;
+                Point a=Polar(center,r+11*unit,at), b=Polar(center,r+27*unit,at);
+                Point tip=a+(b-a)*(1-fill);
+                dc.DrawLine(Pen(1.3*unit,alpha*.55,true),tip,b);
+                dc.DrawEllipse(Brush(alpha*.72,true),null,tip,2.1*unit,2.1*unit);
+            }
+            return;
         }
         if(scene==Scene.Center)
         {
-            // Four precision-lock brackets converge on the existing rim, not
-            // the pointer or any interactive element.
-            double q=radius*(.88+.1*(1-ease)),length=14+10*(1-ease);
-            foreach(double sx in new[]{-1.0,1.0})
-                foreach(double sy in new[]{-1.0,1.0})
-                {
-                    Point corner=new(center.X+sx*q*.73,center.Y+sy*q*.73);
-                    var mark=Pen(2.5,.9*alpha,true);
-                    dc.DrawLine(mark,corner,new Point(corner.X-sx*length,corner.Y));
-                    dc.DrawLine(mark,corner,new Point(corner.X,corner.Y-sy*length));
-                }
+            // Same visual vocabulary, distinct meaning: light converges on the
+            // real zero datum. The actual numeric angle is outside this layer.
+            double spread=(44*(1-fill)+3)*Math.PI/180;
+            foreach(double side in new[]{-1.0,1.0})
+            {
+                double a=top+side*spread;
+                dc.DrawLine(Pen(3.1*unit,alpha*.93,true),Polar(center,r-10*unit,a),Polar(center,r+7*unit,a));
+            }
+            double bloom=(18+39*fill)*Math.PI/180;
+            Arc(dc,center,r,top-bloom,2*bloom,Pen(12*unit,alpha*.09));
+            Arc(dc,center,r,top-bloom,2*bloom,Pen(2.1*unit,alpha*.57,true));
+            if(p>.44)
+            {
+                double reveal=(p-.44)/.56;
+                Wave(dc,center,r-17*unit,top,.84,reveal,alpha*.72,unit,true);
+                Wave(dc,center,r-17*unit,top,.84,reveal,alpha*.72,unit);
+            }
+            return;
         }
-        for(int i=0;i<16;i++)
+        if(scene==Scene.Live)
         {
-            double a=i*Math.PI/8+phase*.13;
-            double r=radius*(.87+.045*(i%3)+.075*ease);
-            dc.DrawLine(Pen(1.8,.65*alpha,true),Polar(center,r-3,a),Polar(center,r+3+7*(i%3==0?1:0)*alpha,a));
+            // Output authorisation: two directional traces leave the same datum,
+            // then reveal the lower endpoints. Palette stays coherent; no green
+            // success ring and no full-circle rainbow.
+            double spread=fill*swing;
+            Arc(dc,center,r,top-spread,2*spread,Pen(1.7*unit,alpha*.24));
+            Wave(dc,center,r,top,swing,fill,alpha,unit,true);
+            Wave(dc,center,r,top,swing,fill,alpha,unit);
+            if(p>.23)
+            {
+                double echo=Math.Clamp((p-.23)/.77,0,1);
+                Wave(dc,center,r-17*unit,top,swing,echo,alpha*.54,unit,false);
+                Wave(dc,center,r-17*unit,top,swing,echo,alpha*.54,unit,true);
+            }
         }
     }
 }

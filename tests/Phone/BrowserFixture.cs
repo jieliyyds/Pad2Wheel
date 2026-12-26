@@ -8,13 +8,14 @@ internal static partial class Verification
 {
     // Only for the browser integration test. The private pipe carries a fresh loopback
     // URL; no hardware, game profile, desktop controls or vJoy device is opened.
-    private static async Task BrowserFixture(bool dashboard = true)
+    private static async Task BrowserFixture(bool dashboard = true, bool touch = false)
     {
         var drive = new DriveSession(true);
         var mailbox = new CenterMailbox();
         Telemetry snapshot = new("fixture", 3, true);
         var host = new PhoneHost(new("test", IPAddress.Loopback, 8), true,
-            () => Volatile.Read(ref snapshot), mailbox.Submit, dashboard: dashboard, pedalsMapped: true);
+            () => Volatile.Read(ref snapshot), mailbox.Submit, dashboard: dashboard, pedalsMapped: true,
+            touchPedals: touch, touchButtons: touch, handheld: touch);
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(8));
         await host.StartAsync();
         try
@@ -31,6 +32,7 @@ internal static partial class Verification
                     var cmd = await read;
                     if (cmd is null or "quit") break;
                     if (cmd == "pc-center") localCenter = true;
+                    else if (cmd.StartsWith("theme ", StringComparison.Ordinal)) host.SetTheme(cmd[6..]);
                     else pad = new Pad { Buttons = cmd == "hold" ? 1u : 0u, Throttle = cmd == "accelerate" ? (byte)74 : (byte)0 };
                     read = Task.Run(() => Console.ReadLine());
                 }

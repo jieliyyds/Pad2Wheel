@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN"><meta charset="utf-8">
+<html lang="zh-CN" data-phone-theme="apex-dark"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0a0d10">
 <title>Pad2Wheel · 驾驶仪表</title>
@@ -25,6 +25,10 @@ button:focus-visible,input:focus-visible{outline:2px solid white;outline-offset:
 #cockpit{position:fixed;inset:0;overflow:hidden;isolation:isolate;display:grid;place-items:center;
 background:radial-gradient(ellipse at center,#202b31 0,#10171b 49%,#080b0e 78%)}
 #effect-scene{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:-1}
+.haptic-toggle{color:var(--ice);background:#1b252a;border:1px solid #46545d;border-radius:7px;min-width:58px;min-height:44px;font-size:12px;padding:4px 7px;white-space:nowrap}
+.haptic-toggle[aria-pressed=true]{color:var(--acid);border-color:var(--acid)}
+.haptic-toggle:disabled{opacity:.65;cursor:default}
+@media (orientation:portrait) and (max-width:430px){#haptic-toggle{position:absolute;right:0;top:calc(100% + 5px)}}
 #effect-choice{color:#e8f1f3;background:#1b252a;border:1px solid #46545d;border-radius:7px;min-width:58px;min-height:44px;font-size:12px;padding:4px 7px;white-space:nowrap}
 @media(max-width:430px){header{gap:5px}}
 #effect-picker{box-sizing:border-box;width:min(94vw,490px);max-height:90vh;max-height:90dvh;border:1px solid #50636a;border-radius:12px;padding:0;background:#12191d;color:var(--ice);overscroll-behavior:contain}
@@ -173,13 +177,21 @@ html.touch-driving,html.touch-driving body{overflow:hidden;overscroll-behavior:n
 }
 @media(max-width:595px){.touch-pedal-title small,.touch-key small{display:none}#touch-drivegrid{gap:8px}}
 @media(forced-colors:active){.touch-pedal[data-down=true],.touch-key[data-down=true]{outline:2px solid Highlight;outline-offset:-3px}}
+/* Fixed desktop palette tokens for the next presentation layer. */
+:root{--canvas:#0D0F13;--panel:#181B20;--recess:#101318;--line:#41464F;--ice:#F1F3F5;--mute:#ADB3BE;--acid:#FF6775;--solid:#C92941;--chosen:#FFFFFF;--inlay:#FF6775;--ready:#C7D1DE;--brake:#FF795B}
+:root[data-phone-theme="mono-dark"]{--canvas:#080808;--panel:#191919;--recess:#101010;--line:#454545;--ice:#FFFFFF;--mute:#BCBCBC;--acid:#F8F8F8;--solid:#F8F8F8;--chosen:#101010;--inlay:#F6F6F6;--ready:#E0E0E0}
+:root[data-phone-theme="classic-dark"]{--canvas:#0C1117;--panel:#19232D;--recess:#111921;--line:#394B5B;--ice:#E9EFF3;--mute:#A8B3BF;--acid:#D7F874;--solid:#D7F874;--chosen:#101713;--inlay:#D7F874;--ready:#83CCDA}
+:root[data-phone-theme="apex-light"]{--canvas:#E9EBEF;--panel:#FFFFFF;--recess:#F2F3F6;--line:#B7B9C2;--ice:#191B21;--mute:#545863;--acid:#B80D29;--solid:#BB122D;--chosen:#FFFFFF;--inlay:#FF6775;--ready:#364150}
+:root[data-phone-theme="mono-light"]{--canvas:#EAEAEA;--panel:#FFFFFF;--recess:#F4F4F4;--line:#ADADAD;--ice:#101010;--mute:#494949;--acid:#101010;--solid:#101010;--chosen:#FFFFFF;--inlay:#F6F6F6;--ready:#323232}
+:root[data-phone-theme="classic-light"]{--canvas:#E9EEF2;--panel:#FFFFFF;--recess:#E1E8EE;--line:#A9B8C5;--ice:#141A21;--mute:#455563;--acid:#315C00;--solid:#315C00;--chosen:#FFFFFF;--inlay:#D7F874;--ready:#16616B}
+:root[data-phone-theme$="-light"]{color-scheme:light}
 </style>
 <section id="join"><h1 class="logo">PAD<b>2</b>WHEEL</h1><p id="guide">请关闭系统自动旋转，固定手机，屏幕朝向驾驶员。<br>转向需允许访问运动传感器。</p>
 <input id="pin" type="text" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="电脑上的配对码"><button id="connect">连接电脑</button>
 <details id="compat"><summary>转轴兼容设置</summary><label><input id="legacyAxis" type="checkbox">仅旧浏览器：以 α 代替 γ 作为屏幕转轴</label></details></section>
 <section id="cockpit" hidden>
 <canvas id="effect-scene" aria-hidden="true" width="1" height="1" hidden></canvas>
-<header><span class="logo">PAD<b>2</b>WHEEL</span><span id="link">LINKED</span><label id="level" hidden><input id="upright" type="checkbox" checked>保持仪表水平</label><button type="button" id="effect-choice" aria-haspopup="dialog" title="仪表动效">动效 ▾</button></header>
+<header><span class="logo">PAD<b>2</b>WHEEL</span><span id="link">LINKED</span><label id="level" hidden><input id="upright" type="checkbox" checked>保持仪表水平</label><button type="button" id="effect-choice" aria-haspopup="dialog" title="仪表动效">动效 ▾</button><button type="button" id="haptic-toggle" class="haptic-toggle" aria-pressed="false" hidden>震动关</button></header>
 <div id="pedals">
 <div class="pedal"><label>刹车 · BRK</label><output id="brakeValue">—</output><div class="track"><i id="brakeBar"></i></div></div>
 <div class="pedal"><label>油门 · THR</label><output id="gasValue">—</output><div class="track"><i id="gasBar"></i></div></div>
@@ -206,6 +218,7 @@ html.touch-driving,html.touch-driving body{overflow:hidden;overscroll-behavior:n
    <span class="logo">PAD<b>2</b>WHEEL</span><span id="touch-badge">未就绪</span>
    <button type="button" id="touch-style" aria-pressed="false" title="切换触控踏板为滑动模拟或按压全量">按压</button>
    <button type="button" id="touch-center" disabled>回中</button>
+   <button type="button" id="touch-haptics" class="haptic-toggle" aria-pressed="false" hidden>震动关</button>
  </div>
  <div id="touch-drivegrid">
    <div id="touch-brake" class="touch-pedal" role="button" aria-label="刹车" aria-disabled="true" data-disabled="true" data-down="false">
@@ -244,6 +257,17 @@ html.touch-driving,html.touch-driving body{overflow:hidden;overscroll-behavior:n
 'use strict';
 const $=id=>document.getElementById(id);
 const needsMotion=true;
+// Presentation metadata from the existing authenticated status stream.
+// Only these six fixed palette identifiers are accepted. Modern visual
+// treatments may style this dataset; no input, timer or layout depends on it.
+const PHONE_THEMES=new Set(['apex-dark','mono-dark','classic-dark','apex-light','mono-light','classic-light']);
+let phoneTheme='apex-dark';
+if(document.documentElement?.dataset)document.documentElement.dataset.phoneTheme=phoneTheme;
+function applyPhoneTheme(value){
+  if(typeof value!=='string'||!PHONE_THEMES.has(value)||value===phoneTheme)return;
+  phoneTheme=value;
+  if(document.documentElement?.dataset)document.documentElement.dataset.phoneTheme=value;
+}
 if(!needsMotion)$('guide').textContent='独立仪表盘 · 无需开启运动权限。';
 $('compat').hidden=!needsMotion;
 let legacyAxis=false;
@@ -261,6 +285,109 @@ $('upright').onchange=()=>{
 let token=location.hash.slice(1), ws=null, active=false, steering=false, dashboard=true, echo=0, last=0, seq=0, angle=0, rate=0, wake=null, timer=0, lastMotion=0, lastStatus=0;
 let touch=false,touchPedals=false,touchButtons=false,touchHandheldRange=0;
 if(token){history.replaceState(null,'',location.pathname);$('pin').hidden=true}
+// BEGIN HAPTICS CONTRACT
+// Separate ephemeral opt-in. No new polling, input changes, localStorage,
+// synthetic game effects or acknowledgement/queue. Browser API availability
+// does not certify a physical actuator or bypass OS vibration preferences.
+const hapticButtons=[$('haptic-toggle'),$('touch-haptics')];
+const hapticSupported=/Android/i.test(navigator.userAgent)&&typeof navigator.vibrate==='function';
+let hapticFeature=false,hapticOn=false,hapticReady=false,hapticRequest=0,hapticLastEvent=0;
+let hapticLastPulse=-Infinity,hapticHistory=[],hapticHint='',hapticEchoBase=null,hapticLatestEcho=0;
+const HAPTIC_MIN_INTERVAL=350,HAPTIC_WINDOW=4000,HAPTIC_BUDGET=120,HAPTIC_TTL=150;
+const HAPTIC_PULSES={shift:24,slip:40};
+function hapticPaint(){
+  const label=!hapticSupported?'震动不可用':hapticOn?(hapticReady?'震动开':'等待FH4'): '震动关';
+  const title=!hapticSupported?'此浏览器不支持安卓网页震动；iPhone 网页震动不可用。':
+    hapticHint||'仅 FH4 有效游戏遥测的短震；可能干扰手机陀螺仪，可随时关闭。';
+  for(const b of hapticButtons){
+    if(b.hidden===hapticFeature)b.hidden=!hapticFeature;
+    if(b.disabled===hapticSupported)b.disabled=!hapticSupported;
+    if(b.textContent!==label)b.textContent=label;
+    b.setAttribute('aria-pressed',String(hapticOn));
+    b.setAttribute('aria-label',label+'。'+title);b.title=title;
+  }
+}
+function hapticFreshTransport(requireFocus=true){
+  return active&&steering&&echo>0&&!syncSince&&!document.hidden&&(!requireFocus||document.hasFocus())&&
+    performance.now()-lastStatus<250&&ws?.readyState===1;
+}
+function hapticStop(notify=false,hint=''){
+  const was=hapticOn;
+  // Cancellation is synchronous, even if the current socket is closing.
+  // Do not reset the pulse budget when toggling or reconnecting.
+  if(hapticSupported&&was)try{navigator.vibrate(0)}catch{}
+  hapticOn=false;hapticReady=false;hapticLastEvent=0;hapticHint=hint;
+  if(notify&&was&&hapticFreshTransport(false))send([echo,3,++hapticRequest,0]);
+  hapticPaint();
+}
+function hapticSession(allowed){
+  hapticStop();hapticFeature=allowed===true;hapticRequest=0;hapticEchoBase=null;hapticLatestEcho=0;hapticPaint();
+}
+function hapticClick(event){
+  // A DOM-dispatched click is never consent/default-on.
+  if(!event.isTrusted||!hapticFeature||!hapticSupported||
+    navigator.userActivation?.hasBeenActive===false)return;
+  if(hapticOn){hapticStop(true,'已关闭；可手动开启。');return}
+  if(!hapticFreshTransport()){hapticHint='请先建立当前手机转向连接。';hapticPaint();return}
+  try{
+    if(!navigator.vibrate(0)){hapticHint='浏览器或系统暂不允许震动。';hapticPaint();return}
+  }catch{hapticHint='浏览器或系统暂不允许震动。';hapticPaint();return}
+  const id=++hapticRequest;
+  if(!send([echo,3,id,1])){hapticHint='网络忙，震动未开启。';hapticPaint();return}
+  hapticOn=true;hapticReady=false;hapticLastEvent=0;hapticHint='已请求 · 等待 FH4 实时数据及有效转向。';hapticPaint();
+}
+for(const b of hapticButtons)b.addEventListener('click',hapticClick);
+function hapticStatus(m){
+  if(!hapticFeature)return;
+  // The two clocks have unknown absolute offset. Track only the minimum
+  // observed offset for this socket; excess arrival delay compared to it
+  // rejects queued old status messages, in addition to the host event age
+  // and existing measured round trip. No new ping or timestamp exchange.
+  const arrival=performance.now();
+  if(!Number.isSafeInteger(m?.echo)||m.echo<=0||m.echo<hapticLatestEcho){
+    if(hapticOn)hapticStop(false,'震动状态时间异常；请手动重新开启。');
+    return;
+  }
+  hapticLatestEcho=m.echo;
+  const offset=arrival-m.echo;
+  hapticEchoBase=hapticEchoBase===null?offset:Math.min(hapticEchoBase,offset);
+  const excess=Math.max(0,offset-hapticEchoBase);
+  if(!hapticOn)return;
+  if(!hapticFreshTransport()||!hapticFeature){hapticStop(false,'当前连接失效；请手动重新开启。');return}
+  const h=m?.haptics;
+  if(!h){if(hapticReady)hapticStop(true,'震动状态失效；请手动重新开启。');return}
+  if(h.request!==hapticRequest)return;
+  if(h.revoked===true){hapticStop(false,'游戏、遥测或转向已中断；请手动重新开启。');return}
+  if(h.enabled!==true){hapticStop(false,'电脑未接受或已关闭震动；请手动重新开启。');return}
+  if(h.ready!==true||m.live===false||m.fresh===false||m.running===false){
+    if(hapticReady)hapticStop(m.live!==false&&m.fresh!==false&&m.running!==false,'游戏、遥测或转向已中断；请手动重新开启。');
+    return;
+  }
+  if(!hapticReady){hapticReady=true;hapticHint='仅 FH4 遥测短震；可随时关闭。';hapticPaint()}
+  if(!Number.isSafeInteger(h.seq)||h.seq<=0||h.seq<=hapticLastEvent)return;
+  hapticLastEvent=h.seq; // discarded/reordered/limited events are never queued
+  const duration=Object.prototype.hasOwnProperty.call(HAPTIC_PULSES,h.kind)?HAPTIC_PULSES[h.kind]:0;
+  if(!duration||!Number.isFinite(h.ageMs)||h.ageMs<0||h.ageMs>=100||
+    !Number.isFinite(m.ping)||m.ping<0||h.ageMs+m.ping+excess>=HAPTIC_TTL)return;
+  const now=performance.now();
+  // Count full duration even when an earlier pulse overlaps the window start.
+  hapticHistory=hapticHistory.filter(x=>now-(x.at+x.duration)<HAPTIC_WINDOW);
+  if(now-hapticLastPulse<HAPTIC_MIN_INTERVAL||
+     hapticHistory.reduce((sum,x)=>sum+x.duration,0)+duration>HAPTIC_BUDGET)return;
+  // Supported Android, real user activation, current live session and only a
+  // fresh, known telemetry event. Never vibrate during background or sync.
+  try{
+    if(!navigator.vibrate(duration)){hapticStop(true,'系统未确认震动；请手动重新开启。');return}
+  }catch{hapticStop(true,'震动不可用；请手动重新开启。');return}
+  hapticLastPulse=now;hapticHistory.push({at:now,duration});
+}
+window.addEventListener('blur',()=>hapticStop(!touch,'失去焦点；请手动重新开启。'));
+window.addEventListener('orientationchange',()=>hapticStop(!touch,'屏幕方向变化；请手动重新开启。'));
+globalThis.screen?.orientation?.addEventListener?.('change',()=>hapticStop(!touch,'屏幕方向变化；请手动重新开启。'));
+document.addEventListener('visibilitychange',()=>{if(document.hidden)hapticStop(false,'页面切到后台；请手动重新开启。')});
+window.addEventListener('pagehide',()=>hapticStop(false,'页面离开；请手动重新开启。'));
+hapticPaint();
+// END HAPTICS CONTRACT
 // BEGIN EFFECT CONTRACT (also exercised from Node without the rest of the page)
 const effectKey=id=>id==='warp'||id==='off'?id:'classic';
 const effectClamp=(v,min=0,max=1)=>Math.max(min,Math.min(max,v));
@@ -506,17 +633,51 @@ window.addEventListener('resize',()=>{
 // latched edge. The host independently applies its 250 ms freshness watchdog.
 const TOUCH_KEYS={'touch-shift-up':2,'touch-shift-down':4,'touch-handbrake':1,'touch-menu':64};
 const TOUCH_MASK=0x47,TOUCH_PULSE_MS=60;
-let touchSeq=0,touchTimer=0,touchPulseTimer=0,touchReady=false,touchWasLive=false,touchLayoutReady=false,touchLayoutCentered=false;
-let touchWidth=0,touchHeight=0,touchAnalog=false,touchInitialSent=false;
+// Never queue a nonzero control frame behind a congested socket. Briefly
+// retry the latest current state, not old edge events. Only an urgent ZERO
+// may use the reserved bounded queue space (host leases still expire at 250ms).
+const TOUCH_SOFT_BYTES=256,TOUCH_HARD_BYTES=768,TOUCH_CONGESTION_MS=80,TOUCH_RETRY_MS=16;
+const TOUCH_LAYOUT_SETTLE_MS=100;
+let touchSeq=0,touchTimer=0,touchPulseTimer=0,touchRetryTimer=0,touchMoveTimer=0,touchReady=false,touchWasLive=false,touchLayoutReady=false,touchLayoutCentered=false;
+let touchLayout=null,touchLayoutHoldUntil=0,touchAnalog=false,touchInitialSent=false;
+let touchQueueSince=null,touchLastSent=null,touchLastAnalogAt=-Infinity,touchSentNonZero=false,touchQueueReleased=false,touchFailure='';
 let touchContacts=new Map(),touchPulses=new Map();
-const touchLandscape=()=>innerWidth>innerHeight && innerWidth>440;
-const touchGeometryChanged=(w=innerWidth,h=innerHeight)=>
-  (touchWidth>touchHeight)!==(w>h) || Math.abs(w-touchWidth)>24 || Math.abs(h-touchHeight)>24;
-function touchPermitted(kind){
-  return touch && active && touchReady && !syncSince && touchLandscape() && !touchGeometryChanged() &&
+const TOUCH_ZERO={gas:0,brake:0,keys:0};
+const touchLandscape=(w=innerWidth,h=innerHeight)=>w>h&&w>440;
+function touchReadLayout(){
+  const o=window.screen?.orientation,v=window.visualViewport;
+  const normalize=a=>Number.isFinite(a)&&a%90===0?((a%360)+360)%360:null;
+  const type=typeof o?.type==='string'&&/^(portrait|landscape)-(primary|secondary)$/.test(o.type)?o.type:null;
+  const n=(value,fallback)=>Number.isFinite(value)?value:fallback;
+  return {w:innerWidth,h:innerHeight,type,angle:normalize(o?.angle),legacy:normalize(window.orientation),
+    vw:n(v?.width,innerWidth),vh:n(v?.height,innerHeight),x:n(v?.offsetLeft,0),y:n(v?.offsetTop,0),scale:n(v?.scale,1)};
+}
+function touchOrientationChanged(next=touchReadLayout()){
+  if(!touchLayout)return false;
+  // Compare only known values from the SAME API source; older Safari may
+  // have window.orientation alone. Viewport aspect is the fallback and also
+  // catches a rotation whose screen API update has not been dispatched yet.
+  const different=(a,b)=>a!=null&&b!=null&&a!==b;
+  return (touchLayout.w>touchLayout.h)!==(next.w>next.h) ||
+    different(touchLayout.type,next.type)||different(touchLayout.angle,next.angle)||different(touchLayout.legacy,next.legacy);
+}
+function touchGeometryChanged(next=touchReadLayout()){
+  if(!touchLayout)return true;
+  return touchOrientationChanged(next)||['w','h','vw','vh','x','y'].some(k=>Math.abs(next[k]-touchLayout[k])>1)||
+    Math.abs(next.scale-touchLayout.scale)>.01;
+}
+function touchLayoutStable(){
+  return touchLandscape()&&!touchGeometryChanged()&&performance.now()>=touchLayoutHoldUntil&&touchReadLayout().scale<=1.05;
+}
+function touchPermitted(kind,stable=touchLayoutStable()){
+  return touch && active && touchReady && !touchQueueReleased && !syncSince && stable &&
     !document.hidden && performance.now()-lastStatus<250 &&
     (kind==='key'?touchButtons:touchPedals);
 }
+window.screen?.orientation?.addEventListener?.('change',resizeTouch);
+window.addEventListener('orientationchange',resizeTouch);
+window.visualViewport?.addEventListener?.('resize',resizeTouch);
+window.visualViewport?.addEventListener?.('scroll',resizeTouch);
 function touchValues(now=performance.now()){
   let gas=0,brake=0,keys=0;
   for(const p of touchContacts.values()){
@@ -529,56 +690,89 @@ function touchValues(now=performance.now()){
 }
 function touchRender(values=touchValues()){
   if(!touch)return;
+  // Sample viewport geometry only once per render, avoid redundant DOM
+  // mutations on iOS's 50ms timer and status/analog event paths.
+  const stable=touchLayoutStable(),contacts=Array.from(touchContacts.values());
+  const set=(obj,key,value)=>{if(obj[key]!==value)obj[key]=value};
   for(const n of ['brake','gas']){
     const v=values[n],box=$('touch-'+n);
-    $(box.id+'-value').textContent=String(Math.round(v*100/255));
-    $(box.id+'-fill').style.transform='scaleY('+(v/255)+')';
-    box.dataset.down=Array.from(touchContacts.values()).some(p=>p.kind===n)?'true':'false';
-    const enabled=touchPermitted(n);
-    box.dataset.disabled=String(!enabled);box.setAttribute('aria-disabled',String(!enabled));
+    set($(box.id+'-value'),'textContent',String(Math.round(v*100/255)));
+    set($(box.id+'-fill').style,'transform','scaleY('+(v/255)+')');
+    set(box.dataset,'down',String(contacts.some(p=>p.kind===n)));
+    const disabled=String(!touchPermitted(n,stable));
+    if(box.dataset.disabled!==disabled){box.dataset.disabled=disabled;box.setAttribute('aria-disabled',disabled)}
   }
   for(const [id,mask] of Object.entries(TOUCH_KEYS)){
-    const b=$(id);b.disabled=!touchPermitted('key');b.dataset.down=String((values.keys&mask)!==0);
-    b.setAttribute('aria-pressed',b.dataset.down);
+    const b=$(id);set(b,'disabled',!touchPermitted('key',stable));
+    const pressed=String((values.keys&mask)!==0);
+    if(b.dataset.down!==pressed){b.dataset.down=pressed;b.setAttribute('aria-pressed',pressed)}
   }
-  const visibleReady=touchReady&&touchLandscape()&&!touchGeometryChanged();
-  $('touch-cockpit').dataset.ready=String(visibleReady);
-  $('touch-center').textContent=$('center').textContent;
-  $('touch-center').disabled=$('center').disabled || !!(values.gas||values.brake||values.keys) || !touchLandscape() || touchGeometryChanged();
-  $('touch-badge').textContent=visibleReady?(touchWasLive?'输出中':'已就绪'):'未就绪';
+  const visibleReady=touchReady&&!touchQueueReleased&&stable;
+  set($('touch-cockpit').dataset,'ready',String(visibleReady));
+  set($('touch-center'),'textContent',$('center').textContent);
+  set($('touch-center'),'disabled',$('center').disabled || !!(values.gas||values.brake||values.keys)||!stable||touchQueueReleased);
+  set($('touch-badge'),'textContent',visibleReady?(touchWasLive?'输出中':'已就绪'):'未就绪');
 }
 function touchDropContacts(){
   const contacts=Array.from(touchContacts.values());
   touchContacts.clear();touchPulses.clear();
   if(touchPulseTimer)clearTimeout(touchPulseTimer);
-  touchPulseTimer=0;
+  if(touchMoveTimer)clearTimeout(touchMoveTimer);
+  touchPulseTimer=touchMoveTimer=0;
   for(const p of contacts){
     try {if(p.target.hasPointerCapture?.(p.id))p.target.releasePointerCapture(p.id)}catch{}
   }
 }
-function touchSend(snapshot){
-  if(!touch||!active||!echo||!ws)return false;
-  // Do not change the sequence for a frame we did not send. Never retry an
-  // old press. A blocked/throwing send is fatal to a touch-control lease.
-  const id=touchSeq+1;
-  try {
-    if(!Number.isSafeInteger(id)||!send([echo,2,id,snapshot.gas,snapshot.brake,snapshot.keys]))return false;
-  }catch{return false}
-  touchSeq=id;touchInitialSent=true;return true;
+function touchSentFailed(reason){touchFailure=reason;return false}
+function touchRetry(){
+  if(!touchRetryTimer)touchRetryTimer=setTimeout(()=>{touchRetryTimer=0;touchSendCurrent()},TOUCH_RETRY_MS);
+}
+function touchSend(snapshot,urgent=false){
+  if(!touch||!active||!echo||!ws||ws.readyState!==1)return touchSentFailed('socket-not-open');
+  const id=touchSeq+1,now=performance.now(),queued=ws.bufferedAmount;
+  if(!Number.isSafeInteger(id))return touchSentFailed('sequence-invalid');
+  if(!Number.isFinite(queued)||queued<0)return touchSentFailed('queue-invalid');
+  // A browser can resume its timers only after the queue already drained.
+  // A missed deadline is still a fault, not permission to revive old presses.
+  if(!urgent&&touchLastSent!=null&&now-touchLastSent>=250)return touchSentFailed('lease-expired');
+  if(!urgent&&touchQueueSince!=null&&now-touchQueueSince>=TOUCH_CONGESTION_MS)return touchSentFailed('queue-timeout');
+  if(queued>TOUCH_SOFT_BYTES){
+    touchQueueSince??=now;
+    if(queued>=TOUCH_HARD_BYTES)return touchSentFailed(urgent?'release-blocked':'queue-limit');
+    if(!urgent&&now-touchQueueSince>=TOUCH_CONGESTION_MS)return touchSentFailed('queue-timeout');
+    if(!urgent){touchRetry();return true} // pending latest state only; sequence NOT consumed
+    // A real release/fault while congestion exists must never enqueue any
+    // other held contact or a delayed key pulse. Drop them all and reserve
+    // space for the zero; if it cannot be written immediately, disconnect.
+    touchReady=false;touchQueueReleased=true;touchDropContacts();snapshot=TOUCH_ZERO;
+  }
+  const message=JSON.stringify([echo,2,id,snapshot.gas,snapshot.brake,snapshot.keys]);
+  if(queued+message.length>TOUCH_HARD_BYTES)return touchSentFailed(urgent?'release-blocked':'queue-limit');
+  try{ws.send(message)}catch{return touchSentFailed('send-error')}
+  touchSeq=id;touchInitialSent=true;touchLastSent=now;
+  touchSentNonZero=!!(snapshot.gas||snapshot.brake||snapshot.keys);
+  if(queued<=TOUCH_SOFT_BYTES){touchQueueSince=null;touchQueueReleased=false}
+  if(touchRetryTimer)clearTimeout(touchRetryTimer);
+  touchRetryTimer=0;
+  return true;
 }
 function touchFail(){
   if(!touch||!active)return;
+  const reason=touchFailure;
+  const label={'queue-timeout':'发送排队超时','queue-limit':'发送队列已满','release-blocked':'无法及时发送松手归零',
+    'socket-not-open':'连接已关闭','sequence-invalid':'触控编号异常','queue-invalid':'发送队列状态异常','send-error':'发送异常','lease-expired':'触控续租已超时'}[reason]||'发送连接异常';
   touchReady=false;touchDropContacts();touchRender();
-  reset('触控连接中断 · 已停止发送。请重新连接并回中。',4211);
+  reset('触控连接中断 · '+label+'。已停止输出，请重新连接并回中。',4211,reason);
 }
-function touchSendCurrent(){
+function touchSendCurrent(urgent=false){
   if(!touch||!active||!echo)return;
-  if(!touchReady||syncSince||document.hidden||!touchLandscape()||touchGeometryChanged()||performance.now()-lastStatus>=250){
+  if(!touchReady||touchQueueReleased||syncSince||document.hidden||!touchLayoutStable()||performance.now()-lastStatus>=250){
+    urgent=urgent||touchSentNonZero||touchContacts.size>0||touchPulses.size>0;
     touchReady=false;touchDropContacts();
   }
-  let values=touchValues();
-  if(!touchSend(values)){touchFail();return}
-  touchRender(values);
+  const values=touchValues();
+  if(!touchSend(values,urgent)){touchFail();return}
+  touchRender();
 }
 function clearTouchInput(sendZero=true,disarm=true){
   if(!touch)return;
@@ -586,7 +780,7 @@ function clearTouchInput(sendZero=true,disarm=true){
   touchDropContacts();
   // A synchronous zero frame precedes a reset when the socket can still
   // accept data; otherwise the connection is closed rather than holding input.
-  if(sendZero&&active&&echo&&!touchSend({gas:0,brake:0,keys:0})){
+  if(sendZero&&active&&echo&&!touchSend(TOUCH_ZERO,true)){
     touchFail();return;
   }
   touchRender();
@@ -594,10 +788,12 @@ function clearTouchInput(sendZero=true,disarm=true){
 function stopTouch(){
   if(!touch)return;
   if(touchTimer)clearInterval(touchTimer);
-  touchTimer=0;touchReady=false;touchDropContacts();
+  if(touchRetryTimer)clearTimeout(touchRetryTimer);
+  touchTimer=touchRetryTimer=0;touchReady=false;touchDropContacts();
   // Reset always closes the socket; attempt release without recursive reset.
-  if(active&&echo)touchSend({gas:0,brake:0,keys:0});
+  if(active&&echo)touchSend(TOUCH_ZERO,true);
   touchSeq=0;touchInitialSent=false;touchWasLive=false;touchLayoutReady=false;touchLayoutCentered=false;
+  touchLayout=null;touchLayoutHoldUntil=0;touchQueueSince=touchLastSent=null;touchQueueReleased=touchSentNonZero=false;touchFailure='';
   $('touch-cockpit').dataset.ready='false';$('touch-cockpit').hidden=true;document.documentElement.classList.remove('touch-driving');
   touch=false;touchPedals=false;touchButtons=false;touchHandheldRange=0;
 }
@@ -610,7 +806,7 @@ function setTouchStyle(analog){
 function startTouch(){
   if(!touch)return;
   touchSeq=0;touchInitialSent=false;touchReady=false;touchWasLive=false;touchLayoutReady=false;touchLayoutCentered=false;
-  touchWidth=innerWidth;touchHeight=innerHeight;touchDropContacts();
+  touchLayout=touchReadLayout();touchLayoutHoldUntil=0;touchQueueSince=touchLastSent=null;touchLastAnalogAt=-Infinity;touchQueueReleased=touchSentNonZero=false;touchFailure='';touchDropContacts();
   $('touch-cockpit').hidden=false;document.documentElement.classList.add('touch-driving');
   $('touch-style').hidden=!touchPedals;$('touch-range').hidden=touchHandheldRange!==180;
   $('touch-gas').style.visibility=$('touch-brake').style.visibility=touchPedals?'visible':'hidden';
@@ -620,31 +816,46 @@ function startTouch(){
   setTouchStyle(false);touchRender();
   touchTimer=setInterval(()=>touchSendCurrent(),50);
 }
-function resizeTouch(){
+function resizeTouch(event){
   if(!touch||!active)return;
-  const w=innerWidth,h=innerHeight;
-  if(!touchGeometryChanged(w,h))return;
-  // A server status may arrive after geometry changed but BEFORE resize.
-  // The safety decision belongs to the previously acknowledged layout,
-  // not the newly measured viewport's prematurely computed readiness.
+  const next=touchReadLayout();
+  // Last-resort for browsers exposing an explicit orientation event but no
+  // readable orientation angle/type. Ordinary resize/visualViewport events
+  // can never enter this fallback.
+  const explicit=event?.type==='orientationchange'||(event?.type==='change'&&event.target===window.screen?.orientation);
+  const known=touchLayout&&['type','angle','legacy'].some(k=>touchLayout[k]!=null&&next[k]!=null);
+  const noValueOrientation=explicit&&!known;
+  if(!touchGeometryChanged(next)&&!noValueOrientation)return;
+  // A browser tool/address bar or visual viewport shift does not rotate the
+  // phone sensor frame. Retire its old touch coordinates, not the steering
+  // center or TLS session. A true screen orientation/usable landscape change
+  // remains a hard interruption. Remember a center reported before resize.
+  const rotated=touchOrientationChanged(next)||noValueOrientation;
+  const unusable=!touchLandscape(next.w,next.h);
   const wasReady=touchLayoutReady||touchLayoutCentered||touchContacts.size>0||touchPulses.size>0;
-  touchWidth=w;touchHeight=h;touchLayoutReady=false;touchLayoutCentered=false;
-  if(wasReady){
-    reset('屏幕方向或尺寸变化，触控已停止。请横持手机、重新连接并回中。',4210);return;
+  if((rotated||unusable)&&wasReady){
+    reset('屏幕方向或可用驾驶区改变。请横持手机、重新连接并回中。',4210,rotated?'screen-orientation':'layout-unusable');return;
   }
-  clearTouchInput();
+  const now=performance.now();
+  const sendZero=touchSentNonZero||touchContacts.size>0||touchPulses.size>0||now>=touchLayoutHoldUntil;
+  touchLayout=next;touchLayoutReady=false;
+  if(rotated||unusable){touchLayoutCentered=false;touchLayoutHoldUntil=0;}
+  else touchLayoutHoldUntil=now+TOUCH_LAYOUT_SETTLE_MS;
+  clearTouchInput(sendZero);
 }
 function touchStatus(m){
   if(!touch||!active)return;
   const live=m.live===true,drop=touchWasLive&&!live;
   const allowed=m.ready===true&&m.fresh===true&&m.stage===4&&m.running!==false&&!syncSince&&!document.hidden;
   const layoutCurrent=!touchGeometryChanged();
-  const next=allowed&&touchLandscape()&&layoutCurrent;
+  const next=allowed&&!touchQueueReleased&&touchLayoutStable()&&layoutCurrent;
   // Never re-arm a different set of touch targets until resize has consumed
   // the geometry change. Preserve the old-layout state for its safety gate.
   // A PC may have established its steering baseline even if touch targets
   // were portrait/disabled. Never carry that baseline into a different layout.
-  const centered=m.live===true||(m.ready===true&&m.stage===4);
+  // Stage 4 keeps a baseline even if a transient lease/input status makes
+  // ready/fresh false. Do not carry that dormant baseline across a real flip.
+  const centered=m.live===true||m.stage===4;
   if(layoutCurrent){touchLayoutReady=next;touchLayoutCentered=centered;}
   else if(centered)touchLayoutCentered=true;
   if(drop||(touchReady&&!next)){
@@ -653,7 +864,7 @@ function touchStatus(m){
   touchWasLive=live;touchReady=next;
   // Establish the lease with an explicit, zero full snapshot. No phone
   // controls are tappable before the authenticated status/echo handoff.
-  if(!touchInitialSent&&!touchSend({gas:0,brake:0,keys:0})){touchFail();return}
+  if(!touchInitialSent&&!touchSend(TOUCH_ZERO,true)){touchFail();return}
   touchRender();
 }
 function updateTouchDisplay(m,pose){
@@ -664,7 +875,8 @@ function updateTouchDisplay(m,pose){
   if(v!=null){const half=touchHandheldRange===180?90:450;$('touch-needle').style.left=(50+50*Math.max(-1,Math.min(1,v/half)))+'%';}
   let status=$('msg').textContent;
   if(!touchLandscape())status='请横持手机';
-  else if(touchGeometryChanged())status='正在调整控制区 · 请松开触控';
+  else if(!touchLayoutStable())status='正在调整控制区 · 请松开触控后重新按下';
+  else if(touchQueueReleased)status='触控暂时归零 · 等待网络恢复后重新按下';
   else if(!m.fresh&&!pending)status=m.running===false?'请在电脑首页启动':'等待传感器 · 请停稳';
   else if(m.ready===true&&m.stage===4&&!pending&&!(notice&&performance.now()<showUntil))status=m.live?'转向及触控已就绪':'已就绪 · 可在游戏中绑定';
   $('touch-status').textContent=status;
@@ -680,7 +892,7 @@ function touchPedalValue(e,p){
   return Math.max(0,Math.min(255,Math.round(255*(r.bottom-e.clientY)/Math.max(1,r.height))));
 }
 function touchDown(e,kind,target,mask=0){
-  if(!touchPermitted(kind))return;
+  if(!touchPermitted(kind)||touchQueueSince!=null)return;
   if(e.pointerType==='mouse'&&e.button!==0)return;
   if(!Number.isInteger(e.pointerId)||touchContacts.has(e.pointerId))return;
   if(Array.from(touchContacts.values()).some(p=>p.target===target))return;
@@ -710,11 +922,19 @@ function touchMove(e){
     const r=p.target.getBoundingClientRect();
     if(e.clientX<r.left-20||e.clientX>r.right+20||e.clientY<r.top-20||e.clientY>r.bottom+20){
       // Deliberately leaving a button is a release, not a second button.
-      touchContacts.delete(p.id);touchSendCurrent();
+      touchContacts.delete(p.id);touchSendCurrent(true);
     }
   }else{
     const v=touchPedalValue(e,p);
-    if(v!==p.value){p.value=v;touchSendCurrent()}
+    if(v!==p.value){
+      p.value=v;
+      // High-rate slider events coalesce into the current full state.
+      // Initial press and every release/cancel remain immediate.
+      const now=performance.now();
+      if(now-touchLastAnalogAt>=16){touchLastAnalogAt=now;touchSendCurrent(v===0);}
+      else if(v===0)touchSendCurrent(true);
+      else if(!touchMoveTimer)touchMoveTimer=setTimeout(()=>{touchMoveTimer=0;touchLastAnalogAt=performance.now();touchSendCurrent()},16);
+    }
   }
 }
 function touchPulseSchedule(){
@@ -724,7 +944,7 @@ function touchPulseSchedule(){
   touchPulseTimer=setTimeout(()=>{
     touchPulseTimer=0;const now=performance.now();
     for(const [mask,deadline] of touchPulses)if(deadline<=now)touchPulses.delete(mask);
-    touchSendCurrent();touchPulseSchedule();
+    touchSendCurrent(true);touchPulseSchedule();
   },wait);
 }
 function touchRelease(e){
@@ -735,7 +955,7 @@ function touchRelease(e){
     const deadline=p.start+TOUCH_PULSE_MS;
     if(deadline>performance.now()){touchPulses.set(p.mask,deadline);touchPulseSchedule()}
   }
-  touchSendCurrent();
+  touchSendCurrent(true);
 }
 function touchCancel(e){
   if(!touchContacts.has(e.pointerId))return;
@@ -769,12 +989,13 @@ $('touch-center').onclick=()=>{
 };
 // END TOUCH CONTROL CONTRACT
 
-function reset(reason,code=1000){
+function reset(reason,code=1000,detail=''){
+  hapticSession(false);
   stopTouch();
   resetPress();poseAngle=null;
   active=false; dismissEffectPicker(); fxState=effectInput(null);stopEffects(); echo=0; last=0; seq=0; angle=0; lastMotion=0; clearInterval(timer);
   window.removeEventListener('devicemotion',measure);
-  if(ws){const old=ws;ws=null;old.close(code)}
+  if(ws){const old=ws;ws=null;try{old.close(code,detail)}catch{}}
   if(wake){wake.release().catch(()=>{});wake=null}
   $('join').hidden=false;$('dial').hidden=true;$('cockpit').hidden=true;$('guide').textContent=reason;$('connect').disabled=false;
   $('pin').hidden=!!token;$('center').disabled=true;
@@ -798,8 +1019,10 @@ function measure(e){
   // IMU frame that could allow the desktop to center an upright phone.
   // After motion has begun, entering portrait invalidates that stream.
   // Other phone arrangements retain their original IMU behavior.
-  if(touchHandheldRange===180&&(!touchLandscape()||touchGeometryChanged())){
-    if(last&&!touchLandscape()){reset('屏幕方向变化，请横持手机、重新连接并回中。',4210);return;}
+  if(touchHandheldRange===180&&(!touchLandscape()||touchOrientationChanged())){
+    if(last&&(!touchLandscape()||touchLayoutCentered||touchLayoutReady||touchContacts.size||touchPulses.size)){
+      reset('屏幕方向变化，请横持手机、重新连接并回中。',4210,touchOrientationChanged()?'screen-orientation':'layout-unusable');return;
+    }
     const received=performance.now();
     if(received-t>=250){reset('运动事件积压，请保持网页在前台并重新连接。',4206);return;}
     lastMotion=received;return;
@@ -851,6 +1074,7 @@ const notices={accepted:'已回中',queued:'已收到 · 保持静止',cancelled
 let centerSeq=0, pending=0, sentAt=0, notice='', showUntil=0;
 let syncSince=0,awaitingProbe=false;
 function pauseDisplay(){
+  hapticStop(false,'同步暂停；请手动重新开启。');
   if(syncSince)return;
   if(touch){
     clearTouchInput();
@@ -919,6 +1143,7 @@ $('connect').onclick=async()=>{
   sock.onmessage=e=>{
     if(ws!==sock)return;
     const m=JSON.parse(e.data);
+    applyPhoneTheme(m.theme); // auth, sync and all existing status roles
     if(m.key){
       clearTimeout(limit);token=m.key;steering=m.steering;dashboard=m.dashboard;
       touchPedals=steering===true&&m.touch===true&&m.touchPedals===true;
@@ -930,7 +1155,7 @@ $('connect').onclick=async()=>{
       for(const id of ['angle','angleLabel','pedals','rpm','stats','feed','center','effect-choice'])$(id).hidden=!dashboard;
       $('cockpit').hidden=touch;clearInstruments();
       if(steering && (!permitted || !needsMotion)){reset('请允许浏览器访问运动传感器后再试。',4207);return}
-      active=true;$('join').hidden=true;$('dial').hidden=false;
+      active=true;hapticSession(steering===true&&m.haptics===true);$('join').hidden=true;$('dial').hidden=false;
       $('dial').style.transform='';$('angle').textContent='—';$('msg').textContent='正在同步';$('pin').value='';
       keepAwake();lastStatus=performance.now();lastMotion=lastStatus;fxState=effectInput(null);stopEffects(true);
       if(touch)startTouch();
@@ -948,10 +1173,11 @@ $('connect').onclick=async()=>{
       },100);return
     }
     lastStatus=performance.now();echo=m.echo;send([echo,awaitingProbe && !m.sync?-1:0]);
-    if(touch&&!touchInitialSent&&!touchSend({gas:0,brake:0,keys:0})){touchFail();return}
+    if(touch&&!touchInitialSent&&!touchSend(TOUCH_ZERO,true)){touchFail();return}
     if(m.sync){awaitingProbe=false;pauseDisplay();return}
     if(awaitingProbe)return;
     syncSince=0;
+    hapticStatus(m);
     if(!dashboard&&!touch){
       // No wheel, pedals, game telemetry or remote button when assigned only to steering.
       const caption=steeringCaptions[m.steeringState] || '手机转向已连接 · 状态见电脑';

@@ -36,6 +36,7 @@ internal sealed partial class MainWindow
         homeCue?.SetHint(MotionLook.Off,null);
         homeCue=null;
         cockpitCeremony?.Clear();
+        gauge?.ClearMotionDetail();
         draftReceiptInk?.Clear();
     }
 
@@ -78,6 +79,7 @@ internal sealed partial class MainWindow
         string mode=InterfaceCueMode(this);
         bool unobscured=!detailsOpen&&!pairingOpen;
         if(!unobscured)mode=MotionLook.Off;
+        if(mode!=MotionLook.Full&&cockpitCeremony?.CurrentScene!=MotionInk.Scene.None)cockpitCeremony?.Clear();
         // Use the existing interpretation of real telemetry. At most ONE
         // currently actionable button is called out. Never highlight a disabled
         // control or a "start" action while the existing input is live.
@@ -106,7 +108,7 @@ internal sealed partial class MainWindow
         if(!input.Running)lastWaitingScanAt=0;
         // Intermittent weak input must not restart the visual scan on every
         // transition. A later explicit restart may show it immediately.
-        if(lastWaiting==false&&waiting&&mode==MotionLook.Full&&
+        if(lastWaiting==false&&waiting&&lastMilestone.GetValueOrDefault()==0&&mode==MotionLook.Full&&
             (lastWaitingScanAt==0||now-lastWaitingScanAt>=Stopwatch.Frequency*4))
         {
             lastWaitingScanAt=now;
@@ -131,6 +133,7 @@ internal sealed partial class MainWindow
         lastMilestone=milestone;
         if(pendingMilestone==0)return;
         if(pendingMilestone!=milestone||!unobscured||MotionLook.Key(store.Settings.Motion)!=MotionLook.Full||
+            (!motionFixture&&(!SystemParameters.ClientAreaAnimation||SystemParameters.HighContrast))||
             now-pendingMotionAt>Stopwatch.Frequency*2)
         {
             pendingMilestone=0;return;
@@ -143,18 +146,18 @@ internal sealed partial class MainWindow
         cockpitCeremony?.Play(play switch
         {
             2=>MotionInk.Scene.Center,3=>MotionInk.Scene.Live,_=>MotionInk.Scene.Link
-        },play==1?colors.Accent:colors.Good);
+        },colors.Accent);
     }
 
     private void ChooseInterfaceMotion()
     {
-        var dialog=Dialog("界面动效",612,271);
+        var dialog=Dialog("界面动效",612,470);
         if(verifying && IsVisible)dialog.Owner=this;
         var body=(Canvas)dialog.Content;
         Add(body,Text("保留仪表的真实数值和布局，只改变界面交互的装饰动效。",14,colors.Muted),24,66,564,38);
         foreach(var (key,title,detail,x) in new[]
         {
-            (MotionLook.Full,"炫酷","引导呼吸 · 流光\n仪表光环 · 错峰入场",24),
+            (MotionLook.Full,"炫酷","引导呼吸 · 流光\n光谱轨迹 · 错峰入场",24),
             (MotionLook.Reduced,"简洁","静态引导强调\n关闭装饰动画",216),
             (MotionLook.Off,"关闭","不显示额外装饰\n仪表仍实时响应",408)
         })
@@ -180,8 +183,33 @@ internal sealed partial class MainWindow
             Add(tile,Text(detail,12.5,colors.Muted),10,39,149,41);
             button.Content=tile;
         }
-        Add(body,Text("简洁和关闭会暂停底座背景装饰；原底座选择保留。",12,colors.Muted),24,226,445,25);
-        PitAction(body,"返回",dialog.Close,488,220,100,35);
+        // Explicitly simulated, isolated samples use the same production
+        // abstract dial geometry; they don't start/stop any device or output.
+        Add(body,Text("光谱仪表  /  模拟预览，不代表实际连接",14,strong:true),24,226,564,26);
+        var stages=new[]{MotionInk.Scene.Link,MotionInk.Scene.Center,MotionInk.Scene.Live};
+        string[] names=["连接确认","基准对齐","信号输出"];
+        var samples=new MotionInk[3];
+        for(int i=0;i<3;i++)
+        {
+            int x=24+i*192,item=i;
+            var tile=new Canvas{Background=colors.Recess,Width=180,Height=130};
+            Add(body,tile,x,258,180,130);
+            var sample=samples[i]=new MotionInk{DialDiameter=94};
+            Add(tile,new Gauge(colors){Range=900,Angle=0,IsHitTestVisible=false},43,4,94,94);
+            Add(tile,sample,1,0,178,102);
+            Add(tile,Text(names[i],13,colors.Muted,align:TextAlignment.Center),8,103,164,23);
+            var play=PitAction(body,"预览",()=>{
+                foreach(var old in samples)old?.Clear();
+                if(CanAnimateInterface(dialog))samples[item].Play(stages[item],colors.Accent);
+            },x+53,390,74,33);
+            play.IsEnabled=MotionLook.Key(store.Settings.Motion)==MotionLook.Full&&
+                SystemParameters.ClientAreaAnimation&&!SystemParameters.HighContrast;
+            System.Windows.Automation.AutomationProperties.SetName(play,"模拟"+names[i]);
+        }
+        dialog.Deactivated+=(_,_)=>{foreach(var sample in samples)sample.Clear();};
+        dialog.Closed+=(_,_)=>{foreach(var sample in samples)sample.Clear();};
+        Add(body,Text("简洁与关闭暂停装饰预览；仪表读数始终实时。",12,colors.Muted),24,438,440,25);
+        PitAction(body,"返回",dialog.Close,488,430,100,35);
         dialog.ShowDialog();
     }
 

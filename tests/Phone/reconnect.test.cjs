@@ -14,10 +14,11 @@ const path=require('node:path');
    {stdio:['pipe','pipe','inherit']});
  const lines=createInterface({input:app.stdout});
  const exit=once(app,'exit');
+ let p;
  try{
    const [link]=await Promise.race([once(lines,'line'),exit.then(()=>{throw Error('fixture closed')})]);
    assert(/^https:\/\/127\.0\.0\.1:38671\/#/.test(link));
-   const p=await b.newPage({hasTouch:true,isMobile:true,viewport:{width:844,height:390},ignoreHTTPSErrors:true});
+   p=await b.newPage({hasTouch:true,isMobile:true,viewport:{width:844,height:390},ignoreHTTPSErrors:true});
    p.setDefaultTimeout(4000);
    const errors=[];p.on('pageerror',e=>errors.push(e.message));
    await p.addInitScript(()=>{
@@ -27,6 +28,7 @@ const path=require('node:path');
      window.WebSocket=class extends NativeSocket{
        constructor(url){
          super(url);
+         this.addEventListener('close',e=>window.fixtureClose={code:e.code,reason:e.reason,at:performance.now()});
          const held=[];
          this.addEventListener('message',e=>{
            if(!window.delayDownlink)return;
@@ -40,8 +42,12 @@ const path=require('node:path');
      };
      Object.defineProperty(window,"DeviceMotionEvent",{value:{requestPermission:async()=>"granted"}});
      window.degrees=0;window.spin=0;window.sampling=true;window.sent=0;
+     window.fixtureMotionAt=0;window.fixtureMaxMotionGap=0;
      setInterval(()=>{
-       if(!window.sampling)return;
+       if(!window.sampling){window.fixtureMotionAt=0;return;}
+       const now=performance.now();
+       if(window.fixtureMotionAt)window.fixtureMaxMotionGap=Math.max(window.fixtureMaxMotionGap,now-window.fixtureMotionAt);
+       window.fixtureMotionAt=now;
        const ev=new Event('devicemotion');
        const a=window.degrees*Math.PI/180;
        Object.assign(ev,{rotationRate:{alpha:0,beta:0,gamma:window.spin},
@@ -176,6 +182,15 @@ const path=require('node:path');
    assert.deepEqual(errors,[]);
    console.log('PASS: HTTPS/WSS + real DriveSession, release guard, signed pose, upright preference, 3 reconnects, '+
      duration+'s flat stationary, '+held+'s held +30°, 425ms pause keeps reference, manual center, sensor stall + manual recovery');
+ }catch(error){
+   if(p&&!p.isClosed())try{
+     console.error('RECONNECT FIXTURE STATE',JSON.stringify(await p.evaluate(()=>({
+       guide:document.querySelector('#guide')?.textContent,msg:document.querySelector('#msg')?.textContent,
+       motionGapMs:window.fixtureMaxMotionGap,close:window.fixtureClose,hidden:document.hidden,
+       active:typeof active!=='undefined'?active:null,statusAgeMs:typeof lastStatus==='number'?performance.now()-lastStatus:null
+     }))));
+   }catch{}
+   throw error;
  }finally{
    app.stdin.end('quit\n');lines.close();await b.close();await exit;
  }

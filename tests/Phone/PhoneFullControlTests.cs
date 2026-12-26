@@ -178,7 +178,10 @@ internal static partial class Verification
                         await Disconnected(4107);
                     }
                 }
-                foreach(int closeCode in new[]{1000,4201,4210,4211})
+                foreach(var (closeCode,detail,label) in new[]{(1000,"",""),(4201,"",""),(4210,"screen-orientation","屏幕方向改变"),
+                    (4210,"layout-unusable","横屏驾驶区不可用"),(4211,"queue-timeout","发送排队超时"),
+                    (4211,"release-blocked","无法及时发送松手归零"),(4211,"queue-limit","发送队列已满"),
+                    (4211,"send-error","发送异常"),(4211,"lease-expired","触控续租已超时"),(4211,"PRIVATE-MUST-NOT-LEAK","")})
                 {
                     var (peer,echo)=await Pair();
                     using(peer)
@@ -187,8 +190,10 @@ internal static partial class Verification
                         await WaitFor(()=>Controls(0,0,0),"new per-socket sequence");
                         await Write(peer,$"[{echo},2,2,17,31,64]");
                         await WaitFor(()=>Controls(17,31,64),"new session controls");
-                        await peer.CloseOutputAsync((WebSocketCloseStatus)closeCode,"",ct);
+                        await peer.CloseOutputAsync((WebSocketCloseStatus)closeCode,detail,ct);
                         await Disconnected(closeCode);
+                        Require((label.Length==0||host.LastDisconnect.Contains(label))&&
+                            !host.LastDisconnect.Contains("PRIVATE-MUST-NOT-LEAK"),"bounded close reason, no arbitrary peer text");
                     }
                 }
             }

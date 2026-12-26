@@ -64,14 +64,10 @@
 
     <ControlTemplate x:Key="ButtonFrame" TargetType="Button">
           <Grid>
-            <Border Name="Shape" CornerRadius="6" SnapsToDevicePixels="True" Background="{TemplateBinding Background}"
+            <Border Name="Shape" CornerRadius="8" SnapsToDevicePixels="True" Background="{TemplateBinding Background}"
                     BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"/>
-            <Border Name="MotionSheen" IsHitTestVisible="False" CornerRadius="6" Opacity="0" Margin="1">
-              <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                <GradientStop Color="#26FFFFFF" Offset="0"/><GradientStop Color="#0DFFFFFF" Offset=".48"/>
-                <GradientStop Color="#10FFFFFF" Offset="1"/>
-              </LinearGradientBrush></Border.Background>
-            </Border>
+            <Border Name="MotionSheen" IsHitTestVisible="False" CornerRadius="8" Opacity="0" Margin="1"
+                    Background="#1CFFFFFF"/>
             <local:MotionInk x:Name="MotionHint" IsHitTestVisible="False"/>
             <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
           </Grid>
@@ -182,13 +178,13 @@
 
     <ControlTemplate x:Key="SocketFrame" TargetType="Button">
           <Grid>
-            <Path Name="Shape" Stretch="Fill" Fill="{TemplateBinding Background}" Stroke="{TemplateBinding BorderBrush}"
-                  StrokeThickness="1" Data="M0,0 H94 L100,22 V100 H0 Z"/>
+            <Border Name="Shape" CornerRadius="9" Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"/>
             <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
           </Grid>
           <ControlTemplate.Triggers>
-            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Shape" Property="StrokeThickness" Value="2"/></Trigger>
-            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Shape" Property="StrokeThickness" Value="2"/><Setter TargetName="Shape" Property="Stroke" Value="{DynamicResource PitAccent}"/></Trigger>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Shape" Property="BorderThickness" Value="2"/></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Shape" Property="BorderThickness" Value="2"/><Setter TargetName="Shape" Property="BorderBrush" Value="{DynamicResource PitAccent}"/></Trigger>
             <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.48"/></Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>

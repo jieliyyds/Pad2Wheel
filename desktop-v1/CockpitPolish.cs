@@ -35,7 +35,7 @@ internal static class CockpitPolish
     }
     internal static bool IsLight(Color c) => .2126*c.R + .7152*c.G + .0722*c.B > 150;
 
-    // Like powder-coated metal: a quiet upper highlight, a deeper lower face.
+    // Flat tonal surfaces subtly separate panels without any material imitation or bevel.
     internal static Brush Finish(Brush source)
     {
         if (SystemParameters.HighContrast || source is not SolidColorBrush solid || solid.Color.A != 255) return source;
@@ -43,9 +43,9 @@ internal static class CockpitPolish
         if (finishes.TryGetValue(c,out var existing)) return existing;
         bool light=IsLight(c);
         var material=new LinearGradientBrush { StartPoint=new Point(.12,0), EndPoint=new Point(.86,1) };
-        material.GradientStops.Add(new GradientStop(Mix(c,Colors.White,light ? .06 : .052),0));
+        material.GradientStops.Add(new GradientStop(Mix(c,Colors.White,light ? .035 : .022),0));
         material.GradientStops.Add(new GradientStop(c,.38));
-        material.GradientStops.Add(new GradientStop(Mix(c,Colors.Black,light ? .035 : .16),1));
+        material.GradientStops.Add(new GradientStop(Mix(c,Colors.Black,light ? .015 : .027),1));
         material.Freeze();
         return finishes.GetOrAdd(c,material);
     }
@@ -60,10 +60,10 @@ internal static class CockpitPolish
     {
         if (SystemParameters.HighContrast || source is not SolidColorBrush solid) return source;
         if (pedals.TryGetValue(solid.Color,out var existing)) return existing;
-        var b=new LinearGradientBrush { StartPoint=new Point(0,0), EndPoint=new Point(0,1) };
-        b.GradientStops.Add(new GradientStop(Mix(solid.Color,Colors.White,.20),0));
-        b.GradientStops.Add(new GradientStop(solid.Color,.36));
-        b.GradientStops.Add(new GradientStop(Mix(solid.Color,Colors.Black,.23),1));
+        // Directional color only, no vertical shine, shadow or physical ribbing.
+        var b=new LinearGradientBrush { StartPoint=new Point(0,0), EndPoint=new Point(1,0) };
+        b.GradientStops.Add(new GradientStop(Mix(solid.Color,Colors.White,.10),0));
+        b.GradientStops.Add(new GradientStop(solid.Color,1));
         b.Freeze();
         return pedals.GetOrAdd(solid.Color,b);
     }

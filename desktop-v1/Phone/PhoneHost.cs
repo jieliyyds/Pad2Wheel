@@ -18,6 +18,15 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
 {
     internal const int Port = 38671;
     private volatile bool raceEnabled;
+    // Presentation only: a fixed palette key, published by the desktop UI.
+    // The WSS worker never reads WPF or settings storage and does not restart.
+    private volatile string themeKey = "apex-dark";
+    internal string Theme => themeKey;
+    internal void SetTheme(string key)
+    {
+        if (key is "apex-dark" or "mono-dark" or "classic-dark" or "apex-light" or "mono-light" or "classic-light")
+            themeKey = key;
+    }
     internal bool RaceEnabled { get => dashboard && raceEnabled; set => raceEnabled = dashboard && value; }
     internal string Origin => $"https://{adapter.Address}:{Port}";
     private readonly string key = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
@@ -179,8 +188,13 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
     // packets; its age is NOT the age of those samples. Never use an expired packet
     // for control, even when the IMU appears healthy. Keep only the pairing alive
     // during a short resynchronization, not the previous steering state.
+    private sealed record HapticRequest(long Id, bool Enabled);
     private sealed class Feedback
     {
+        private volatile HapticRequest haptic = new(0, false);
+        internal HapticRequest Haptic => haptic;
+        internal void SetHaptic(long id, bool enabled) => haptic = new(id, enabled);
+        internal void StopHaptic() => haptic = new(haptic.Id, false);
         internal long SentMs, HoldAt, ResumeAfter, ProbeMs;
         internal long LastSent => Volatile.Read(ref SentMs);
         internal long Hold => Volatile.Read(ref HoldAt);
@@ -194,6 +208,35 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
         return peer is 1000 or >= 4201 and <= 4207 or 4210 or 4211 ? peer : 1006;
     }
 
+    // The browser may identify a private close reason, but arbitrary peer text
+    // is never copied into the UI/log. Only these exact finite protocol values
+    // can survive; old clients/unknown strings remain unspecified.
+    private static (string Key, string Label) PeerDetail(WebSocket socket, int code)
+    {
+        var detail = socket.CloseStatusDescription;
+        return code switch
+        {
+            4210 => detail switch
+            {
+                "screen-orientation" => ("screen-orientation", "屏幕方向改变"),
+                "layout-unusable" => ("layout-unusable", "横屏驾驶区不可用"),
+                _ => ("unspecified", "")
+            },
+            4211 => detail switch
+            {
+                "queue-timeout" => ("queue-timeout", "发送排队超时"),
+                "queue-limit" => ("queue-limit", "发送队列已满"),
+                "release-blocked" => ("release-blocked", "无法及时发送松手归零"),
+                "socket-not-open" => ("socket-not-open", "连接已关闭"),
+                "sequence-invalid" => ("sequence-invalid", "触控编号异常"),
+                "queue-invalid" => ("queue-invalid", "发送队列状态异常"),
+                "send-error" => ("send-error", "发送异常"),
+                "lease-expired" => ("lease-expired", "触控续租已超时"),
+                _ => ("unspecified", "")
+            },
+            _ => ("none", "")
+        };
+    }
     private static bool TransportFailure(Exception e) =>
         e is WebSocketException or IOException or OperationCanceledException or InvalidOperationException;
 
@@ -261,9 +304,10 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
                 if (steering) Input.Interrupt();
                 // A client cannot grant itself a control channel. Only the PC's
                 // selected mapping sets these extra capabilities.
+                string theme = Theme;
                 var auth = TouchControls
-                    ? JsonSerializer.SerializeToUtf8Bytes(new { key, steering, dashboard, touch = true, touchPedals = TouchPedals, touchButtons = TouchButtons, handheldRange = HandheldRange })
-                    : JsonSerializer.SerializeToUtf8Bytes(new { key, steering, dashboard });
+                    ? JsonSerializer.SerializeToUtf8Bytes(new { key, steering, dashboard, touch = true, touchPedals = TouchPedals, touchButtons = TouchButtons, handheldRange = HandheldRange, haptics = steering && raceHub != null, theme })
+                    : JsonSerializer.SerializeToUtf8Bytes(new { key, steering, dashboard, haptics = steering && raceHub != null, theme });
                 await socket.SendAsync(auth, WebSocketMessageType.Text, true, authDeadline.Token);
             }
 
@@ -271,7 +315,7 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
             send = SendDashboard(socket, producerStop.Token, feedback, () => Volatile.Read(ref press));
             long lastSeq = 0, lastControlSeq = 0;
             double lastTime = -1, lastAngle = 0;
-            long lastCenter = 0, lastEcho = 0, lastId = 0;
+            long lastCenter = 0, lastEcho = 0, lastId = 0, lastHapticId = 0, lastHapticEnable = 0;
             while (socket.State == WebSocketState.Open)
             {
                 token.Token.ThrowIfCancellationRequested();
@@ -305,12 +349,30 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
                 { cause = waitingForSync == 0 ? 4108 : 4101; break; }
                 if (!msg.EndOfMessage || msg.MessageType != WebSocketMessageType.Text)
                 { cause = 4107; break; }
-                lastRx = now;
                 var packet = JsonSerializer.Deserialize<double[]>(data.AsSpan(0, msg.Count));
                 if (packet == null || packet.Length < 2 || !double.IsFinite(packet[0]) || packet[0] < 0 ||
                     packet[0] > 9007199254740991L) { cause = 4107; break; }
                 long echo = (long)packet[0];
                 double ahead = now * (1000.0 / Stopwatch.Frequency) - echo;
+                // Optional local phone vibration request: one user click.
+                // Its echo and sequence are independently validated and
+                // cannot refresh input, cause sync, or break healthy driving.
+                // An 11-field IMU packet may legitimately have sequence 3.
+                if (packet[1] == 3 && packet.Length != 11)
+                {
+                    if (!steering || raceHub == null || packet.Length != 4 ||
+                        !Integer(packet[2], 1, 9007199254740991L) || !Integer(packet[3], 0, 1))
+                    { feedback.StopHaptic(); continue; }
+                    if (lastHapticId >= (long)packet[2]) continue;
+                    lastHapticId = (long)packet[2];
+                    bool enabled = packet[3] == 1 && echo > 0 && echo >= lastEcho && ahead >= -1 && ahead < 250 &&
+                        echo <= feedback.LastSent && feedback.Hold == 0 &&
+                        (lastHapticEnable == 0 || Frame.Seconds(now, lastHapticEnable) >= .25);
+                    if (enabled) lastHapticEnable = now;
+                    feedback.SetHaptic(lastHapticId, enabled);
+                    continue;
+                }
+                lastRx = now;
                 echoAge = ahead;
                 if (echo == 0 || (lastEcho == 0 && ahead >= 250)) { cause = 4101; break; }
                 if (echo < lastEcho || ahead < -1 || echo > feedback.LastSent) { cause = 4102; break; }
@@ -322,6 +384,7 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
                     hold = now;
                     Volatile.Write(ref feedback.ProbeMs, 0);
                     Volatile.Write(ref feedback.HoldAt, hold);
+                    feedback.StopHaptic();
                     press?.Cancel();
                     if (steering) Input.Interrupt();
                     Volatile.Write(ref ping, -1);
@@ -433,7 +496,8 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
                 long now = Stopwatch.GetTimestamp();
                 long Age(long at) => at == 0 ? -1 : (long)(Frame.Seconds(now, at) * 1000);
                 if (cause == 1006 && lifetime.IsCancellationRequested) cause = 4109;
-                lastDisconnect = $"{Describe(cause)}（{cause}）";
+                var detail = PeerDetail(socket, cause);
+                lastDisconnect = $"{Describe(cause)}（{cause}）" + (detail.Label.Length == 0 ? "" : " · " + detail.Label);
                 Volatile.Write(ref ping, -1);
                 Volatile.Write(ref occupied, 0);
                 token.Cancel();
@@ -467,7 +531,7 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
                 ObserveFault(receive);
                 Diagnostics.Write($"phone closed code={cause} steering={steering} durationMs={Age(pairedAt)} " +
                     $"lastRxMs={Age(lastRx)} lastMotionMs={Age(lastMotion)} echoAgeMs={echoAge:F0} sensorGapMs={sensorGap:F0} " +
-                    $"closeOutputSent={closeSent}");
+                    $"closeOutputSent={closeSent} peerDetail={detail.Key}");
             }
         }
     }
@@ -499,20 +563,36 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
             if (steering && view.Running && view.FrameAt < feedback.Gate)
                 view = new Telemetry("等待当前连接的转向数据", 3, true, CenterHint: "input");
             var center = latestCenter();
-            var race = demand?.Read(RaceEnabled);
-            long echo = Feedback.Millis(Stopwatch.GetTimestamp());
-            Volatile.Write(ref feedback.SentMs, echo);
+            var haptic = feedback.Haptic;
             long hold = feedback.Hold;
+            bool wantsHaptic = steering && haptic.Enabled && hold == 0;
+            var race = demand?.Read(RaceEnabled, wantsHaptic, haptic.Id);
+            long now = Stopwatch.GetTimestamp();
+            var phoneMotion = wantsHaptic ? Input.Diagnostic : null;
+            var phoneEffect = steering && phoneMotion is { } current && current.At >= feedback.Gate &&
+                Frame.Seconds(now, current.At) is >= 0 and < .20 ? demand?.Haptics(view, now) ?? default : default;
+            var haptics = steering && raceHub != null ? new
+            {
+                request = haptic.Id, enabled = wantsHaptic, ready = wantsHaptic && phoneEffect.Ready, revoked = phoneEffect.Revoked,
+                seq = phoneEffect.Event?.Sequence, kind = phoneEffect.Event?.Kind,
+                ageMs = phoneEffect.Event != null ? (int?)phoneEffect.AgeMs : null
+            } : null;
+            long echo = Feedback.Millis(now);
+            Volatile.Write(ref feedback.SentMs, echo);
             if (hold != 0 && echo > Feedback.Millis(hold))
                 Interlocked.CompareExchange(ref feedback.ProbeMs, echo, 0);
-            var bytes = hold != 0 ? JsonSerializer.SerializeToUtf8Bytes(new { echo, sync = true }) :
-                !dashboard && !TouchControls ? JsonSerializer.SerializeToUtf8Bytes(new { echo, running = view.Running, steeringState = SteeringStatus(view) }) :
+            string theme = Theme;
+            var bytes = hold != 0 ? JsonSerializer.SerializeToUtf8Bytes(new { echo, sync = true, theme }) :
+                !dashboard && !TouchControls ? haptics == null
+                    ? JsonSerializer.SerializeToUtf8Bytes(new { echo, running = view.Running, steeringState = SteeringStatus(view), theme })
+                    : JsonSerializer.SerializeToUtf8Bytes(new { echo, running = view.Running, steeringState = SteeringStatus(view), ping = Ping, haptics, theme }) :
                 JsonSerializer.SerializeToUtf8Bytes(new {
-                echo,
+                echo, theme,
                 centerHint = view.CenterHint, centerId = center?.Id, centerState = center?.State,
                 angle = Math.Round(view.Angle, 1), gas = view.Throttle, brake = view.Brake,
                 fxPedals = pedalsMapped && view.Fresh,
                 preview = view.Preview.HasValue ? Math.Round(view.Preview.Value, 1) : (double?)null,
+                haptics,
                 race = race == null ? null : new { state = race.State, kmh = race.Kmh, rpm = race.Rpm, limit = race.Limit, gear = race.Gear },
                 hz = Math.Round(view.InputRate), ping = Ping, ready = view.Fresh && view.Stage == 4,
                 running = view.Running, live = view.Live, stage = view.Stage, fresh = view.Fresh

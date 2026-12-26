@@ -184,6 +184,7 @@ internal static partial class Verification
             TestDeviceDraftLeave(scratch,folder);
             TestGuideProgressNoBlue(scratch,folder);
             TestStartupUpdateNotice(scratch,folder);
+            TestPhoneTheme(scratch,folder);
             string isolationScratch=Path.Combine(scratch,"isolation-fixtures");
             Directory.CreateDirectory(isolationScratch);
             var isolationChecks=new List<string>();

@@ -52,8 +52,18 @@ internal sealed class RaceFeed(int port = RaceFeed.Port) : IDisposable
     private RaceStatus current = Waiting;
     private long receivedAt, lastPoll, retryAfter;
     private uint? timestamp;
+    internal long Epoch { get; private set; }
     internal RacePacket? Latest { get; private set; }
     internal IPEndPoint Endpoint => receiver?.LocalEndPoint as IPEndPoint;
+    // Only the existing UDP worker calls this; stale/replayed packets never
+    // extend receivedAt. Phone effects have their own stricter age.
+    internal bool TryLatest(long now, out RacePacket frame)
+    {
+        frame = default;
+        if (Latest is not { } packet || now < receivedAt || now - receivedAt >= Stopwatch.Frequency / 5) return false;
+        frame = packet;
+        return true;
+    }
     private static bool Expired(long now, long before) => now - before >= Stopwatch.Frequency / 4;
     internal RaceStatus Poll(Telemetry view, bool enabled, long now)
     {
@@ -83,6 +93,7 @@ internal sealed class RaceFeed(int port = RaceFeed.Port) : IDisposable
                 if (!RacePacket.TryRead(buffer.AsSpan(0, size), out var packet)) continue;
                 if (packet.Status.State == "paused")
                 {
+                    if (Latest.HasValue) Epoch++;
                     Latest = null;
                     current = packet.Status;
                     timestamp = packet.Timestamp;
@@ -113,6 +124,7 @@ internal sealed class RaceFeed(int port = RaceFeed.Port) : IDisposable
     }
     public void Dispose()
     {
+        if (receiver != null || timestamp.HasValue) Epoch++;
         receiver?.Dispose();
         receiver = null;
         timestamp = null;
@@ -126,6 +138,7 @@ internal sealed class RaceFeed(int port = RaceFeed.Port) : IDisposable
 internal sealed class RumbleEffects
 {
     private readonly Action<double, double> send;
+    private readonly Action<string> eventRaised;
     private bool hadData, slipping, pulsing;
     private long latest, pulseEnd, nextSlip, nextShift;
     private uint previousTimestamp;
@@ -133,7 +146,21 @@ internal sealed class RumbleEffects
     internal int Shifts { get; private set; }
     internal int Slips { get; private set; }
 
-    internal RumbleEffects(Action<double, double> send) { this.send = send; }
+    internal RumbleEffects(Action<double, double> send, Action<string> eventRaised = null)
+    { this.send = send; this.eventRaised = eventRaised; }
+
+    // Phone only: when a subscription becomes eligible, observe the current
+    // game state without replaying its already-active slip or shift.
+    internal void Prime(RacePacket frame, long now)
+    {
+        Reset();
+        if (frame.Status.State != "live") return;
+        previousTimestamp = frame.Timestamp;
+        previousGear = frame.Status.Gear.Value;
+        latest = now;
+        hadData = true;
+        slipping = frame.Slip >= 0.95f;
+    }
 
     internal void Feed(RacePacket frame, long now)
     {
@@ -155,6 +182,7 @@ internal sealed class RumbleEffects
             nextShift = now + 200;
             Pulse(now, 0.16, 0, 90);
             Shifts++;
+            eventRaised?.Invoke("shift");
         }
         else if (!pulsing && !slipping && now >= nextSlip && frame.Slip > 1.15f)
         {
@@ -162,6 +190,7 @@ internal sealed class RumbleEffects
             nextSlip = now + 450;
             Pulse(now, 0.20, 0, 120);
             Slips++;
+            eventRaised?.Invoke("slip");
         }
     }
 
@@ -193,6 +222,11 @@ internal sealed class RumbleEffects
     }
 }
 
+// One latest, ephemeral event. Sequence and subscription generation never
+// belong to the IMU/touch input protocol. No queue or replay.
+internal sealed record PhoneHapticEvent(long Generation, long Sequence, string Kind, long At);
+internal readonly record struct PhoneHapticStatus(bool Ready, PhoneHapticEvent Event, int AgeMs, bool Revoked = false);
+
 // The physical target must match the slot already bound by the input mixer.
 internal sealed class RaceHub(int port = RaceFeed.Port, Func<int> soleSlot = null, Func<uint,ushort,uint> motor = null,
     Func<int,string> identify = null)
@@ -202,22 +236,70 @@ internal sealed class RaceHub(int port = RaceFeed.Port, Func<int> soleSlot = nul
     internal IPEndPoint Endpoint => endpoint;
     private volatile RaceStatus status = new("waiting");
     private volatile int slot = -1;
-    private int subscribers;
+    private int subscribers, hapticSubscribers;
+    private long hapticGeneration, hapticReadyGeneration, hapticRevokedGeneration, hapticSequence;
+    private readonly object hapticClaimGate = new();
+    private long hapticOwnerCounter, hapticNewestOwner, hapticGenerationCounter;
+    // A previous socket's producer may drain after a newer socket pairs.
+    // It may neither reclaim nor revoke the newer explicit subscription.
+    private long ClaimHaptic(long owner)
+    {
+        lock (hapticClaimGate)
+        {
+            if (owner < hapticNewestOwner) return 0;
+            hapticNewestOwner = owner;
+            var gen = ++hapticGenerationCounter;
+            Volatile.Write(ref hapticGeneration, gen);
+            return gen;
+        }
+    }
+    private void ReleaseHaptic(long owner, long generation)
+    {
+        lock (hapticClaimGate)
+        {
+            if (owner == hapticNewestOwner && generation == Volatile.Read(ref hapticGeneration))
+                Volatile.Write(ref hapticGeneration, 0);
+        }
+    }
+    private volatile PhoneHapticEvent latestHaptic;
     internal bool Armed => slot >= 0;
     private string Identify(int index) => (identify ?? GripTarget.Signature)(index);
     internal void Disarm() => slot = -1;
     internal Demand Dashboard() => new(this);
     internal sealed class Demand(RaceHub hub) : IDisposable
     {
-        private bool subscribed;
-        internal RaceStatus Read(bool enabled)
+        private readonly long owner = Interlocked.Increment(ref hub.hapticOwnerCounter);
+        private bool subscribed, haptics;
+        private long request, generation;
+        internal RaceStatus Read(bool enabled, bool phoneHaptics = false, long hapticRequest = 0)
         {
-            if (subscribed != enabled)
+            bool demand = enabled || phoneHaptics;
+            if (subscribed != demand)
             {
-                subscribed = enabled;
-                Interlocked.Add(ref hub.subscribers, enabled ? 1 : -1);
+                subscribed = demand;
+                Interlocked.Add(ref hub.subscribers, demand ? 1 : -1);
+            }
+            if (haptics != phoneHaptics || phoneHaptics && request != hapticRequest)
+            {
+                if (haptics != phoneHaptics)
+                    Interlocked.Add(ref hub.hapticSubscribers, phoneHaptics ? 1 : -1);
+                request = hapticRequest;
+                haptics = phoneHaptics;
+                if (phoneHaptics) generation = hub.ClaimHaptic(owner);
+                else { hub.ReleaseHaptic(owner, generation); generation = 0; }
             }
             return enabled ? hub.status : null;
+        }
+        internal PhoneHapticStatus Haptics(Telemetry view, long now)
+        {
+            if (!haptics) return default;
+            if (generation == 0 || generation != Volatile.Read(ref hub.hapticGeneration) ||
+                generation == Volatile.Read(ref hub.hapticRevokedGeneration)) return new(false, null, 0, true);
+            if (generation != Volatile.Read(ref hub.hapticReadyGeneration) || !PhoneHapticSafe(view, now)) return default;
+            var evt = hub.latestHaptic;
+            if (evt == null || evt.Generation != generation || now < evt.At ||
+                now - evt.At >= Stopwatch.Frequency / 10) return new(true, null, 0);
+            return new(true, evt, (int)((now - evt.At) * 1000.0 / Stopwatch.Frequency));
         }
         public void Dispose() => Read(false);
     }
@@ -230,6 +312,15 @@ internal sealed class RaceHub(int port = RaceFeed.Port, Func<int> soleSlot = nul
 
     internal static bool Safe(Telemetry view, long now) => view.Running && view.Live && view.Fresh &&
         view.Stage == 4 && !view.Ambiguous && view.PadReady && GripTarget.Eligible(view) &&
+        view.FrameAt > 0 && Frame.Seconds(now, view.FrameAt) is >= 0 and < 0.20;
+
+    // No physical XInput slot or motor preference is required. The phone
+    // still requires actual live output, fresh input and the existing FH4
+    // whitelist/foreground. This is not another source of game rumble.
+    internal static bool PhoneHapticSafe(Telemetry view, long now) =>
+        view.Running && view.Live && view.Fresh && view.Stage == 4 && !view.Ambiguous &&
+        view.PadReady && !view.Recenter && !view.ResumePending && view.Game == "fh4" &&
+        string.Equals(view.Foreground, "ForzaHorizon4.exe", StringComparison.OrdinalIgnoreCase) &&
         view.FrameAt > 0 && Frame.Seconds(now, view.FrameAt) is >= 0 and < 0.20;
 
     internal IDisposable Run(Func<Telemetry> read, CancellationToken token, int boundSlot)
@@ -272,6 +363,28 @@ internal sealed class RaceHub(int port = RaceFeed.Port, Func<int> soleSlot = nul
             uint result = motor?.Invoke((uint)active, motors.Left) ?? XInputSetState((uint)active, ref motors);
             if (result != 0 && !(left == 0 && result == 1167)) throw new InvalidOperationException("XInput " + result);
         });
+        // A separate detector reuses the proven FH4 thresholds and time
+        // logic, but can never call XInputSetState. The first fresh packet
+        // primes the current gear/slip; no previous events are delivered.
+        long phoneGeneration = 0;
+        bool phonePrimed = false;
+        uint? phoneObserved = null;
+        long phoneFeedEpoch = -1, phoneLastAt = 0;
+        var phoneEffects = new RumbleEffects((_, _) => { }, kind =>
+        {
+            latestHaptic = new(phoneGeneration, Interlocked.Increment(ref hapticSequence), kind, Stopwatch.GetTimestamp());
+        });
+        void StopPhone(bool revoke = false)
+        {
+            if (revoke && phonePrimed && phoneGeneration > 0)
+                Volatile.Write(ref hapticRevokedGeneration, phoneGeneration);
+            phonePrimed = false;
+            phoneObserved = null;
+            phoneFeedEpoch = -1; phoneLastAt = 0;
+            phoneEffects.Reset();
+            latestHaptic = null;
+            Volatile.Write(ref hapticReadyGeneration, 0);
+        }
         try
         {
             while (!token.IsCancellationRequested)
@@ -296,6 +409,32 @@ internal sealed class RaceHub(int port = RaceFeed.Port, Func<int> soleSlot = nul
                         active = -1;
                     }
                     status = receiver.Poll(view, active >= 0 || Volatile.Read(ref subscribers) > 0, now);
+                    long generation = Volatile.Read(ref hapticGeneration);
+                    if (phoneGeneration != generation) { StopPhone(); phoneGeneration = generation; }
+                    if (generation == 0 || Volatile.Read(ref hapticSubscribers) == 0) StopPhone();
+                    else if (phoneGeneration == Volatile.Read(ref hapticRevokedGeneration)) StopPhone();
+                    else if (!PhoneHapticSafe(view, now) || !receiver.TryLatest(now, out var phonePacket)) StopPhone(true);
+                    else if (phonePrimed && (phoneFeedEpoch != receiver.Epoch ||
+                        phoneObserved != phonePacket.Timestamp && Environment.TickCount64 - phoneLastAt >= 200))
+                        StopPhone(true);
+                    else if (!phonePrimed)
+                    {
+                        latestHaptic = null;
+                        phoneEffects.Prime(phonePacket, Environment.TickCount64);
+                        phoneObserved = phonePacket.Timestamp;
+                        phoneFeedEpoch = receiver.Epoch; phoneLastAt = Environment.TickCount64;
+                        phonePrimed = true;
+                        Volatile.Write(ref hapticReadyGeneration, generation);
+                    }
+                    else
+                    {
+                        if (phoneObserved != phonePacket.Timestamp)
+                        {
+                            phoneLastAt = Environment.TickCount64;
+                            phoneEffects.Feed(phonePacket, phoneLastAt);
+                            phoneObserved = phonePacket.Timestamp;
+                        }
+                    }
                     if (port == 0) endpoint = receiver.Endpoint;
                     if (active >= 0 && Safe(view, now) && receiver.Latest is { } packet)
                     {
@@ -306,6 +445,7 @@ internal sealed class RaceHub(int port = RaceFeed.Port, Func<int> soleSlot = nul
                 }
                 catch (Exception error) when (error is UserIssue or InvalidOperationException or DllNotFoundException or EntryPointNotFoundException)
                 {
+                    StopPhone(true);
                     Disarm();
                     Diagnostics.Write("XInput feedback disabled", error);
                     effects.Reset();
@@ -318,6 +458,7 @@ internal sealed class RaceHub(int port = RaceFeed.Port, Func<int> soleSlot = nul
         catch (Exception error) { Diagnostics.Write("FH4 feedback stopped", error); }
         finally
         {
+            StopPhone(true);
             Disarm();
             try { effects.Reset(); }
             catch (Exception error) { Diagnostics.Write("XInput stop not confirmed", error); }

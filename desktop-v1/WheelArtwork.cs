@@ -1,48 +1,25 @@
-using System.Globalization;
-using System.Windows;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
-
 namespace G7Pro;
 
-// Keep the original textured wheel, applying the existing live rotation to one cached drawing.
+// Only two flat, low-contrast arcs show the exact orientation modulo one turn.
+// This is an abstract brand accent, not a simulated wheel or a second input.
 internal static class WheelArtwork
 {
-    private static readonly Dictionary<string, DrawingGroup> Artwork = [];
+    private static readonly Dictionary<string,DrawingGroup> Artwork=[];
     internal static DrawingGroup For(PitPalette theme)
     {
-        // Light and dark share the same leather substrate and badge.
-        if (!Artwork.TryGetValue(theme.Inlay, out var drawing))
-            Artwork.Add(theme.Inlay, drawing = Create(theme.Inlay));
-        return drawing;
-    }
-
-    private static DrawingGroup Create(string inlay)
-    {
-        var wheel = new DrawingGroup();
-        var original = new BitmapImage(new Uri("pack://application:,,,/Assets/Wheel.png"));
-        using (var dc = wheel.Open())
+        string key=theme.Key;
+        if(Artwork.TryGetValue(key,out var existing))return existing;
+        var drawing=new DrawingGroup();
+        using(var d=drawing.Open())
         {
-            // Author the badge in the asset's native 800 × 800 coordinates. All four
-            // edges are solid #202A34, clear of the lower stripe, screws and frame.
-            dc.PushTransform(new ScaleTransform(608.0 / 800, 608.0 / 800));
-            dc.DrawImage(original, new Rect(0, 0, 800, 800));
-            // Mask the two small contrast inlays only. The bitmap, leather texture,
-            // screws, silhouette, spokes, lighting and pivot stay exactly as shipped.
-            var accent = Colorset.Brush(inlay);
-            var hub = Colorset.Brush("#202A34");
-            dc.DrawGeometry(Colorset.Brush("#0C1015"), null, Geometry.Parse("M366 159H436L422 194H380Z"));
-            dc.DrawGeometry(accent, null, Geometry.Parse("M376 160H426L417 182H385Z"));
-            dc.DrawLine(new Pen(Colorset.Brush("#70FFFFFF"), 2), new Point(379, 163), new Point(423, 163));
-            dc.DrawRectangle(hub, null, new Rect(345, 374, 110, 79));
-            dc.DrawGeometry(Colorset.Brush("#53606B"), null, Geometry.Parse("M360 442H445L439 448H354Z"));
-            dc.DrawGeometry(accent, null, Geometry.Parse("M360 442H388L382 448H354Z"));
-            var mark = new FormattedText("P2W", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                new Typeface("Bahnschrift"), 46, accent, 1);
-            dc.DrawText(mark, new Point(400 - mark.Width / 2, 404 - mark.Height / 2));
-            dc.Pop();
+            var ink=Colorset.Brush(theme.Ready);
+            var p=new Pen(CockpitPolish.Tint(ink,theme.Light?(byte)57:(byte)42),2)
+            {StartLineCap=PenLineCap.Round,EndLineCap=PenLineCap.Round};
+            p.Freeze();
+            d.DrawGeometry(null,p,Gauge.Arc(225,-18,18));
+            d.DrawGeometry(null,p,Gauge.Arc(225,162,198));
         }
-        if (wheel.CanFreeze) wheel.Freeze();
-        return wheel;
+        drawing.Freeze();Artwork.Add(key,drawing);return drawing;
     }
 }

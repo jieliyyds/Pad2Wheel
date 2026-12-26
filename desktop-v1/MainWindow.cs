@@ -164,6 +164,9 @@ internal sealed partial class MainWindow : Window
         if (page != "home") pairingOpen = false;
         else if (pairingOpen) detailsOpen=false;
         colors = new Colorset(store.Settings);
+        // Existing WSS status carries the selected visual palette. No phone
+        // restart, connection or input changes are needed for appearance.
+        phoneHost?.SetTheme(colors.Palette.Key);
         trace?.Recolor(colors);
         Background = colors.Canvas;
         Foreground = colors.Ink;

@@ -30,40 +30,35 @@ internal sealed class PitRoad(Colorset colors) : FrameworkElement
     {
         if (ActualWidth < 1 || ActualHeight < 1) return;
         dc.PushClip(new RectangleGeometry(new Rect(RenderSize)));
-        double center = ActualWidth / 2;
-        Point At(int side, double t, double lane = 0) => new(
-            center + side * (58 + (379 + lane * 34) * Math.Pow(t, 1.44)) + pose.Bend * 72 * t * t,
-            ActualHeight * (.36 + .63 * t) + lane * 3);
-        // Only draw the lateral track; leave a clear gap under the detailed wheel.
-        for (int side = -1; side <= 1; side += 2)
+        double middle=ActualWidth/2;
+        // A quiet negative-space horizontal wing, rather than a perspective
+        // road or imitation of a physical cockpit. The angle only bends the
+        // peripheral guides by a small amount outside the central readout.
+        Point At(int side,double t,int lane)=>new(
+            middle+side*(ActualWidth*(.245+.24*t)),
+            ActualHeight*(.54+.24*t*t)+lane*14+pose.Bend*24*t*side);
+        for(int side=-1;side<=1;side+=2)
         {
-            for (int i = 3; i < 12; i++)
+            for(int lane=-1;lane<=1;lane++)
             {
-                double t = i / 12.0;
-                dc.DrawLine(cross, At(side, t, -.94), At(side, t, 1.1));
-            }
-            for (int lane = -1; lane <= 1; lane++)
-            {
-                var path = new StreamGeometry();
-                using (var builder = path.Open())
+                var shape=new StreamGeometry();
+                using(var c=shape.Open())
                 {
-                    builder.BeginFigure(At(side, .18, lane), false, false);
-                    for (int j = 1; j <= 18; j++) builder.LineTo(At(side, .18 + .82 * j / 18, lane), true, true);
+                    c.BeginFigure(At(side,0,lane),false,false);
+                    for(int i=1;i<=16;i++)c.LineTo(At(side,i/16d,lane),true,true);
                 }
-                path.Freeze();
-                if (lane == 0 && pose.Intensity > 0)
+                shape.Freeze();dc.DrawGeometry(null,lane==0?line:cross,shape);
+                if(lane==0&&pose.Intensity>0)
                 {
-                    dc.PushOpacity(pose.Intensity);
-                    dc.DrawGeometry(null, rail, path);
-                    if (pose.Trails)
-                        for (int n = 0; n < 2; n++)
-                        {
-                            double end = .35 + .65 * ((pose.Phase + .5 * n) % 1);
-                            dc.DrawLine(trail, At(side, end - .085), At(side, end));
-                        }
+                    dc.PushOpacity(pose.Intensity*.5);
+                    dc.DrawGeometry(null,rail,shape);
+                    if(pose.Trails)
+                    {
+                        double end=.15+.85*(pose.Phase%1);
+                        dc.DrawLine(trail,At(side,Math.Max(0,end-.18),0),At(side,end,0));
+                    }
                     dc.Pop();
                 }
-                else dc.DrawGeometry(null, line, path);
             }
         }
         dc.Pop();

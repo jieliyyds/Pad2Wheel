@@ -146,6 +146,7 @@ internal sealed partial class MainWindow
         changingHost = true;
         pairingError = null;
         var next = new PhoneHost(selectedLan, phoneSteering, () => engine.State, engine.RequestCenter, Map.Dashboard == Source.Phone, engine.Race, Map.Pedals != Source.None, Map.PhonePedals, Map.PhoneButtons, Map.PhoneHandheld);
+        next.SetTheme(colors.Palette.Key);
         try
         {
             if (!LanAdapter.Discover().Contains(selectedLan)) throw new InvalidOperationException("网卡已变化，请刷新后重新选择。");

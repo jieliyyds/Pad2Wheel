@@ -11,7 +11,12 @@ async function fixture(browser,opts={}){
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.route(origin,r=>r.fulfill({contentType:'text/html',body:html}));
   await page.addInitScript(cap=>{
-    window.framesSent=[];window.motionSent=[];window.closes=[];window.pauseStatus=false;window.m={echo:1000,angle:23.5,gas:0,brake:0,hz:60,ping:9,ready:true,live:true,running:true,stage:4,fresh:true,...cap.initialStatus};
+    window.framesSent=[];window.motionSent=[];window.closes=[];window.closeDetails=[];window.fixturePointerEvents=[];
+    for(const type of ['pointerdown','pointerup','pointercancel','lostpointercapture'])window.addEventListener(type,e=>{
+      fixturePointerEvents.push({type,id:e.pointerId,at:performance.now(),target:e.target?.id});
+      if(fixturePointerEvents.length>32)fixturePointerEvents.shift();
+    },true);
+    window.pauseStatus=false;window.m={echo:1000,angle:23.5,gas:0,brake:0,hz:60,ping:9,ready:true,live:true,running:true,stage:4,fresh:true,...cap.initialStatus};
     window.WebSocket=class{
       constructor(){this.id=++window.socketCount||1;window.socketCount=this.id;window.sock=this;this.readyState=1;this.bufferedAmount=0;setTimeout(()=>this.onopen?.(),0)}
       send(raw){
@@ -21,12 +26,24 @@ async function fixture(browser,opts={}){
           return;
         }
         const p=JSON.parse(raw);
-        if(p.length===6&&p[1]===2)framesSent.push({p,at:performance.now(),socket:this.id});
+        if(p.length===6&&p[1]===2){
+          if(window.fixtureThrowTouchSend)throw Error('fixture write refused');
+          framesSent.push({p,at:performance.now(),socket:this.id,queued:this.bufferedAmount});
+        }
         if(p.length===11)motionSent.push({p,socket:this.id});
         if(p.length===3&&p[1]===1){m.centerId=p[2];m.centerState='accepted'}
       }
-      close(code){this.readyState=3;closes.push(code)}
+      close(code,detail){this.readyState=3;closes.push(code);closeDetails.push(detail)}
     };
+    if(cap.orientation){
+      // Native Chromium browser/event queue, deterministic Screen Orientation
+      // values for a same-size landscape flip (actual viewport resize and
+      // portrait cases below use Playwright/CDP without this stub).
+      const o=new EventTarget();
+      Object.assign(o,cap.orientation);
+      Object.defineProperty(window.screen,'orientation',{configurable:true,value:o});
+      window.fixtureScreenOrientation=o;
+    }
     let motionBusy=false;
     setInterval(()=>{
       if(window.sock?.auth&&sock.readyState===1&&!pauseStatus){
@@ -44,7 +61,7 @@ async function fixture(browser,opts={}){
     if(typeof DeviceMotionEvent!=='undefined'&&typeof DeviceMotionEvent.requestPermission==='function'){
       try{DeviceMotionEvent.requestPermission=async()=> 'granted'}catch{}
     }
-  },{dashboard:opts.dashboard??false,pedals:opts.pedals??true,buttons:opts.buttons??true,initialStatus:opts.initialStatus??{}});
+  },{dashboard:opts.dashboard??false,pedals:opts.pedals??true,buttons:opts.buttons??true,initialStatus:opts.initialStatus??{},orientation:opts.orientation??null});
   await page.goto(origin+'#fixture');
   async function connect(){
     await page.locator('#connect').tap();
@@ -54,10 +71,16 @@ async function fixture(browser,opts={}){
   await connect();
   const last=()=>page.evaluate(()=>framesSent.at(-1)?.p||[]);
   async function waitValues(gas,brake,keys){
-    await page.waitForFunction(([g,b,k])=>{
+    try{await page.waitForFunction(([g,b,k])=>{
       const p=framesSent.at(-1)?.p;
       return p?.[3]===g&&p[4]===b&&p[5]===k;
-    },[gas,brake,keys],{timeout:2000});
+    },[gas,brake,keys],{timeout:2000})}catch(error){
+      console.error('TOUCH FIXTURE STATE',JSON.stringify(await page.evaluate(()=>({
+        active,touchReady,closes,closeDetails,guide:document.querySelector('#guide').textContent,
+        contacts:[...touchContacts.keys()],current:framesSent.at(-1)?.p,events:fixturePointerEvents,
+        statusAge:performance.now()-lastStatus,motionAge:performance.now()-lastMotion
+      }))));throw error;
+    }
   }
   async function status(patch){
     await page.evaluate(p=>Object.assign(m,p),patch);
@@ -220,6 +243,81 @@ async function fixture(browser,opts={}){
       assert.ok(await z.page.evaluate(()=>closes.includes(4210)),'portrait center revoked, live='+live);
       await z.waitValues(0,0,0);assert.deepEqual(z.errors,[]);await z.page.close();
     }
+    // Reproduce the real iPhone 4210 reports: a same-landscape address
+    // bar/control area height shift must keep WSS and IMU, but all old
+    // pointers and key pulses become neutral until the new layout settles.
+    const layout=await fixture(browser,{orientation:{type:'landscape-primary',angle:90}}),l=layout.page;
+    await layout.pointer(710,'#touch-gas');await layout.pointer(711,'#touch-brake');await layout.waitValues(255,255,0);
+    const beforeSize=await l.evaluate(()=>({closes:closes.length,motion:motionSent.length}));
+    await l.setViewportSize({width:844,height:315});
+    await layout.waitValues(0,0,0);
+    await l.waitForFunction(()=>document.querySelector('#touch-cockpit').dataset.ready==='true'&&!document.querySelector('#touch-cockpit').hidden);
+    assert.equal(await l.evaluate(()=>closes.length),beforeSize.closes,'same landscape reflow does not disconnect');
+    assert.ok(await l.evaluate(n=>motionSent.length>n,beforeSize.motion),'same landscape reflow keeps IMU samples');
+    await layout.pointer(710,'#touch-gas','pointermove',0);await layout.pointer(711,'#touch-brake','pointermove',0);await layout.waitValues(0,0,0);
+    await layout.pointer(712,'#touch-gas');await layout.waitValues(255,0,0);
+    // Explicit real browser event with mocked screen angle: landscape-to-
+    // landscape orientation cannot be inferred from the viewport dimensions.
+    await l.evaluate(()=>{fixtureScreenOrientation.type='landscape-secondary';fixtureScreenOrientation.angle=270;
+      fixtureScreenOrientation.dispatchEvent(new Event('change'))});
+    await l.waitForSelector('#join:not([hidden])');await layout.waitValues(0,0,0);
+    assert.equal(await l.evaluate(()=>closes.at(-1)),4210);
+    assert.equal(await l.evaluate(()=>closeDetails.at(-1)),'screen-orientation');
+    assert.deepEqual(layout.errors,[]);await l.close();
+
+    // Reproduce the real 4211 short queue, now distinguish transient soft
+    // backpressure from fault. No old nonzero bytes may enter the socket
+    // with >256B queued; urgent release can send ONLY bounded zero.
+    const queue=await fixture(browser),u=queue.page;
+    await queue.pointer(720,'#touch-gas');await queue.waitValues(255,0,0);
+    // Simulate a short observed congested lease tick and clear it in the
+    // same Chromium task. The normal real retry timer runs afterward; RPC
+    // latency must not accidentally convert this into the 80ms fault case.
+    const short=await u.evaluate(()=>{
+      sock.bufferedAmount=300;const before=framesSent.length;
+      touchSendCurrent();
+      const result={before,after:framesSent.length,queued:touchQueueSince!==null,closed:closes.length};
+      sock.bufferedAmount=0;return result;
+    });
+    assert.equal(short.queued,true);assert.equal(short.closed,0);
+    assert.equal(short.after,short.before,'soft backlog defers without adding old nonzero frames');
+    await u.waitForFunction(n=>framesSent.length>n,short.before);await queue.waitValues(255,0,0);
+    await queue.pointer(721,'#touch-brake');await queue.waitValues(255,255,0);
+    const softReleasePoint=await queue.point('#touch-gas');
+    const reserved=await u.evaluate(({x,y})=>{
+      sock.bufferedAmount=300;
+      window.dispatchEvent(new PointerEvent('pointerup',{pointerId:720,pointerType:'touch',clientX:x,clientY:y,bubbles:true,cancelable:true}));
+      const frame=framesSent.at(-1),closed=closes.length;
+      sock.bufferedAmount=0;return {frame,closed};
+    },softReleasePoint);
+    assert.equal(reserved.closed,0,'bounded reserved zero keeps the short-stall connection');
+    assert.equal(reserved.frame.queued,300);assert.deepEqual(reserved.frame.p.slice(3),[0,0,0]);
+    await queue.waitValues(0,0,0);
+    await u.waitForFunction(()=>document.querySelector('#touch-cockpit').dataset.ready==='true');
+    await queue.pointer(721,'#touch-brake','pointermove',0);await queue.waitValues(0,0,0);
+    await queue.pointer(722,'#touch-brake');await queue.waitValues(0,255,0);
+    assert.ok(await u.evaluate(()=>framesSent.filter(x=>x.queued>256).every(x=>x.p.slice(3).join(',')==='0,0,0')));
+    // Make the release-vs-periodic-lease ordering explicit, so a periodic
+    // hard queue failure cannot race the release-specific assertion.
+    const releasePoint=await queue.point('#touch-brake');
+    await u.evaluate(({x,y})=>{
+      sock.bufferedAmount=900;
+      window.dispatchEvent(new PointerEvent('pointerup',{pointerId:722,pointerType:'touch',clientX:x,clientY:y,bubbles:true,cancelable:true}));
+    },releasePoint);
+    await u.waitForSelector('#join:not([hidden])');assert.equal(await u.evaluate(()=>closes.at(-1)),4211);
+    assert.equal(await u.evaluate(()=>closeDetails.at(-1)),'release-blocked');
+    await queue.connect();await queue.waitValues(0,0,0);
+    await queue.pointer(723,'#touch-gas');await queue.waitValues(255,0,0);
+    await u.evaluate(()=>sock.bufferedAmount=300);
+    await u.waitForSelector('#join:not([hidden])');
+    assert.equal(await u.evaluate(()=>closeDetails.at(-1)),'queue-timeout');
+    await queue.connect();await queue.waitValues(0,0,0);
+    await u.evaluate(()=>fixtureThrowTouchSend=true);
+    await queue.pointer(724,'#touch-gas');
+    await u.waitForSelector('#join:not([hidden])');
+    assert.equal(await u.evaluate(()=>closeDetails.at(-1)),'send-error');
+    await queue.assertOrder();assert.deepEqual(queue.errors,[]);await u.close();
+
     // Real layout measurement at small and large screens, normal and analog.
     // Each starts a fresh intended-size pairing. Do not reuse an already
     // centered socket and fake an instantaneous recenter before resize has

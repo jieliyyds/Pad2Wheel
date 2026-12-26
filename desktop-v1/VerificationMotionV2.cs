@@ -178,7 +178,7 @@ internal static partial class Verification
             Require(!File.ReadAllBytes(Path.Combine(folder,Name("01-guide-mid"))).SequenceEqual(
                 File.ReadAllBytes(Path.Combine(folder,Name("02-guide-settled")))),"animated and settled WPF frames differ");
             win.VerifyCockpitFrame(waiting);
-            Mid(first.Ceremony,MotionInk.Scene.Scan,"real waiting-data particle orbit");Shot("04-waiting-scan");
+            Mid(first.Ceremony,MotionInk.Scene.Scan,"real waiting-data spectral glints");Shot("04-waiting-scan");
             win.VerifyCockpitFrame(fresh);
             Mid(first.Ceremony,MotionInk.Scene.Link,"actual input ready edge");Shot("05-connected");
             int once=first.Ceremony.Starts;
@@ -246,6 +246,94 @@ internal static partial class Verification
             Exact(live,win.VerifyCockpitFrame(live));
             Require(off.Ceremony.CurrentScene==MotionInk.Scene.None&&off.Guide.IsEnabled,
                 "off retains exact input and normal buttons");
+            // Retained steering decoration may never become the control axis.
+            // Deterministic fixture timestamps test the actual measured segment,
+            // reverse, repeat, disable and transport loss independently.
+            if(!SystemParameters.HighContrast)
+            {
+                var physical=new Gauge(new Colorset(store.Settings)){Range=900};
+                long at=Stopwatch.GetTimestamp(), one=Math.Max(1,Stopwatch.Frequency/1000);
+                physical.Signal(true,true);
+                physical.Angle=0;physical.ShowMotionDetail(true,0,at);
+                Require(!physical.MotionDetailVisible,"first valid sample is not a fictitious trail");
+                physical.Angle=45;physical.ShowMotionDetail(true,45,at+one*16);
+                Require(physical.Angle==45&&physical.MotionDetailVisible&&physical.MotionDetailExtent<=10,
+                    "moving trail is bounded and exact wheel pose is preserved");
+                physical.Angle=40;physical.ShowMotionDetail(true,40,at+one*32);
+                Require(physical.Angle==40&&physical.MotionDetailExtent<=2,
+                    "reverse resets the trail to the real new measured segment");
+                physical.ShowMotionDetail(true,40,at+one*250);
+                Require(!physical.MotionDetailVisible,"stationary measured input has no free-running sheen");
+                physical.Angle=25;physical.ShowMotionDetail(true,25,at+one*265);
+                physical.ShowMotionDetail(false,25,at+one*266);
+                Require(!physical.MotionDetailVisible&&physical.Angle==25,"disabled motion keeps the actual angle");
+                physical.ShowMotionDetail(true,25,at+one*270);
+                physical.Angle=15;physical.ShowMotionDetail(true,15,at+one*285);
+                physical.Signal(false,false);
+                Require(!physical.MotionDetailVisible&&physical.Angle==15,
+                    "loss immediately removes optional trail; does not change retained last pose");
+            }
+            // This sample sequence is explicitly synthetic input. Render exact
+            // production WPF geometry at fixed phases independently of runner
+            // speed; the earlier checks exercise the real advancing clocks.
+            ChooseMode(MotionLook.Full);
+            win.VerifyPage("home",stopped);
+            win.UpdateLayout();
+            double[] phases=[.05,.22,.39,.56,.73,.90];
+            int studyIndex=0;
+            void Study(string label)
+            {
+                win.UpdateLayout();
+                var view=(FrameworkElement)win.Content;
+                view.Measure(new Size(1600,1000));view.Arrange(new Rect(0,0,1600,1000));view.UpdateLayout();
+                var raw=new RenderTargetBitmap(1600,1000,96,96,PixelFormats.Pbgra32);
+                raw.Render(view);
+                var art=new DrawingVisual();
+                using(var dc=art.RenderOpen())
+                {
+                    dc.DrawImage(raw,new Rect(0,0,1600,1000));
+                    dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(225,13,15,19)),null,new Rect(1050,950,515,35),5,5);
+                    var caption=new FormattedText("APEX 光谱  /  模拟输入  /  "+label,
+                        System.Globalization.CultureInfo.InvariantCulture,FlowDirection.LeftToRight,
+                        new Typeface("Microsoft YaHei UI"),16,Brushes.White,1);
+                    dc.DrawText(caption,new Point(1062,957));
+                }
+                var bitmap=new RenderTargetBitmap(1600,1000,96,96,PixelFormats.Pbgra32);bitmap.Render(art);
+                var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                using var file=File.Create(Path.Combine(folder,$"game-entry-modern-hud-study-{studyIndex++:D2}.png"));encoder.Save(file);
+            }
+            Study("未连接");
+            win.VerifyCockpitFrame(fresh);
+            var artwork=win.VerifyMotionElements().Ceremony;
+            var spectral=(Brush)new SolidColorBrush(Color.FromRgb(255,103,117));
+            foreach(double phase in phases)
+            {
+                artwork.VerificationFrame(MotionInk.Scene.Link,spectral,phase);Study("输入合位");
+            }
+            artwork.Clear();
+            win.VerifyCockpitFrame(recenter);
+            Study("右转 · 等待回中");
+            win.VerifyCockpitFrame(centered);
+            foreach(double phase in phases)
+            {
+                artwork.VerificationFrame(MotionInk.Scene.Center,spectral,phase);Study("基准锁定");
+            }
+            artwork.Clear();
+            Exact(live,win.VerifyCockpitFrame(live));
+            foreach(double phase in phases)
+            {
+                artwork.VerificationFrame(MotionInk.Scene.Live,spectral,phase);Study("允许输出");
+            }
+            artwork.Clear();
+            // Same live UI, different genuine fixture angle. Demonstrate the
+            // measured directional trail only when Windows motion is enabled.
+            var moved=live with{Angle=-117.25,FrameAt=Stopwatch.GetTimestamp()};
+            Exact(moved,win.VerifyCockpitFrame(moved));
+            Shot("modern-hud-real-pose-synthetic");
+            win.VerifyCockpitFrame(lost);
+            Study("断流 · 无输出");
+            File.WriteAllText(Path.Combine(folder,"motion-modern-hud-study.txt"),
+                "Synthetic input, actual production WPF drawing at sampled phases. 0 idle; 1-6 link; 7 turn; 8-13 center; 14-19 live; 20 loss. This is a visual study, not hardware or elapsed timing evidence.");
             File.WriteAllText(Path.Combine(folder,"motion-v2.txt"),
                 "PASS: actual WPF UI, real finite animation clock mid/settled frames, sequential guide, click ripple removed, real waiting/link/center/output edges (synthetic input), static on rebuild, loss cancellation, actual page navigation, calibration row decoration, synthetic save receipt, native click setting persistence, reduced/off, exact pose/pedals, no route or other preference rewrite. No physical controller/driver/game/performance benchmark.");
         }
