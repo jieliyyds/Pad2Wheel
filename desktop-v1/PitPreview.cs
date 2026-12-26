@@ -194,10 +194,11 @@ internal sealed partial class MainWindow
             new UpdateResult(UpdateState.Latest),
             new UpdateResult(UpdateState.NoStableRelease),
             new UpdateResult(UpdateState.Unavailable),
-            new UpdateResult(UpdateState.Upgrade,"v2.1.0",new Uri(UpdateCheck.Project+"/releases/tag/v2.1.0"))
+            new UpdateResult(UpdateState.Upgrade,"v2.1.0",new Uri(UpdateCheck.Project+"/releases/tag/v2.1.0"),Source:UpdateSource.GitHub)
         })
         {
             int count=releaseRequests;
+            lastManualUpdateCheck=null; // independent fixture outcome, not repeated real requests
             verifyUpdateCheck=()=>{
                 releaseRequests++;
                 Check(updateControls.Result.Text.Contains("正在检查") && !updateControls.Check.IsEnabled,
@@ -220,7 +221,7 @@ internal sealed partial class MainWindow
             }
         }
         updateLinks.Home.RaiseEvent(new RoutedEventArgs(System.Windows.Documents.Hyperlink.ClickEvent));
-        Check(opened==new Uri(UpdateCheck.Project),"project homepage");
+        Check(opened==new Uri(UpdateCheck.Website),"project website");
         updateLinks.Issues.RaiseEvent(new RoutedEventArgs(System.Windows.Documents.Hyperlink.ClickEvent));
         Check(opened==new Uri(UpdateCheck.Feedback),"project issues");
         verifyUpdateCheck=null; verifyProjectLink=null;

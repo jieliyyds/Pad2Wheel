@@ -56,8 +56,10 @@ internal static partial class Verification
         var running=stopped with{Running=true,Fresh=true,MotionReady=true,PadReady=true,Stage=4,Live=true,Angle=31.7};
         // Deliberately fictitious future version; no publication or real
         // download occurs. This uses the real Loaded/startup and WPF buttons.
-        var future=new UpdateResult(UpdateState.Upgrade,"v9.8.7",new Uri(UpdateCheck.Project+"/releases/tag/v9.8.7"),
-            "本次正式更新改善了连接指引、设备识别和游戏配置。完整变更及下载文件请查看官方发布页。");
+        var future=new UpdateResult(UpdateState.Upgrade,"v9.8.7",new Uri(UpdateCheck.Website),
+            "官网已确认正式 Windows 版本，但未提供更新摘要；请前往官网查看下载。",UpdateSource.Website);
+        var backupFuture=new UpdateResult(UpdateState.Upgrade,"v9.8.8",new Uri(UpdateCheck.Project+"/releases/tag/v9.8.8"),
+            "备用渠道返回的模拟更新摘要。",UpdateSource.GitHub);
         Profiles NewStore(string label,bool light=false,string motion=MotionLook.Full)
         {
             var store=new Profiles(Path.Combine(root,"update-notice-"+label));
@@ -175,6 +177,9 @@ internal static partial class Verification
             DraftClick(DraftButton(body,"check-updates"));
             Wait(()=>requests==2&&win.VerifyUpdateState.Result.State==UpdateState.Upgrade,"manual recheck succeeds");
             Require(win.VerifyUpdateState.Notice==null&&seenLinks.Count==0,"manual result remains inline, no repeat popup");
+            DraftClick(DraftButton(body,"check-updates"));
+            Require(requests==2&&status.Text.Contains("间隔 4 秒")&&open.Visibility==Visibility.Visible,
+                "rapid manual recheck is locally cooled down; no extra website/GitHub request and result remains usable");
             DraftClick(open);
             Require(seenLinks.SequenceEqual([future.ReleasePage]),"manual button opens only canonical exact tag");
             SameFiles(store,original);
@@ -198,7 +203,7 @@ internal static partial class Verification
             var focus=win.VerifyUpdateCritical[2];
             focus.Focus();Keyboard.Focus(focus);
             Require(ReferenceEquals(Keyboard.FocusedElement,focus),"actual focus before notification");
-            response.SetResult(future);
+            response.SetResult(backupFuture);
             Wait(()=>win.VerifyUpdateState.Notice?.IsLoaded==true,"light notice loaded");
             Geometry(win);
             Require(ReferenceEquals(Keyboard.FocusedElement,focus),"notice does not steal keyboard focus");
@@ -213,7 +218,7 @@ internal static partial class Verification
                 "default browser failure keeps visible safe retry rather than pretending download");
             browserUnavailable=false;
             DraftClick(open);
-            Require(seenLinks.SequenceEqual([future.ReleasePage])&&win.VerifyUpdateState.Notice==null&&!win.VerifyUpdateState.Watching,
+            Require(seenLinks.SequenceEqual([backupFuture.ReleasePage])&&win.VerifyUpdateState.Notice==null&&!win.VerifyUpdateState.Watching,
                 "explicit primary action opens only exact canonical release page and dismisses notice");
             SameFiles(store,original);
         }
@@ -317,6 +322,6 @@ internal static partial class Verification
             "late async response cannot revive closed window or start a timer");
 
         File.WriteAllText(Path.Combine(folder,"startup-update-notice.txt"),
-            "PASS: actual Loaded starts one asynchronous metadata check; synthetic live drive/device-page deferral; dark/compact/light actual in-app popup; critical action bounds; no activation or focus theft; exact version and summary; motion off; later/close/click/browser-failure behavior; manual recheck and exact canonical link; no-repeat refresh; current/no stable/network error silent; manual-first coalescing; pending offer superseded by explicit recheck; tiny viewport complete-card deferral; async close cleanup; settings and device bytes unchanged. Synthetic release responses only; no actual browser, download, install, driver, or hardware action.");
+            "PASS: actual Loaded starts one asynchronous metadata check; synthetic live drive/device-page deferral; dark/compact/light actual in-app popup; critical action bounds; no activation or focus theft; exact version and summary; motion off; later/close/click/browser-failure behavior; manual recheck, local cooldown, fixed official website and exact canonical fallback link; no-repeat refresh; current/no stable/network error silent; manual-first coalescing; pending offer superseded by explicit recheck; tiny viewport complete-card deferral; async close cleanup; settings and device bytes unchanged. Synthetic release responses only; no actual browser, download, install, driver, or hardware action.");
     }
 }

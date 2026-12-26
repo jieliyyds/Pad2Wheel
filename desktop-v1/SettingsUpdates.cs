@@ -14,7 +14,9 @@ internal sealed partial class MainWindow
     private (TextBlock Result, Button Check, Button Open) updateControls;
     private (Hyperlink Home, Hyperlink Issues) updateLinks;
     private Uri updatePage;
-    private string updateLinkError;
+    private string updateLinkError,updateCooldownNote;
+    private long? lastManualUpdateCheck;
+    private static readonly TimeSpan ManualUpdateCooldown=TimeSpan.FromSeconds(4);
     private Func<Task<UpdateResult>> verifyUpdateCheck;
     private Action<Uri> verifyProjectLink;
 
@@ -28,10 +30,11 @@ internal sealed partial class MainWindow
         Identify(status,"update-status");
         AutomationProperties.SetLiveSetting(status,AutomationLiveSetting.Polite);
         Add(box,status,425,21,724,31);
-        var check = Action("检查更新",()=>_ = CheckUpdates(),true);
+        var check = Action("检查更新",()=>_ = CheckUpdates(),true,tip:"优先检查官网，每次手动检查至少间隔 4 秒");
+        AutomationProperties.SetName(check,"检查更新");
         Identify(check,"check-updates");
         Add(box,check,1180,12,137,40);
-        var open = Action("查看新版  ↗",()=>{if(updatePage is not null) OpenProjectLink(updatePage);});
+        var open = Action("查看新版  ↗",()=>{if(UpdateCheck.IsTrustedReleaseLink(update)&&updatePage is not null) OpenProjectLink(updatePage);});
         Identify(open,"open-update-release");
         Add(box,open,1330,12,153,40);
         updateControls = (status,check,open);
@@ -48,7 +51,7 @@ internal sealed partial class MainWindow
             footer.Inlines.Add(link);
             return link;
         }
-        var project = Link("项目主页","project-home",UpdateCheck.Project);
+        var project = Link("项目官网","project-home",UpdateCheck.Website);
         footer.Inlines.Add(new Run("   ·   "));
         var feedback = Link("反馈问题","project-issues",UpdateCheck.Feedback);
         updateLinks=(project,feedback);
@@ -59,11 +62,23 @@ internal sealed partial class MainWindow
     private async Task CheckUpdates(bool automatic=false)
     {
         if (updatesClosed||update.State==UpdateState.Checking||(verifying&&verifyUpdateCheck is null))return;
+        if(!automatic)
+        {
+            if(lastManualUpdateCheck is { } last&&Stopwatch.GetElapsedTime(last)<ManualUpdateCooldown)
+            {
+                // No timer, loop, or extra HTTP request just to handle rapid
+                // clicks. Keep the last result and its trusted link usable.
+                updateCooldownNote="两次手动检查请间隔 4 秒";
+                PaintUpdate();
+                return;
+            }
+            lastManualUpdateCheck=Stopwatch.GetTimestamp();
+        }
         updateCheckStarted=true;
         // An explicit new check supersedes an older postponed notification,
         // even before the replacement HTTP response returns.
         if(!automatic)CancelQueuedUpdate();
-        updateLinkError=null;
+        updateLinkError=updateCooldownNote=null;
         update=new(UpdateState.Checking);
         PaintUpdate();
         UpdateResult result;
@@ -82,11 +97,14 @@ internal sealed partial class MainWindow
 
     private void PaintUpdate()
     {
-        updatePage = update.State == UpdateState.Upgrade ? update.ReleasePage : null;
+        updatePage = UpdateCheck.IsTrustedReleaseLink(update) ? update.ReleasePage : null;
         if (page != "settings" || updateControls.Result is null) return;
         var (status,check,open) = updateControls;
-        status.Text = updateLinkError ?? update.Text;
-        status.ToolTip=update.State==UpdateState.Upgrade?update.Summary:null;
+        status.Text = updateLinkError ?? (updateCooldownNote==null?update.Text:update.Text+" · "+updateCooldownNote);
+        status.ToolTip=update.State==UpdateState.Upgrade?update.Summary:
+            update.Source==UpdateSource.None?null:"版本来源："+update.SourceLabel;
+        open.Content=update.Source==UpdateSource.Website?"前往官网  ↗":"查看新版  ↗";
+        AutomationProperties.SetName(open,open.Content.ToString());
         status.Foreground = update.State switch
         {
             UpdateState.Upgrade => colors.Good,

@@ -41,8 +41,7 @@ internal sealed partial class MainWindow
 
     private void QueueUpdateNotice(UpdateResult candidate)
     {
-        if(updatesClosed||candidate.State!=UpdateState.Upgrade||candidate.ReleasePage==null||
-            string.IsNullOrEmpty(candidate.Version)||offeredUpdates.Contains(candidate.Version))return;
+        if(updatesClosed||!UpdateCheck.IsTrustedReleaseLink(candidate)||offeredUpdates.Contains(candidate.Version))return;
         if(queuedUpdate?.Version==candidate.Version)return;
         HideUpdateNotice();
         queuedUpdate=candidate;
@@ -144,7 +143,9 @@ internal sealed partial class MainWindow
         summary.ToolTip=summary.Text;
         Identify(summary,"update-notice-summary");
         content.Children.Add(summary);
-        updateNoticeFooter=Text("打开官方发布页；不会自动下载、安装。",12,colors.Muted);
+        updateNoticeFooter=Text(candidate.Source==UpdateSource.Website?
+            "打开 Pad2Wheel 官网；不会自动下载、安装。":
+            "打开 GitHub 官方发布页；不会自动下载、安装。",12,colors.Muted);
         updateNoticeFooter.Margin=new Thickness(0,9,0,0);
         updateNoticeFooter.MaxHeight=36;
         content.Children.Add(updateNoticeFooter);
@@ -156,14 +157,15 @@ internal sealed partial class MainWindow
         var later=Action("稍后",HideUpdateNotice,tip:"本次不再弹出，可在全局设置中查看");
         later.Height=35;Identify(later,"update-notice-later");
         actions.Children.Add(later);
-        var open=Action("前往下载  ↗",()=>
+        var open=Action(candidate.Source==UpdateSource.Website?"前往官网  ↗":"前往下载  ↗",()=>
         {
-            // Only an explicit user click opens the exact canonical release
-            // page. No download/install, process stop, or local file writes.
+            // Only explicit user action opens the fixed official site, or
+            // the exact trusted GitHub release on the fallback path.
+            if(!UpdateCheck.IsTrustedReleaseLink(candidate))return;
             if(OpenProjectLink(candidate.ReleasePage))HideUpdateNotice();
             else if(updateNoticeFooter!=null)
             {updateNoticeFooter.Text="未能打开浏览器。请稍后在设置中重试。";updateNoticeFooter.Foreground=colors.Warm;}
-        },true,tip:"在浏览器中打开官方正式版下载页");
+        },true,tip:candidate.Source==UpdateSource.Website?"在浏览器中打开 Pad2Wheel 官网":"在浏览器中打开 GitHub 官方正式版发布页");
         open.Height=35;Grid.SetColumn(open,2);Identify(open,"update-notice-open");actions.Children.Add(open);
         content.Children.Add(actions);
         card.Child=content;
