@@ -154,7 +154,7 @@ internal sealed partial class MainWindow
         Add(body,Text("保留仪表的真实数值和布局，只改变界面交互的装饰动效。",14,colors.Muted),24,66,564,38);
         foreach(var (key,title,detail,x) in new[]
         {
-            (MotionLook.Full,"炫酷","引导呼吸 · 涟漪\n仪表光环 · 错峰入场",24),
+            (MotionLook.Full,"炫酷","引导呼吸 · 流光\n仪表光环 · 错峰入场",24),
             (MotionLook.Reduced,"简洁","静态引导强调\n关闭装饰动画",216),
             (MotionLook.Off,"关闭","不显示额外装饰\n仪表仍实时响应",408)
         })

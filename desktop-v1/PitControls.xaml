@@ -73,7 +73,6 @@
               </LinearGradientBrush></Border.Background>
             </Border>
             <local:MotionInk x:Name="MotionHint" IsHitTestVisible="False"/>
-            <local:MotionInk x:Name="MotionTap" IsHitTestVisible="False"/>
             <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
           </Grid>
           <ControlTemplate.Triggers>
@@ -89,6 +88,28 @@
             </DataTrigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
+
+    <!-- The four onboarding step jumps must never acquire the OS blue
+         default Button background on hover/press. A thin theme focus outline
+         replaces the default focus visual; the actual text/track is untouched. -->
+    <ControlTemplate x:Key="GuideProgressFrame" TargetType="Button">
+      <Grid Background="Transparent" ClipToBounds="True">
+        <ContentPresenter Margin="{TemplateBinding Padding}"
+                          HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                          VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+        <Border x:Name="GuideFocus" BorderBrush="{DynamicResource PitAccent}"
+                BorderThickness="1" CornerRadius="3" Opacity="0"
+                IsHitTestVisible="False"/>
+      </Grid>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsKeyboardFocusWithin" Value="True">
+          <Setter TargetName="GuideFocus" Property="Opacity" Value="1"/>
+        </Trigger>
+        <Trigger Property="IsEnabled" Value="False">
+          <Setter Property="Opacity" Value=".55"/>
+        </Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate>
 
     <!-- Explicit list surface avoids the Windows disabled ListBox white background. -->
     <ControlTemplate x:Key="GameCandidateListFrame" TargetType="ListBox">

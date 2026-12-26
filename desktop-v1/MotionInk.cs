@@ -9,14 +9,13 @@ namespace G7Pro;
 // The template instantiates this type; all effect orchestration is internal.
 public sealed class MotionInk : FrameworkElement
 {
-    internal enum Scene { None, Hint, Tap, Scan, Link, Center, Live, Receipt }
+    internal enum Scene { None, Hint, Scan, Link, Center, Live, Receipt }
     private static readonly DependencyProperty PhaseProperty = DependencyProperty.Register(
         "Phase", typeof(double), typeof(MotionInk),
         new FrameworkPropertyMetadata(1d, FrameworkPropertyMetadataOptions.AffectsRender));
     private Scene scene;
     private Color hue;
     private string hintMode = MotionLook.Off;
-    private Point origin = new(.5,.5);
     private int generation;
     internal double Phase => Math.Clamp((double)GetValue(PhaseProperty),0,1);
     internal Scene CurrentScene => scene;
@@ -57,12 +56,12 @@ public sealed class MotionInk : FrameworkElement
         else InvalidateVisual();
     }
 
-    internal void Play(Scene effect, Brush brush, Point? normalizedOrigin = null)
+    internal void Play(Scene effect, Brush brush)
     {
         if (effect is Scene.None or Scene.Hint || brush is not SolidColorBrush solid) return;
         Clear();
-        scene=effect; hue=solid.Color; origin=normalizedOrigin??new(.5,.5);
-        Start(effect switch { Scene.Tap => 460, Scene.Scan => 1680, Scene.Receipt => 960, _ => 1160 });
+        scene=effect; hue=solid.Color;
+        Start(effect switch { Scene.Scan => 1680, Scene.Receipt => 960, _ => 1160 });
     }
 
     private void Start(int ms)
@@ -159,20 +158,6 @@ public sealed class MotionInk : FrameworkElement
             return;
         }
         if(p>=1)return;
-        if(scene==Scene.Tap)
-        {
-            var c=new Point(Math.Clamp(origin.X,0,1)*w,Math.Clamp(origin.Y,0,1)*h);
-            double r=6+Out(p)*Math.Sqrt(w*w+h*h)*.72, fade=(1-p)*(1-p);
-            dc.DrawEllipse(Brush(.085*fade,true),Pen(2.0,.54*fade,true),c,r,r);
-            for(int i=0;i<6;i++)
-            {
-                double angle=i*Math.PI/3-.3;
-                double distance=4+Out(p)*Math.Min(26,h*.8);
-                dc.DrawLine(Pen(1.5,.8*fade,true),Polar(c,distance,angle),
-                    Polar(c,distance+4+4*(1-p),angle));
-            }
-            return;
-        }
         if(scene==Scene.Receipt)
         {
             var frame=new Rect(1,1,w-2,h-2);

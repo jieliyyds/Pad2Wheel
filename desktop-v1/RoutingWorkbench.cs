@@ -76,14 +76,71 @@ internal sealed partial class MainWindow
         DrawEdit(before);
     }
 
-    private bool LeaveDraft()
+    private enum DraftLeaveChoice { Stay, Save, Discard }
+    private bool LeaveDraft(bool exiting=false)
     {
-        if (draft?.Dirty == true && MessageBox.Show(this, "设备与通道有尚未保存的分配。放弃草稿并离开？", "Pad2Wheel",
-            MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return false;
-        draft = null;
-        inspectorOpen = false;
-        wire = editingSource = null;
+        var pending=draft;
+        if(pending?.Dirty!=true)
+        {
+            // Closing a clean editor retains the existing behavior. Normal
+            // navigation does not call this for clean history.
+            ClearDraftForLeave();
+            return true;
+        }
+        var shownValue=pending.Value;
+        var popup=Dialog("设备方案尚未保存",620,260);
+        if(IsVisible)popup.Owner=this;
+        var body=(Canvas)popup.Content;
+        Add(body,Text("当前修改仍是草稿，已生效的设备分配没有被修改。",18,strong:true),24,67,566,36);
+        Add(body,Text(exiting?"退出前请选择如何处理草稿。":"离开当前页面前请选择如何处理草稿。",15,colors.Muted),
+            24,109,566,28);
+        string reason=DraftSaveReason(out var safeAction);
+        bool canSave=reason==null||safeAction!=null;
+        var note=Text(canSave?(reason??"保存：先核对改动，确认保存成功后才离开。") :
+            "暂时不能保存："+reason,14,canSave?colors.Muted:colors.Warm);
+        Add(body,note,24,144,570,47);
+        DraftLeaveChoice choice=DraftLeaveChoice.Stay;
+        void Select(DraftLeaveChoice selectedChoice)
+        {
+            if(selectedChoice!=DraftLeaveChoice.Stay &&
+                (!ReferenceEquals(draft,pending)||!ReferenceEquals(pending.Value,shownValue)))
+            { note.Text="草稿内容已变化，请继续编辑后重新核对。";return; }
+            if(selectedChoice==DraftLeaveChoice.Discard&&DraftTransition)
+            { note.Text="当前仍在切换设备或释放资源，请稍候，再决定是否放弃。";return; }
+            choice=selectedChoice;
+            popup.Close();
+        }
+        var stay=PitAction(body,"继续编辑",()=>Select(DraftLeaveChoice.Stay),24,199,174,42);
+        Identify(stay,"draft-leave-stay");
+        stay.IsDefault=true;
+        var discard=PitAction(body,"放弃修改并离开",()=>Select(DraftLeaveChoice.Discard),218,199,174,42);
+        if(exiting)discard.Content="放弃修改并退出";
+        discard.Foreground=colors.Warm;
+        discard.IsEnabled=!DraftTransition;
+        Identify(discard,"draft-leave-discard");
+        var save=PitAction(body,exiting?"保存并退出":"保存并离开",()=>Select(DraftLeaveChoice.Save),412,199,184,42,true);
+        save.IsEnabled=canSave;
+        if(!canSave){save.ToolTip=reason;ToolTipService.SetShowOnDisabled(save,true);}
+        Identify(save,"draft-leave-save");
+        popup.Loaded+=(_,_)=>stay.Focus();
+        popup.ShowDialog();
+        // Close, Escape, and default focus all mean stay. Save opens the
+        // existing review/consent flow: no implicit write or automatic restart.
+        if(choice==DraftLeaveChoice.Stay)return false;
+        if(choice==DraftLeaveChoice.Save)
+        {
+            if(!ReviewDraft(false)||draft?.Dirty==true)return false;
+        }
+        ClearDraftForLeave();
         return true;
+    }
+
+    private void ClearDraftForLeave()
+    {
+        draft=null;
+        inspectorOpen=false;
+        wire=editingSource=null;
+        DismissDraftSaveNotice();
     }
 
     private void ResolveDraftLock() => ReviewDraft();
@@ -198,22 +255,23 @@ internal sealed partial class MainWindow
     }
 
     private void ReviewDraft() => ReviewDraft(false);
-    private void ReviewDraft(bool enable)
+    private bool ReviewDraft(bool enable)
     {
         var pending = draft;
         if (pending?.Dirty != true)
         {
             if(enable && pending!=null && !Locked && pending.Value.CanStart)
-            { hasCustomLaunch=true; Navigate("home"); OpenHomeConnections(); }
-            return;
+            { hasCustomLaunch=true; if(Navigate("home"))OpenHomeConnections(); }
+            return true;
         }
+        var proposed=pending.Value;
         if (DraftSaveReason(out var action) is { } reason && action == null)
         {
             ShowDraftSaveNotice(reason, null);
-            return;
+            return false;
         }
         try { store.VerifyDevicesUnchanged(pending.Original); }
-        catch (InvalidOperationException error) { ShowDraftSaveNotice(error.Message, null); return; }
+        catch (InvalidOperationException error) { ShowDraftSaveNotice(error.Message, null); return false; }
         DismissDraftSaveNotice();
         var popup = Dialog("保存分配  /  核对变化", 760, 536);
         var body = (Canvas)popup.Content;
@@ -239,7 +297,7 @@ internal sealed partial class MainWindow
         var back = PitAction(body, "返回编辑", popup.Close, 411, 464, 128);
         Identify(back, "back-review");
         Button confirm = null;
-        bool underway = false;
+        bool underway = false, committed=false;
         bool stopShown = DraftRunActive, closeShown = DraftPairActive;
         void RefreshConsent()
         {
@@ -259,7 +317,7 @@ internal sealed partial class MainWindow
             if (underway) return;
             if (RoutingCleanupUnconfirmed)
             { status.Text = CleanupUnconfirmedText; return; }
-            if (!ReferenceEquals(draft, pending) || DraftTransition)
+            if (!ReferenceEquals(draft, pending) || !ReferenceEquals(pending.Value,proposed) || DraftTransition)
             { status.Text = "连接仍在切换或草稿已变动，暂未写入。"; return; }
             if (DraftRunActive && !stopShown || DraftPairActive && !closeShown)
             {
@@ -297,8 +355,11 @@ internal sealed partial class MainWindow
                     resumeAfterPhonePair = null;
                 }
                 if (RoutingCleanupUnconfirmed) throw new InvalidOperationException(CleanupUnconfirmedText);
+                if(!ReferenceEquals(draft,pending)||!ReferenceEquals(pending.Value,proposed))
+                    throw new InvalidOperationException("草稿已变动，本次没有写入，请返回重新核对。");
                 pending.Commit(store, DraftRunActive || DraftPairActive || changingHost || isolationBusy ||
                     engine.ReleasingExternal || !portPreviewClosed.IsCompleted);
+                committed=true;
                 draft = null;
                 homeRunMap = null;
                 resumeAfterPhonePair = null;
@@ -317,7 +378,7 @@ internal sealed partial class MainWindow
                 clearing = underway = false;
                 confirm.IsEnabled = back.IsEnabled = true;
             }
-            if (draft != null) return;
+            if (!committed) return;
             popup.Close();
             Rebuild();
             historyCue = "设备分配已保存";
@@ -334,7 +395,7 @@ internal sealed partial class MainWindow
                     }
                 },System.Windows.Threading.DispatcherPriority.Loaded);
             }
-            if(enable) { hasCustomLaunch=true; Navigate("home"); _=Dispatcher.InvokeAsync(()=>OpenHomeConnections()); }
+            if(enable) { hasCustomLaunch=true; if(Navigate("home"))_=Dispatcher.InvokeAsync(()=>OpenHomeConnections()); }
         }, 552, 464, 181, 44, true);
         Identify(confirm, "confirm-save");
         RefreshConsent();
@@ -343,6 +404,7 @@ internal sealed partial class MainWindow
         if (verifying && draftRunFixture != null) { popup.ShowActivated = false; popup.Opacity = 0; }
 #endif
         popup.ShowDialog();
+        return committed;
     }
 
     private void Devices()

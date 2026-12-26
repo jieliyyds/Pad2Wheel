@@ -42,10 +42,12 @@ internal sealed partial class MainWindow
     private void OpenPhonePanel(bool forDraft)
     {
         if (!Map.UsesPhone || changingHost || clearing) return;
-        closeOnPair = !forDraft && phoneHost?.Connected != true;
-        pairingFromDraft = forDraft;
-        pairingOpen = true;
-        Navigate("home");
+        Navigate("home",()=>
+        {
+            closeOnPair = !forDraft && phoneHost?.Connected != true;
+            pairingFromDraft = forDraft;
+            pairingOpen = true;
+        },temporaryPairing:forDraft);
     }
 
     private void PairingPanel()

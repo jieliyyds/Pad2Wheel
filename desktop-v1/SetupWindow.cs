@@ -337,7 +337,10 @@ internal sealed partial class MainWindow
                 label.Margin = new Thickness(0,6,0,0); segment.Children.Add(label);
                 int target = i;
                 var jump = new Button { Content = segment, Padding = new Thickness(0), BorderThickness = new Thickness(0),
-                    Background = Brushes.Transparent, HorizontalContentAlignment = HorizontalAlignment.Stretch, Cursor = Cursors.Hand };
+                    Background = Brushes.Transparent, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    VerticalContentAlignment=VerticalAlignment.Center, Cursor = Cursors.Hand,
+                    Template=(ControlTemplate)Templates["GuideProgressFrame"],FocusVisualStyle=null };
+                Identify(jump,"guide-step-"+(i+1));
                 AutomationProperties.SetName(jump, $"查看第{i+1}步：{names[i]}");
                 jump.Click += (_,_) => { if(!configuringVJoy){step=target; ShowStep();} };
                 progress.Children.Add(jump);
@@ -363,7 +366,7 @@ internal sealed partial class MainWindow
                     Row("02","手柄 + 手机仪表","保留手柄分配；手机选仪表。同一局域网内扫「连接手机仪表」。","phone");
                     Row("03","手机转向 + 手柄油刹","手机选转向，也可兼任仪表。手柄继续管油刹和按键。","link");
                     content.Children.Add(Text("XInput 通道可用按键和扳机，不代表体感受支持。未识别到时，保持设备连接、手柄开机，直接导出诊断；不用另跑 BAT。",12,colors.Muted));
-                    if (!engine.Busy) guideFollow=Follow("连接设备  ›",()=>{Navigate("home");OpenHomeConnections();});
+                    if (!engine.Busy) guideFollow=Follow("连接设备  ›",()=>{if(Navigate("home"))OpenHomeConnections();});
                     guideDiagnostic=Follow("查看并导出诊断",ShowInputReport);
                     break;
                 case 2:
@@ -401,7 +404,7 @@ internal sealed partial class MainWindow
                         Row("02","只用仪表就不用校准","仪表只显示画面。如果手柄负责转向，按对应的校准提示操作。","wheel");
                     }
                     if (engine.Busy && Map.Steering == Source.G7)
-                        guideFollow=Follow("打开 60° 手持快速校准  ›",()=>{Navigate("home");Calibrate();});
+                        guideFollow=Follow("打开 60° 手持快速校准  ›",()=>{if(Navigate("home"))Calibrate();});
                     if (engine.Busy && Map.Steering == Source.Phone && Snapshot.Fresh && Snapshot.Stage >= 3)
                         guideFollow=Follow("返回首页回中  ›",()=>Navigate("home"));
                     break;

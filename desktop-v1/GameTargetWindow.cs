@@ -12,9 +12,7 @@ internal sealed partial class MainWindow
     private void OpenGameTarget(GameProfile game,bool change=false)
     {
         if (!change && game.Platform != GamePlatform.Unknown) { Navigate(game.Id); return; }
-        diagnosticsGameId=game.Id;
-        pendingGame=game.Id;
-        Navigate("game-setup");
+        Navigate("game-setup",()=>{diagnosticsGameId=game.Id;pendingGame=game.Id;});
     }
 
     // Only the top-level game navigation uses the preference. An explicit

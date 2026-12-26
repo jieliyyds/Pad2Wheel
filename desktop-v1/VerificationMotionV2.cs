@@ -166,8 +166,9 @@ internal static partial class Verification
             var first=win.VerifyMotionElements();
             Require(ReferenceEquals(first.Cue,first.Guide)&&first.Ceremony.CurrentScene==MotionInk.Scene.None,
                 "first launch calls out guide, no false online burst");
-            Require(first.Guide.HintInk is {IsHitTestVisible:false,Focusable:false}&&first.Guide.TapInk is {IsHitTestVisible:false},
-                "native overlays do not intercept pointer/keyboard targets");
+            Require(first.Guide.HintInk is {IsHitTestVisible:false,Focusable:false}&&
+                first.Guide.Template.FindName("MotionTap",first)==null,
+                "noninteractive guidance remains, click ripple overlay removed completely");
             Mid(first.Guide.HintInk,MotionInk.Scene.Hint,"visible breathing guide");Shot("01-guide-mid");
             int started=first.Guide.HintInk.Starts;
             for(int i=0;i<12;i++)win.VerifyCockpitFrame(stopped);
@@ -176,9 +177,6 @@ internal static partial class Verification
             Shot("02-guide-settled");
             Require(!File.ReadAllBytes(Path.Combine(folder,Name("01-guide-mid"))).SequenceEqual(
                 File.ReadAllBytes(Path.Combine(folder,Name("02-guide-settled")))),"animated and settled WPF frames differ");
-            first.Guide.PlayTap(new Point(.34,.55));
-            Mid(first.Guide.TapInk,MotionInk.Scene.Tap,"finite native tap ripple");Shot("03-tap");
-            Wait(()=>first.Guide.TapInk.CurrentScene==MotionInk.Scene.None,"tap clock releases");
             win.VerifyCockpitFrame(waiting);
             Mid(first.Ceremony,MotionInk.Scene.Scan,"real waiting-data particle orbit");Shot("04-waiting-scan");
             win.VerifyCockpitFrame(fresh);
@@ -249,7 +247,7 @@ internal static partial class Verification
             Require(off.Ceremony.CurrentScene==MotionInk.Scene.None&&off.Guide.IsEnabled,
                 "off retains exact input and normal buttons");
             File.WriteAllText(Path.Combine(folder,"motion-v2.txt"),
-                "PASS: actual WPF UI, real finite animation clock mid/settled frames, sequential guide and tap, real waiting/link/center/output edges (synthetic input), static on rebuild, loss cancellation, actual page navigation, calibration row decoration, synthetic save receipt, native click setting persistence, reduced/off, exact pose/pedals, no route or other preference rewrite. No physical controller/driver/game/performance benchmark.");
+                "PASS: actual WPF UI, real finite animation clock mid/settled frames, sequential guide, click ripple removed, real waiting/link/center/output edges (synthetic input), static on rebuild, loss cancellation, actual page navigation, calibration row decoration, synthetic save receipt, native click setting persistence, reduced/off, exact pose/pedals, no route or other preference rewrite. No physical controller/driver/game/performance benchmark.");
         }
         finally{if(popup?.IsVisible==true)popup.Close();win.Close();}
     }

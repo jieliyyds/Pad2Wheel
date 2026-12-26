@@ -173,35 +173,29 @@ internal sealed class CockpitButton : Button
 {
     internal bool PolishEnabled { get; init; }
     private FrameworkElement sheen;
-    private MotionInk hintInk,tapInk;
+    private MotionInk hintInk;
     private string hintMode=MotionLook.Off;
     private Brush hintBrush;
     internal FrameworkElement Sheen => sheen;
     internal MotionInk HintInk => hintInk;
-    internal MotionInk TapInk => tapInk;
     public CockpitButton()
     {
         Loaded+=(_,_)=>ApplyCue();
-        Unloaded+=(_,_)=>{hintInk?.Clear();tapInk?.Clear();};
+        Unloaded+=(_,_)=>hintInk?.Clear();
     }
 
     public override void OnApplyTemplate()
     {
-        hintInk?.Clear();tapInk?.Clear();
+        hintInk?.Clear();
         base.OnApplyTemplate();
         sheen=GetTemplateChild("MotionSheen") as FrameworkElement;
         hintInk=GetTemplateChild("MotionHint") as MotionInk;
-        tapInk=GetTemplateChild("MotionTap") as MotionInk;
         ApplyCue();
     }
     internal void SetHint(string mode,Brush brush)
     {
         hintMode=mode; hintBrush=brush;
         ApplyCue();
-    }
-    internal void PlayTap(Point? origin=null)
-    {
-        if(IsEnabled)tapInk?.Play(MotionInk.Scene.Tap,Foreground,origin);
     }
     private void ApplyCue()
     {
@@ -211,7 +205,7 @@ internal sealed class CockpitButton : Button
     protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
     {
         base.OnPropertyChanged(e);
-        if(e.Property==IsEnabledProperty) {ApplyCue();if(!IsEnabled)tapInk?.Clear();}
+        if(e.Property==IsEnabledProperty) ApplyCue();
         if (!PolishEnabled || sheen is null || !IsLoaded ||
             (e.Property != IsPressedProperty && e.Property != IsMouseOverProperty &&
              e.Property != IsKeyboardFocusedProperty && e.Property != IsEnabledProperty)) return;
@@ -220,16 +214,5 @@ internal sealed class CockpitButton : Button
         bool motion=CockpitPolish.MotionAllowed(active,false);
         double level=IsPressed ? 1 : IsMouseOver ? .72 : IsKeyboardFocused ? .47 : 0;
         CockpitPolish.SetSheen(sheen,motion,level,IsPressed ? 80 : 155);
-        if(e.Property==IsPressedProperty && IsPressed && motion)
-        {
-            Point origin=new(.5,.5);
-            if(IsMouseOver && System.Windows.Input.Mouse.LeftButton==System.Windows.Input.MouseButtonState.Pressed && ActualWidth>0&&ActualHeight>0)
-            {
-                var position=System.Windows.Input.Mouse.GetPosition(this);
-                origin=new Point(position.X/ActualWidth,position.Y/ActualHeight);
-            }
-            PlayTap(origin);
-        }
-        if(!motion)tapInk?.Clear();
     }
 }

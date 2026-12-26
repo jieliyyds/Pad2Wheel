@@ -192,7 +192,17 @@ internal sealed partial class MainWindow : Window
         if (WindowState == WindowState.Normal) FitWorkingArea();
     }
 
-    private void ChooseGame() => GameChooser(true,true).ShowDialog();
+    private void ChooseGame()
+    {
+        // A guide link can open the game chooser indirectly. Resolve the draft
+        // before presenting it, instead of letting the chooser bypass the guard.
+        if(draft?.Dirty==true)
+        {
+            if(!LeaveDraft())return;
+            if(page=="devices")Rebuild();
+        }
+        GameChooser(true,true).ShowDialog();
+    }
 
     internal string VerifyCurrentPage => page;
 
@@ -229,15 +239,22 @@ internal sealed partial class MainWindow : Window
         return dialog;
     }
 
-    private void Navigate(string target)
+    private bool Navigate(string target,Action prepare=null,bool temporaryPairing=false)
     {
-        if (page=="devices" && page!=target)
+        bool switched=target!=page;
+        // Ordinary UI navigation never silently carries a dirty draft away.
+        // The only exemption is the explicit existing temporary phone-pairing
+        // workbench flow; returning to the device editor is not leaving it.
+        if(switched && target!="devices" && draft?.Dirty==true && !temporaryPairing && !LeaveDraft())
+            return false;
+        if (page=="devices" && switched)
         {
             if(draft?.CanUndo != true && draft?.CanRedo != true) draft=null;
             inspectorOpen=false;
             wire=editingSource=null;
         }
-        bool switched=target!=page;
+        if(switched&&!temporaryPairing&&target!="devices")pairingFromDraft=false;
+        prepare?.Invoke();
         if (switched) detailsOpen = false;
         if (store.Games.Any(g=>g.Id==target)) diagnosticsGameId=target;
         page = target;
@@ -245,6 +262,7 @@ internal sealed partial class MainWindow : Window
         if(switched)CockpitPolish.Enter(canvas,CanAnimateCockpit(),Snapshot?.Live==true);
         try{store.RememberGameView(target);}
         catch(Exception error){Banner("未能记住上次查看的游戏："+ConfigError(error));}
+        return true;
     }
 
     private Button Option(string title, Action choose, bool selectedOption)
@@ -729,7 +747,7 @@ internal sealed partial class MainWindow : Window
         if (closing) return;
         args.Cancel = true;
         if (isolationBusy || changingHost) return;
-        Dispatcher.BeginInvoke(() => { if (LeaveDraft()) { if(page=="devices") Rebuild(); StopDialog(exit: true); } });
+        Dispatcher.BeginInvoke(() => { if (LeaveDraft(exiting:true)) { if(page=="devices") Rebuild(); StopDialog(exit: true); } });
     }
 
     private void StopDialog(bool exit)
