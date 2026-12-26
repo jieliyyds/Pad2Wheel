@@ -48,14 +48,18 @@ internal sealed partial class MainWindow
         bool unavailable = s.Running && !visible;
         bool movingDisplay = MotionLook.Key(store.Settings.Motion)==MotionLook.Full && SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast && !detailsOpen && !pairingOpen &&
             (verifying || (IsVisible && IsActive && WindowState!=WindowState.Minimized));
-        if (road != null) road.Sample(visible && s.Fresh ? degrees : null,s.Live,movingDisplay);
+        // Latest measured flow packets reuse the real input readiness gate.
+        bool linked=OnboardingProgress.InputReadyNow(s,RoutingCleanupUnconfirmed);
+        bool visualMotion=movingDisplay||(verifying&&motionFixture&&MotionLook.Key(store.Settings.Motion)==MotionLook.Full&&!detailsOpen&&!pairingOpen);
+        if (road != null) road.Sample(visible && s.Fresh ? degrees : null,s.Live,visualMotion,linked);
         if (effects != null)
         {
             if (!movingDisplay) effects.Clear();
             else effects.Show(EffectInput.From(s, Map.Pedals != Source.None));
         }
-        // A missing pose is not a zero-degree reading. Dim the last drawing and
-        // blank its numeric value instead of snapping the wheel to straight ahead.
+        // A missing pose is not a zero-degree reading. The artwork alone may
+        // present a low-bright illustrative wheel; no measured transform or
+        // number is reset to fabricate a valid center.
         gauge.Signal(s.Running && visible && s.Fresh, s.Live);
         if (finite&&!unavailable&&gauge.Angle!=degrees)gauge.Angle=degrees;
         long now=Stopwatch.GetTimestamp();
@@ -71,7 +75,7 @@ internal sealed partial class MainWindow
         PositionWheelReadout(gauge.WheelPresented);
         double opacity = unavailable ? 0.35 : 1;
         if (gauge.Opacity != opacity) gauge.Opacity = opacity;
-        Set(angleCaption, unavailable ? "角度不可用 · 不输出" : preview ? "输入预览  /  尚未回中" : visible && !s.Live ? "输入预览  /  未输出" : "当前角度");
+        Set(angleCaption, !s.Running ? "等待连接 · 示意轮" : unavailable ? "角度不可用 · 不输出" : preview ? "输入预览  /  尚未回中" : visible && !s.Live ? "输入预览  /  未输出" : "当前角度");
         Set(angle, visible ? degrees.ToString("+0.0;-0.0;0.0", CultureInfo.InvariantCulture) + "°" : "—");
     }
 

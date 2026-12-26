@@ -339,7 +339,7 @@ internal static partial class Verification
                         .Single(panel => panel.Children.OfType<Gauge>().Any());
                     var gauge = stage.Children.OfType<Gauge>().Single();
                     var note = stage.Children.OfType<TextBlock>().Single(t => t.Text.StartsWith("当前没有白名单游戏"));
-                    Require(Canvas.GetTop(gauge)+gauge.ActualHeight/2+PitMetrics.WheelInkRadius(gauge.ActualHeight)+11 <= Canvas.GetTop(note), "真实轮体任意角度均与底部状态说明留白");
+                    Require(Canvas.GetTop(gauge)+gauge.ActualHeight/2+PitMetrics.WheelInkRadius(gauge.ActualHeight)+30 <= Canvas.GetTop(note), "真实轮体任意角度均与底部状态说明留白");
                     var angle = canvas.Children.OfType<CutPanel>().SelectMany(p => ((Canvas)p.Child).Children.OfType<TextBlock>())
                         .Single(t => t.Text == "-450.0°");
                     var digits = new FormattedText(angle.Text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,

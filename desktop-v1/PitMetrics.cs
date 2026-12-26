@@ -12,12 +12,13 @@ internal static class PitMetrics
         width > 0 && height > 0 && x >= -16 && x < width && y >= 0 && y < height;
     internal static double DialogScale(double screenWidth, double screenHeight, double designWidth, double designHeight) =>
         Math.Min(1, Math.Min(Math.Max(1, screenWidth - 16) / designWidth, Math.Max(1, screenHeight - 16) / designHeight));
-    // Separate the fixed scale from the original bitmap. Native alpha extends
-    // at most 263 units from center even under arbitrary true-angle rotation.
-    internal const double DialNative = 608, DialOuterRadius = 286, WheelAlphaRadius = 263, WheelVisualScale = .94;
+    // Restore the accepted mechanical study (4250d55) proportions, including
+    // the original full 608-unit bitmap. Its alpha extends no more than 263
+    // units from center at any angle; the old cursor reaches radius 291.
+    internal const double DialNative=608, DialScaleRadius=287, DialOuterRadius=292, WheelAlphaRadius=263, WheelVisualScale=1;
     internal const double DialReadoutHeight=52, DialCaptionHeight=21, DialStatusTop=547;
-    internal static double Diameter(double extra) => Math.Min(700, 450 + .55 * extra);
-    internal static double DialCenter(double extra) => (690 + extra) * .5 + 8;
+    internal static double Diameter(double extra) => Math.Min(700,396+extra);
+    internal static double DialCenter(double extra) => (690+extra)*.5;
     internal static double DialTop(double extra) => DialCenter(extra) - Diameter(extra) * .5;
     // WPF's actual Segoe UI Variable 39 DIP line is 51.873 DIP (measured
     // from the real 1600x900 client fixture). Reserve that full line plus
@@ -37,6 +38,7 @@ internal sealed class RoadMotion
     internal double Phase { get; private set; }
     internal double Intensity { get; private set; }
     internal bool Trails { get; private set; }
+    internal int Direction { get; private set; }
     private double? previous;
     private long lastDraw;
     internal bool Sample(double? angle, bool live, bool animate, long now, long frequency)
@@ -46,7 +48,7 @@ internal sealed class RoadMotion
         {
             bool changed = Intensity != 0;
             previous = null;
-            Trails = false;
+            Trails = false;Direction=0;
             Phase = Bend = Intensity = 0;
             return changed;
         }
@@ -59,7 +61,12 @@ internal sealed class RoadMotion
         // stationary tail in place briefly rather than flashing it on alternate frames.
         if (!mode && !motion && (!Trails || now - lastDraw < frequency / 20)) return false;
         if (!mode && motion && now - lastDraw < frequency / 30) return false;
-        if (motion && !mode) Phase = (Phase + Math.Min(8, distance) / 34) % 1;
+        if (motion && !mode)
+        {
+            Direction=Math.Sign(current-previous.GetValueOrDefault());
+            Phase = (Phase + Math.Min(8, distance) / 34) % 1;
+        }
+        else Direction=0;
         lastDraw = now;
         Intensity = strength;
         Trails = motion && !mode;

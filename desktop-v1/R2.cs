@@ -102,14 +102,13 @@ internal sealed class CutPanel : System.Windows.Controls.Decorator
     }
 }
 
-// APEX / spectrum: an abstract steering instrument, not a rendered wheel.
+// Original 15:42 mechanical instrument with the independent current wheel gate.
 // The fixed 240-degree scale represents the configured real range, never a
 // second angle source. The original Angle, arc step, and availability contract
 // remain unchanged for all telemetry consumers and regression tests.
 internal sealed class Gauge : FrameworkElement
 {
     private readonly Colorset colors;
-    private readonly RotateTransform wheelPose=new(0,304,304);
     private readonly RotateTransform entityPose=new(0,304,304);
     private readonly TransformGroup entityTransform=new();
     private readonly DrawingGroup entityDrawing=new();
@@ -122,6 +121,7 @@ internal sealed class Gauge : FrameworkElement
         new FrameworkPropertyMetadata(1d,FrameworkPropertyMetadataOptions.AffectsRender));
     internal double RevealPhase=>Math.Clamp((double)GetValue(RevealPhaseProperty),0,1);
     internal bool WheelPresented=>wheelPresented;
+    internal bool IllustrativeWheel=>!wheelPresented;
     internal bool WheelRevealInFlight=>wheelPresented&&RevealPhase<1;
     internal int WheelRevealStarts=>revealStarts;
     internal double EntityAngle=>entityPose.Angle;
@@ -129,9 +129,7 @@ internal sealed class Gauge : FrameworkElement
     private readonly RotateTransform markerPose=new(0,304,304);
     private readonly DrawingGroup telemetryArc=new(),movementDetail=new();
     private readonly GeometryDrawing arcBroad,arcCore,motionTrail,motionGlow,motionEcho,motionDiffusion;
-    private readonly Pen pointerHalo;
-    private DrawingGroup dial,spectrumWord;
-    private double spectrumWordDpi;
+    private DrawingGroup dial;
     private bool dialHighContrast,arcAvailable,arcLive;
     private int arcStep;
     private double degrees;
@@ -150,7 +148,7 @@ internal sealed class Gauge : FrameworkElement
         get=>degrees;
         set
         {
-            degrees=value;wheelPose.Angle=value%360;
+            degrees=value;
             markerPose.Angle=Math.Clamp(value/(range/2.0),-1,1)*120;
             UpdateArc();
         }
@@ -182,9 +180,8 @@ internal sealed class Gauge : FrameworkElement
         var gradient=new LinearGradientBrush(CockpitPolish.Mix(accent,ink,.36),accent,36);
         gradient.GradientStops.Insert(1,new GradientStop(CockpitPolish.Mix(accent,ink,.18),.56));
         gradient.Freeze();
-        arcBroad=new GeometryDrawing(null,Stroke(colors.Accent,20,28),Geometry.Empty);
-        arcCore=new GeometryDrawing(null,Stroke(gradient,7.0),Geometry.Empty);
-        pointerHalo=Stroke(colors.Accent,2,135);
+        arcBroad=new GeometryDrawing(null,Stroke(colors.Accent,9,32),Geometry.Empty);
+        arcCore=new GeometryDrawing(null,Stroke(colors.Accent,3.4,220),Geometry.Empty);
         motionGlow=new GeometryDrawing(null,Stroke(colors.Accent,15,65),Geometry.Empty);
         motionTrail=new GeometryDrawing(null,Stroke(gradient,5.2),Geometry.Empty);
         motionEcho=new GeometryDrawing(null,Stroke(colors.Ready,2.4,145),Geometry.Empty);
@@ -273,14 +270,14 @@ internal sealed class Gauge : FrameworkElement
         if(!available)ClearMotionDetail();
         if(arcAvailable==available&&arcLive==actual)return;
         arcAvailable=available;arcLive=actual;
-        telemetryArc.Opacity=available&&!SystemParameters.HighContrast?(actual?1:.52):0;
-        UpdateArc();
+        telemetryArc.Opacity=available&&!SystemParameters.HighContrast?(actual?1:.46):0;
+        UpdateArc();InvalidateVisual();
     }
     private void UpdateArc()
     {
         int step=arcAvailable&&double.IsFinite(markerPose.Angle)?(int)Math.Round(markerPose.Angle*2):0;
         if(step==arcStep)return;
-        arcStep=step;arcBroad.Geometry=arcCore.Geometry=step==0?Geometry.Empty:Arc(273,0,step/2d);
+        arcStep=step;arcBroad.Geometry=arcCore.Geometry=step==0?Geometry.Empty:Arc(286,0,step/2d);
     }
     internal void ClearMotionDetail()
     {
@@ -349,74 +346,120 @@ internal sealed class Gauge : FrameworkElement
         }
         g.Freeze();return g;
     }
+    private static readonly Geometry PointerBlade = CreatePointerBlade();
+    private static Geometry CreatePointerBlade()
+    {
+        var blade = Geometry.Parse("M304,13 L311,23 L307,36 L304,43 L301,36 L297,23 Z");
+        blade.Freeze();
+        return blade;
+    }
+
+    private static Geometry ScaleArc(double radius)
+    {
+        var geometry = new StreamGeometry();
+        using (var ctx = geometry.Open())
+        {
+            ctx.BeginFigure(PointAt(radius, -120), false, false);
+            ctx.ArcTo(PointAt(radius, 120), new Size(radius, radius), 0, true,
+                SweepDirection.Clockwise, true, false);
+        }
+        geometry.Freeze();
+        return geometry;
+    }
+
     private DrawingGroup DialFace(bool highContrast)
     {
-        if(dial!=null&&dialHighContrast==highContrast)return dial;
-        dialHighContrast=highContrast;
-        var face=new DrawingGroup();
-        using(var d=face.Open())
+        if (dial != null && highContrast == dialHighContrast) return dial;
+        dialHighContrast = highContrast;
+        var face = new DrawingGroup();
+        using (var d = face.Open())
         {
-            // Quiet, unlit machined scale like the accepted original. Leave
-            // the wheel's transparent aperture open to the actual panel;
-            // all themed light comes only from measured/finite events.
-            if(!highContrast)
+            if (!highContrast)
             {
-                d.DrawGeometry(null,Stroke(colors.Recess,15,213),Arc(273,-120,120));
-                d.DrawGeometry(null,Stroke(colors.Edge,1.25,170),Arc(280,-120,120));
-                d.DrawGeometry(null,Stroke(colors.Muted,1,61),Arc(PitMetrics.DialOuterRadius,-120,120));
+                // A soft contact shadow, not a solid black oval under the wheel.
+                var shadow = new RadialGradientBrush(Color.FromArgb(colors.Light ? (byte)73 : (byte)111, 0, 0, 0),
+                    Colors.Transparent);
+                d.DrawEllipse(shadow, null, new Point(304, 511), 207, 19);
+
+                // Machined recess carries the scale; the thin outer groove stays
+                // neutral so the crimson (or selected livery) only tracks steering.
+                // Two fine machined faces inside the existing 608x608 dial.
+                // Discrete bevels and engraved index marks remain cached.
+                d.DrawGeometry(null, new Pen(CockpitPolish.Tint(colors.Recess, 242), 27), ScaleArc(273));
+                d.DrawGeometry(null, new Pen(CockpitPolish.Finish(colors.Edge), 2.8), ScaleArc(284.5));
+                d.DrawGeometry(null, new Pen(CockpitPolish.Tint(colors.Ink, 65), 1), ScaleArc(287));
+                d.DrawGeometry(null, new Pen(CockpitPolish.Tint(colors.Muted, 54), 1.6), ScaleArc(257.5));
+                foreach(int index in new[]{-100,-60,-20,20,60,100})
+                    d.DrawLine(new Pen(CockpitPolish.Tint(colors.Ready,77),1.4),
+                        PointAt(286,index),PointAt(289,index));
             }
-            else d.DrawGeometry(null,Stroke(colors.Edge,2),Arc(280,-120,120));
-            for(int a=-120;a<=120;a+=4)
+            var minor = new Pen(highContrast ? colors.Muted : CockpitPolish.Tint(colors.Muted, 138), 1.25);
+            var major = new Pen(colors.Muted, 2.0);
+            var datum = new Pen(highContrast ? colors.Ink : CockpitPolish.Tint(colors.Ink, 224), 2.5);
+            for (int angle = -120; angle <= 120; angle += 4)
             {
-                bool major=a%20==0;
-                double inner=a==0?260:major?264:272;
-                var tick=Stroke(a==0?colors.Ink:colors.Muted,a==0?2.5:major?2:1.25,
-                    highContrast?(byte)255:major?(byte)204:(byte)138);
-                d.DrawLine(tick,PointAt(inner,a),PointAt(280,a));
+                bool graduation = angle % 20 == 0;
+                double inner = angle == 0 ? 260 : graduation ? 264 : 272;
+                d.DrawLine(angle == 0 ? datum : graduation ? major : minor,
+                    PointAt(inner, angle), PointAt(280, angle));
+                if(angle==0&&!highContrast)
+                {
+                    d.DrawLine(new Pen(colors.Ready,2),PointAt(251,-1.3),PointAt(256,-1.3));
+                    d.DrawLine(new Pen(colors.Ready,2),PointAt(251,1.3),PointAt(256,1.3));
+                }
             }
+            if (highContrast) d.DrawGeometry(null, new Pen(colors.Edge, 1), ScaleArc(280));
         }
-        face.Freeze();return dial=face;
+        face.Freeze();
+        return dial = face;
     }
+
     protected override void OnRender(DrawingContext d)
     {
         if(ActualWidth<=0||ActualHeight<=0)return;
         d.PushTransform(new ScaleTransform(ActualWidth/608,ActualHeight/608));
         bool hc=SystemParameters.HighContrast;
         d.DrawDrawing(DialFace(hc));
-        // Before actual calibration preserve the existing optical spectrum.
-        // Afterwards draw the original wheel at the exact raw true angle.
+        d.DrawDrawing(telemetryArc);
+        if(!hc)
+        {
+            // Latest short actual-angle sheen, toned to the old fine machined
+            // scale. It has neither separate motion nor fabricated angle.
+            d.PushOpacity(.48);d.DrawDrawing(movementDetail);d.Pop();
+        }
         if(wheelPresented)
         {
             double phase=RevealPhase;
-            double alpha=phase>=1?1:.10+.90*Math.Clamp((phase-.17)/.68,0,1);
+            // The existing 880ms accepted-center formation grows directly
+            // from the dim reference. Exactly one body at its true rotation.
+            double alpha=phase>=1?1:.38+.62*Math.Clamp((phase-.17)/.68,0,1);
             d.PushOpacity(alpha);d.DrawDrawing(entityDrawing);d.Pop();
             if(phase<1&&!hc)
             {
                 d.PushTransform(entityTransform);WheelArtwork.Reveal(d,colors.Palette,phase);d.Pop();
             }
         }
-        else if(!hc)
+        else
         {
-            d.PushTransform(wheelPose);d.DrawDrawing(WheelArtwork.OrbitFor(colors.Palette));d.Pop();
+            // Static zero-orientation illustration only, NOT the current
+            // measured angle or a calibrated wheel. No pose transform is
+            // changed/reused during waiting, incomplete calibration or loss.
+            // The existing unavailable gauge opacity already dims the image.
+            d.PushOpacity(Opacity<.99?1:.38);
+            d.DrawDrawing(WheelArtwork.For(colors.Palette));d.Pop();
         }
-        if(!wheelPresented)d.DrawDrawing(SpectrumWord());
-        d.DrawDrawing(telemetryArc);
-        if(!hc)d.DrawDrawing(movementDetail);
-        d.PushTransform(markerPose);
-        d.DrawEllipse(null,pointerHalo,new Point(304,31),10,10);
-        d.DrawEllipse(colors.Accent,null,new Point(304,31),6,6);
-        d.Pop();
+        if(arcAvailable)
+        {
+            d.PushTransform(markerPose);
+            d.DrawGeometry(colors.Accent,null,PointerBlade);
+            if(!hc)d.DrawLine(new Pen(colors.Ink,1.6),new Point(304,22),new Point(304,37));
+            d.Pop();
+        }
+        // On loss the fixed engraved zero datum remains but there is no
+        // moving red cursor, stale pose, or fabricated measured value.
         foreach(int factor in new[]{-5,-3,3,5})
-            TextAt(d,(Range*factor/10).ToString("+0;-0")+"°",16,colors.Muted,PointAt(300,factor*24),"Bahnschrift");
+            TextAt(d,(Range*factor/10).ToString("+0;-0")+"°",15,colors.Muted,PointAt(301,factor*24),"Bahnschrift");
         d.Pop();
-    }
-    private DrawingGroup SpectrumWord()
-    {
-        double dpi=VisualTreeHelper.GetDpi(this).PixelsPerDip;
-        if(spectrumWord!=null&&dpi==spectrumWordDpi)return spectrumWord;
-        var g=new DrawingGroup();
-        using(var d=g.Open())TextAt(d,"P2W   /   STEERING",15,colors.Muted,new Point(304,200),"Segoe UI");
-        g.Freeze();spectrumWordDpi=dpi;return spectrumWord=g;
     }
     private void TextAt(DrawingContext d,string value,double size,Brush ink,Point at,string family)
     {

@@ -164,6 +164,8 @@ internal static partial class Verification
             win.UpdateLayout();
             win.Dispatcher.Invoke(()=>{},DispatcherPriority.ApplicationIdle);
             var first=win.VerifyMotionElements();
+            var firstRoad=Walk(win.Content as DependencyObject).OfType<PitRoad>().Single();
+            Require(!firstRoad.CueActive&&!firstRoad.TrailActive&&firstRoad.CueStarts==0,"no fabricated flow on first launch");
             Require(ReferenceEquals(first.Cue,first.Guide)&&first.Ceremony.CurrentScene==MotionInk.Scene.None,
                 "first launch calls out guide, no false online burst");
             Require(first.Guide.HintInk is {IsHitTestVisible:false,Focusable:false}&&
@@ -181,9 +183,10 @@ internal static partial class Verification
             Mid(first.Ceremony,MotionInk.Scene.Scan,"real waiting-data spectral glints");Shot("04-waiting-scan");
             win.VerifyCockpitFrame(fresh);
             Mid(first.Ceremony,MotionInk.Scene.Link,"actual input ready edge");Shot("05-connected");
-            int once=first.Ceremony.Starts;
+            int once=first.Ceremony.Starts,sideOnce=firstRoad.CueStarts;
+            Require(sideOnce==1,"real mechanical latch triggers one matching side flow");
             for(int i=0;i<12;i++)win.VerifyCockpitFrame(fresh);
-            Require(first.Ceremony.Starts==once,"same link state not celebrated repeatedly");
+            Require(first.Ceremony.Starts==once&&firstRoad.CueStarts==sideOnce,"same link state not celebrated repeatedly");
             // A short loss/return in uncalibrated waiting must not start another
             // scan repeatedly. The physical state itself still updates now.
             win.VerifyCockpitFrame(waiting);
@@ -218,7 +221,8 @@ internal static partial class Verification
             var lost=live with{Fresh=false,Live=false,MotionReady=false,PadReady=false,ResumePending=true};
             var afterLoss=win.VerifyCockpitFrame(lost);
             Require(first.Ceremony.CurrentScene==MotionInk.Scene.None&&afterLoss.Angle=="—"&&afterLoss.Gas.Value==0
-                &&afterLoss.Brake.Value==0&&!afterLoss.Wheel.SignalLive,"disconnect immediately cancels effects and exact displayed safety state");
+                &&afterLoss.Brake.Value==0&&!afterLoss.Wheel.SignalLive&&afterLoss.Wheel.IllustrativeWheel&&
+                !firstRoad.CueActive&&!firstRoad.TrailActive,"loss cancels events, clears actual wheel and uses only dim illustration");
             Shot("09-disconnected");
             win.VerifyPage("home",live);
             Require(win.VerifyMotionElements().Ceremony.CurrentScene==MotionInk.Scene.None,
@@ -272,7 +276,7 @@ internal static partial class Verification
             ChooseMode(MotionLook.Full);
             win.VerifyPage("home",stopped);win.UpdateLayout();
             var unready=win.VerifyCockpitFrame(recenter).Wheel;
-            Require(!unready.WheelPresented,"uncalibrated fresh pose stays spectral only");
+            Require(!unready.WheelPresented&&unready.IllustrativeWheel,"uncalibrated pose stays illustrative only");
             var formed=win.VerifyCockpitFrame(centered).Wheel;
             Require(formed.WheelPresented&&formed.WheelRevealStarts==1,
                 "observed new successful center produces one entity reveal");
@@ -400,7 +404,7 @@ internal static partial class Verification
                 {
                     dc.DrawImage(raw,new Rect(0,0,1600,1000));
                     dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(225,13,15,19)),null,new Rect(1050,950,515,35),5,5);
-                    var caption=new FormattedText("APEX Original  /  模拟输入  /  "+label,
+                    var caption=new FormattedText("Original Mechanical  /  模拟输入  /  "+label,
                         System.Globalization.CultureInfo.InvariantCulture,FlowDirection.LeftToRight,
                         new Typeface("Microsoft YaHei UI"),16,Brushes.White,1);
                     dc.DrawText(caption,new Point(1062,957));
@@ -412,7 +416,7 @@ internal static partial class Verification
             Study("未连接");
             win.VerifyCockpitFrame(fresh);
             var artwork=win.VerifyMotionElements().Ceremony;
-            var spectral=(Brush)new SolidColorBrush(Color.FromRgb(255,103,117));
+            var spectral=new Colorset(store.Settings).Ready;
             foreach(double phase in phases)
             {
                 artwork.VerificationFrame(MotionInk.Scene.Link,spectral,phase);Study("输入合位");

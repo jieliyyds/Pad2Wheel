@@ -127,7 +127,7 @@ jobs:
           dotnet run --project tests/Phone/PhoneTests.csproj -c Release --no-build -- --phone-steering-only
           if ($LASTEXITCODE -ne 0) { throw 'Legacy steering-only WSS regression failed' }
       - name: Verify the phone full-control browser contract (candidate only)
-        if: github.ref == 'refs/heads/release/v1.3.4-phone-full-control-candidate' || github.ref == 'refs/heads/release/v1.3.4-phone-v4-unified-candidate' || github.ref == 'refs/heads/release/v1.3.4-website-first-update-candidate' || github.ref == 'refs/heads/release/v1.3.4-modern-unified-candidate' || github.ref == 'refs/heads/release/v1.3.4-original-wheel-unified-candidate' || github.ref == 'refs/heads/release/v1.3.4-phone-haptic-feedback-diagnostics-candidate'
+        if: github.ref == 'refs/heads/release/v1.3.4-phone-full-control-candidate' || github.ref == 'refs/heads/release/v1.3.4-phone-v4-unified-candidate' || github.ref == 'refs/heads/release/v1.3.4-website-first-update-candidate' || github.ref == 'refs/heads/release/v1.3.4-modern-unified-candidate' || github.ref == 'refs/heads/release/v1.3.4-original-wheel-unified-candidate' || github.ref == 'refs/heads/release/v1.3.4-phone-haptic-feedback-diagnostics-candidate' || github.ref == 'refs/heads/release/v1.3.4-mechanical-heritage-final-candidate'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'

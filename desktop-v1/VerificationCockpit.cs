@@ -107,19 +107,101 @@ internal static partial class Verification
                     string geometry=$"{width}x{height} @{label}: dial {dial}, digits {digits}, caption {hint}, status {card}; " +
                         $"numberGap={numberGap:F3}, captionGap={captionGap:F3}, statusGap={statusGap:F3}, rimGap={rimGap:F3}";
                     File.AppendAllText(Path.Combine(folder,"cockpit-room-layout.txt"),geometry+Environment.NewLine);
-                    Require(numberGap>=4.99&&captionGap>=-.01&&hint.Top>=62.99&&statusGap>=10.99&&rimGap>=27.99,
+                    Require(numberGap>=4.99&&captionGap>=-.01&&hint.Top>=62.99&&statusGap>=29.99&&rimGap>=18.87,
                         "visible scale, wheel, fixed readout and status have measured clearances: "+geometry);
                     var realBounds=Bounds(g,view);
                     if(width>900)
                     {
-                        double scaleDiameter=realBounds.Width*2*PitMetrics.DialOuterRadius/PitMetrics.DialNative;
-                        Require(scaleDiameter>=420&&scaleDiameter<=440&&
-                            PitMetrics.WheelInkWidth(realBounds.Width) is >=358 and <=365&&
-                            statusGap*realBounds.Width/dial.Width>=14&&numberGap*realBounds.Width/dial.Width>=8,
-                            "same-height client windows preserve the approx. 360px wheel, 430px scale and clear status: "+geometry+ $" actual dial {realBounds}");
+                        double scaleDiameter=realBounds.Width*2*PitMetrics.DialScaleRadius/PitMetrics.DialNative;
+                        double expectedScale=width==1600?385.1842105:425.5907895;
+                        double expectedWheel=width==1600?342.21:378.1085;
+                        Require(Math.Abs(scaleDiameter-expectedScale)<.65&&
+                            Math.Abs(PitMetrics.WheelInkWidth(realBounds.Width)-expectedWheel)<.65&&
+                            statusGap*realBounds.Width/dial.Width>=30&&numberGap*realBounds.Width/dial.Width>=8,
+                            "actual original mechanical size at this viewport, with clear number/status: "+geometry+ $" actual dial {realBounds}");
                     }
                     else Require(numberGap*realBounds.Width/dial.Width>=5,"minimum actual client window keeps the readout clear: "+geometry);
                 }
+            }
+            // Actual native WPF stage proof at both user comparison sizes.
+            // Every frame is explicitly synthetic telemetry, not a game or
+            // driver test. The current wheel gate remains authoritative.
+            static Canvas MechanicalStage(Canvas page)=>page.Children.OfType<CutPanel>().Select(p=>(Canvas)p.Child)
+                .Single(p=>p.Children.OfType<Gauge>().Any());
+            void MechanicalShot(string key,int width,int height)
+            {
+                var v=(FrameworkElement)win.Content;
+                v.Measure(new Size(width,height));v.Arrange(new Rect(0,0,width,height));v.UpdateLayout();
+                Require(Math.Abs(v.ActualWidth-width)<.1&&Math.Abs(v.ActualHeight-height)<.1,"exact real mechanical viewport");
+                var bitmap=new RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);bitmap.Render(v);
+                var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                using var f=File.Create(Path.Combine(folder,$"game-entry-cockpit-mechanical-{width}x{height}-{key}-synthetic.png"));encoder.Save(f);
+            }
+            foreach(var (width,height) in new[]{(1600,900),(1440,900)})
+            {
+                var stage=MechanicalStage((Canvas)win.VerifyPage("home",stopped));
+                var idleMechanical=win.VerifyCockpitFrame(stopped);
+                Require(idleMechanical.Wheel.IllustrativeWheel&&!idleMechanical.Wheel.WheelPresented&&!idleMechanical.Wheel.SignalAvailable&&
+                    idleMechanical.Angle=="—"&&idleMechanical.Caption=="等待连接 · 示意轮","unpowered reference wheel cannot claim a measured pose");
+                MechanicalShot("00-standby",width,height);
+                var link=ready with{Stage=0,Angle=0,CenterEpoch=0};
+                var linked=win.VerifyCockpitFrame(link);
+                Require(linked.Wheel.IllustrativeWheel&&!linked.Wheel.WheelPresented&&!linked.Wheel.SignalAvailable&&
+                    linked.Angle=="—","actual link still has only the low-bright illustration");
+                var wings=stage.Children.OfType<PitRoad>().Single();
+                var ceremony=stage.Children.OfType<MotionInk>().Single();
+                Brush steel=new Colorset(store.Settings).Ready;
+                long stamp=Stopwatch.GetTimestamp(),hz=Stopwatch.Frequency;
+                wings.PlayCue(MotionInk.Scene.Link,false,stamp);
+                Require(!wings.CueActive&&wings.CueStarts==0,"no unverified link flow");
+                wings.PlayCue(MotionInk.Scene.Link,true,stamp);
+                wings.PlayCue(MotionInk.Scene.Link,true,stamp);
+                wings.Sample(null,false,true,true,stamp+(long)(hz*.32));
+                Require(wings.CueActive&&wings.CueStarts==1&&!wings.TrailActive,"one real link pulse, no fabricated motion");
+                ceremony.VerificationFrame(MotionInk.Scene.Link,steel,.56);
+                MechanicalShot("01-radial-latch",width,height);
+                wings.ClearMotion();ceremony.Clear();
+                var turn=ready with{Stage=3,Preview=18.5,Recenter=true,CenterEpoch=0};
+                var uncentered=win.VerifyCockpitFrame(turn);
+                Require(uncentered.Wheel.IllustrativeWheel&&!uncentered.Wheel.WheelPresented&&
+                    uncentered.Wheel.SignalAvailable&&uncentered.Wheel.EntityAngle==0&&uncentered.Angle=="+18.5°",
+                    "true preview readout remains independent of the uncalibrated fixed illustration");
+                MechanicalShot("02-preview",width,height);
+                var accepted=ready with{Angle=0,CenterEpoch=1};
+                var recentered=win.VerifyCockpitFrame(accepted).Wheel;
+                Require(recentered.WheelPresented&&!recentered.IllustrativeWheel&&recentered.EntityAngle==0,
+                    "accepted center, not illustration, authorizes real rotation");
+                // The old steel alignment fingers remain the actual ceremony;
+                // the newer 880ms particle sequence grows from dim to real.
+                recentered.VerificationWheelPhase(.55);
+                ceremony.VerificationFrame(MotionInk.Scene.Center,steel,.56);
+                MechanicalShot("03a-center-formation",width,height);
+                recentered.FinishWheelReveal();
+                ceremony.VerificationFrame(MotionInk.Scene.Center,steel,.56);
+                MechanicalShot("03b-dual-datum-lock",width,height);
+                ceremony.Clear();
+                var actual=live with{Angle=-83.25,CenterEpoch=1,FrameAt=Stopwatch.GetTimestamp()};
+                var driven=CheckLive(actual,"-83.3°");
+                Require(ReferenceEquals(recentered,driven)&&driven.EntityAngle==-83.25,"real negative rotation is not interpolated");
+                wings.ClearMotion();
+                wings.Sample(0,true,true,true,stamp+hz);
+                wings.Sample(actual.Angle,true,true,true,stamp+hz+(long)(hz*.04));
+                Require(wings.TrailActive&&!wings.CueActive,"latest true directional flow on the exact old tracks");
+                wings.PlayCue(MotionInk.Scene.Live,true,stamp+hz+(long)(hz*.04));
+                wings.Sample(actual.Angle,true,true,true,stamp+hz+(long)(hz*.12));
+                ceremony.VerificationFrame(MotionInk.Scene.Live,steel,.56);
+                MechanicalShot("04-dual-output-signal",width,height);
+                wings.Sample(actual.Angle,true,true,true,stamp+2*hz);
+                Require(!wings.CueActive&&!wings.TrailActive,"finite event and measured stationary flow settle");
+                var staleMechanical=actual with{Fresh=false,Live=false,MotionReady=false,PadReady=false,ResumePending=true};
+                var lost=win.VerifyCockpitFrame(staleMechanical);
+                Require(lost.Wheel.IllustrativeWheel&&!lost.Wheel.WheelPresented&&!lost.Wheel.SignalAvailable&&
+                    lost.Wheel.EntityAngle==-83.25&&lost.Angle=="—"&&lost.Caption=="角度不可用 · 不输出"&&
+                    !wings.CueActive&&!wings.TrailActive,"loss shows neutral illustration rather than the stale actual pose");
+                ceremony.Clear();MechanicalShot("05-protection",width,height);
+                wings.PlayCue(MotionInk.Scene.Link,true,stamp+3*hz);
+                wings.Sample(null,false,false,true,stamp+3*hz+(long)(hz*.1));
+                Require(!wings.CueActive&&!wings.TrailActive,"reduced/off suppress extra flow even with valid link");
             }
             // Full application shell, all existing six palettes, no mockup renderer.
             foreach (var p in PitPalette.Choices)

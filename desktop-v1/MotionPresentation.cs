@@ -38,6 +38,7 @@ internal sealed partial class MainWindow
         cockpitCeremony?.Clear();
         gauge?.ClearMotionDetail();
         gauge?.FinishWheelReveal();
+        road?.ClearMotion();
         draftReceiptInk?.Clear();
     }
 
@@ -80,7 +81,11 @@ internal sealed partial class MainWindow
         string mode=InterfaceCueMode(this);
         bool unobscured=!detailsOpen&&!pairingOpen;
         if(!unobscured)mode=MotionLook.Off;
-        if(mode!=MotionLook.Full&&cockpitCeremony?.CurrentScene!=MotionInk.Scene.None)cockpitCeremony?.Clear();
+        if(mode!=MotionLook.Full)
+        {
+            if(cockpitCeremony?.CurrentScene!=MotionInk.Scene.None)cockpitCeremony?.Clear();
+            road?.ClearMotion();
+        }
         // Use the existing interpretation of real telemetry. At most ONE
         // currently actionable button is called out. Never highlight a disabled
         // control or a "start" action while the existing input is live.
@@ -113,7 +118,7 @@ internal sealed partial class MainWindow
             (lastWaitingScanAt==0||now-lastWaitingScanAt>=Stopwatch.Frequency*4))
         {
             lastWaitingScanAt=now;
-            cockpitCeremony?.Play(MotionInk.Scene.Scan,colors.Accent);
+            cockpitCeremony?.Play(MotionInk.Scene.Scan,colors.Ready);
         }
         else if(!waiting&&cockpitCeremony?.CurrentScene==MotionInk.Scene.Scan)
             cockpitCeremony.Clear();
@@ -129,6 +134,7 @@ internal sealed partial class MainWindow
             {
                 pendingMilestone=0;
                 if(cockpitCeremony?.CurrentScene!=MotionInk.Scene.Scan)cockpitCeremony?.Clear();
+                road?.ClearMotion();
             }
         }
         lastMilestone=milestone;
@@ -144,10 +150,9 @@ internal sealed partial class MainWindow
         pendingMilestone=0;
         if(play==lastPlayedMilestone && now-lastPlayedAt<Stopwatch.Frequency*2)return;
         lastPlayedAt=now;lastPlayedMilestone=play;
-        cockpitCeremony?.Play(play switch
-        {
-            2=>MotionInk.Scene.Center,3=>MotionInk.Scene.Live,_=>MotionInk.Scene.Link
-        },colors.Accent);
+        var scene=play switch {2=>MotionInk.Scene.Center,3=>MotionInk.Scene.Live,_=>MotionInk.Scene.Link};
+        cockpitCeremony?.Play(scene,colors.Ready);
+        road?.PlayCue(scene,progress.InputReady,now);
     }
 
     private void ChooseInterfaceMotion()

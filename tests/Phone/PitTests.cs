@@ -16,17 +16,24 @@ internal static partial class Verification
                 double center=PitMetrics.DialCenter(extension);
                 double outer=size*PitMetrics.DialOuterRadius/PitMetrics.DialNative;
                 double wheel=PitMetrics.WheelInkRadius(size);
-                Require(zoom>0&&outer-wheel>=28&&
+                Require(zoom>0&&outer-wheel>=18.88&&
                     center-outer-(PitMetrics.DialReadoutTop(extension)+PitMetrics.DialReadoutHeight)>=5&&
                     PitMetrics.DialReadoutTop(extension)-PitMetrics.DialCaptionHeight>=63&&
-                    PitMetrics.DialStatusTop+extension-center-wheel>=11,
+                    PitMetrics.DialStatusTop+extension-center-wheel>=30,
                     "actual wheel ink, fixed scale, angle and status clear with all-angle margin");
                 if(scale==1&&height==900&&width is 1440 or 1600)
-                    Require(2*outer*zoom is >=420 and <=440&&
-                        PitMetrics.WheelInkWidth(size)*zoom is >=358 and <=365&&
-                        (PitMetrics.DialStatusTop+extension-center-wheel)*zoom>=14&&
+                {
+                    double scaleDiameter=2*size*PitMetrics.DialScaleRadius/PitMetrics.DialNative*zoom;
+                    // Known exact adaptive geometry of the selected 4250d55
+                    // source, with the newer measured numeric-line guard.
+                    double expectedScale=width==1600?385.1842105:425.5907895;
+                    double expectedWheel=width==1600?342.21:378.1085;
+                    Require(Math.Abs(scaleDiameter-expectedScale)<.05&&
+                        Math.Abs(PitMetrics.WheelInkWidth(size)*zoom-expectedWheel)<.05&&
+                        (PitMetrics.DialStatusTop+extension-center-wheel)*zoom>=30&&
                         (center-outer-PitMetrics.DialReadoutTop(extension)-PitMetrics.DialReadoutHeight)*zoom>=8,
-                        "wide and narrow same-height dials preserve the 360px legacy wheel and clear scale");
+                        "original mechanical proportions with real numeric/status clearance");
+                }
                 if(scale==1&&width==900&&height==570)
                     Require((center-outer-PitMetrics.DialReadoutTop(extension)-PitMetrics.DialReadoutHeight)*zoom>=5,
                         "minimum window keeps the numeric line visibly clear");
@@ -64,10 +71,10 @@ internal static partial class Verification
         var motion = new RoadMotion();
         Require(motion.Sample(0, false, true, 0, 1000) && !motion.Trails && motion.Intensity < .5, "dim initial preview");
         Require(!motion.Sample(11, false, true, 10, 1000), "no fast background rerender");
-        Require(motion.Sample(24, false, true, 34, 1000) && motion.Trails && motion.Bend > 0, "sweep");
+        Require(motion.Sample(24, false, true, 34, 1000) && motion.Trails && motion.Bend > 0 && motion.Direction==1, "measured sweep direction");
         var phase = motion.Phase;
         Require(!motion.Sample(24, false, true, 42, 1000) && motion.Trails && motion.Phase==phase,"duplicate presentation must not flicker");
-        Require(motion.Sample(24, false, true, 90, 1000) && !motion.Trails && motion.Phase == phase && motion.Bend == .5, "static arc");
+        Require(motion.Sample(24, false, true, 90, 1000) && !motion.Trails && motion.Phase == phase && motion.Bend == .5 && motion.Direction==0, "static arc");
         Require(!motion.Sample(24, false, true, 99000, 1000), "no idle pulse");
         Require(motion.Sample(-360, true, true, 99010, 1000) && motion.Bend == -1 && motion.Intensity == 1, "live left clamp");
         Require(motion.Sample(null, false, true, 99011, 1000) && motion.Bend == 0 && motion.Intensity == 0 && !motion.Trails, "loss cancels now");
