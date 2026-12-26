@@ -2,9 +2,9 @@ using G7Probe;
 using System.Diagnostics;
 namespace Kp40Mapped.Trial;
 
-internal sealed record TrialView(string Text,double Axis,byte LT,byte RT,bool Fresh,bool CanCenter,bool CanPlay,int Cue,bool Active,bool Output,long HostAt)
+internal sealed record TrialView(string Text,double Axis,byte LT,byte RT,bool Fresh,bool CanCenter,bool CanPlay,int Cue,bool Active,bool Output,long HostAt,string Stage,long Writes,long NonNeutralWrites,long Acquires,long Releases)
 {
-    internal static TrialView Idle=>new("等待开始",0,0,0,false,false,false,0,false,false,-1);
+    internal static TrialView Idle=>new("等待开始",0,0,0,false,false,false,0,false,false,-1,"未开始 · 没有vJoy输出",0,0,0,0);
 }
 internal enum Phase { Starting, Center, Challenge, Ready, PendingGame, Playing, Ended }
 
@@ -27,6 +27,8 @@ internal sealed class TrialService
     private int centerPressed,playPressed,stopPressed,finished,unsafeCleanup;
     private TargetLifetime? targetLifetime;
     private string endReason="用户停止。";
+    private string? report;
+    internal string? Report=>Volatile.Read(ref report);
     internal bool Finished=>Volatile.Read(ref finished)!=0;
     internal bool DriverBlocked=>watch.Blocked;
     internal bool CleanupUnconfirmed=>Volatile.Read(ref unsafeCleanup)!=0||watch.Unconfirmed;
@@ -114,7 +116,9 @@ internal sealed class TrialService
         TrialOutputController? controller=null;
         Phase phase=Phase.Starting;
         long opened=WindowsReadOnly.Now,lastSequence=0,pendingAt=0,unrelatedAt=-1,cueAt=0;
-        int cue=0,samples=0;long acceptedAt=-1,maxGap=0;bool cueAcknowledged=false,setupStarted=false;
+        int cue=0,samples=0,menuBefore=0,menuDuring=0,viewBefore=0,viewDuring=0;
+        long acceptedAt=-1,maxGap=0;bool cueAcknowledged=false,setupStarted=false,mappingConfirmed=false;
+        var centerIntent=new CenterIntent();
         string text="正在核对唯一北通接收器、普通输入与当前游戏；未获取vJoy。";
         string failure="";
         string CueText(ChallengeStage stage)=>stage switch
@@ -132,10 +136,22 @@ internal sealed class TrialService
         void Publish(long now,bool output=false)
         {
             var value=session.View(now);
+            string stage=phase switch
+            {
+                Phase.Starting=>"正在检查设备 · 未输出",
+                Phase.Center=>"步骤 1/2：回正并全松 · 物理手柄预览，未输出",
+                Phase.Challenge=>"步骤 2/2：按提示转向 · 未输出",
+                Phase.Ready=>"验证完成 · 当前未输出",
+                Phase.PendingGame=>"等待所选游戏前台 · 未输出",
+                Phase.Playing when controller?.CurrentArmWrites>0=>"已输出到vJoy · 仅转向、油门、刹车",
+                Phase.Playing=>"vJoy已中性确认 · 等待新输入",
+                _=>"已停止 · 未输出"
+            };
             Volatile.Write(ref view,new(text,value.Axis.Value,value.LT,value.RT,value.Present,
-                phase==Phase.Center&&value.CenterReady,
+                phase==Phase.Center&&cueAcknowledged&&value.CenterReady,
                 phase==Phase.Ready&&value.CenterReady&&Math.Abs(value.Axis.Value)<=session.Deadzone,
-                phase==Phase.Challenge?cue:0,phase!=Phase.Ended,output,value.Present?session.Latest.At:-1));
+                phase is Phase.Center or Phase.Challenge?cue:0,phase!=Phase.Ended,output,value.Present?session.Latest.At:-1,
+                stage,controller?.ConfirmedWrites??0,controller?.NonNeutralWrites??0,controller?.ConfirmedAcquires??0,controller?.ConfirmedReleases??0));
         }
         try
         {
@@ -157,7 +173,9 @@ internal sealed class TrialService
                     if(!setupStarted)
                     {
                         if(!ToolForeground()||!session.Start(sample.Identity,true,reverse)){failure="请保持工具窗口前台，并仅连接目标手柄。";break;}
-                        selectedIdentity=sample.Identity;setupStarted=true;phase=Phase.Center;text="正常握住手柄、回正并松开按键与扳机，待按钮可用后点击「确认回中」。";
+                        selectedIdentity=sample.Identity;setupStarted=true;phase=Phase.Center;
+                        ++cue;cueAcknowledged=false;cueAt=now;
+                        text="已确认你要摆正：保持自然正中、松开全部扳机和按键，稳定后自动进入下一步（不必再点按钮）。";
                     }
                     // Setup requires our window. Running allows only the
                     // selected game or app while armed pending; actual send
@@ -166,6 +184,8 @@ internal sealed class TrialService
                     if(!session.Accept(sample,now)){failure="输入断流、时间或身份变化；已停止，需重新选择。";break;}
                     if(acceptedAt>=0)maxGap=Math.Max(maxGap,sample.At-acceptedAt);
                     acceptedAt=sample.At;++samples;updated=true;
+                    if((sample.Keys&0x0010)!=0){if(phase==Phase.Playing)++menuDuring;else ++menuBefore;}
+                    if((sample.Keys&0x0020)!=0){if(phase==Phase.Playing)++viewDuring;else ++viewBefore;}
                 }
                 if(targetLifetime?.Alive!=true){failure="所选游戏进程已退出或变化。";break;}
                 if(!setupStarted)
@@ -178,15 +198,26 @@ internal sealed class TrialService
                 int allowed=phase==Phase.Center?250:100;
                 if(!session.Fresh(now,allowed)){failure="输入采样超时，已回中并停止；没有自动续用。";break;}
                 if(phase is Phase.Center or Phase.Challenge && !ToolForeground()){failure="校准时离开工具窗口，安全停止。";break;}
-                if(Interlocked.Exchange(ref centerPressed,0)!=0&&phase==Phase.Center)
+                bool manualCenter=Interlocked.Exchange(ref centerPressed,0)!=0;
+                if(phase==Phase.Center)
                 {
-                    if(!session.Recenter(now,true)){text="回中条件未满足：保持中间、松开全部输入，稍候再确认。";}
-                    else
+                    if(!cueAcknowledged&&Interlocked.Read(ref ack)==cue)
+                    {
+                        // Discard all pre-prompt center observations. Only
+                        // subsequent real input samples may finish the hold.
+                        session.BeginCenterWindow(now);centerIntent.Begin(now,true);cueAcknowledged=true;
+                    }
+                    if(cueAcknowledged&&centerIntent.TryComplete(session,now,manualCenter))
                     {
                         challenge=new(session);
                         if(!challenge.Start(now,true)){failure="无法开始映射方向核对。";break;}
                         gate=new(session,challenge);controller=new(gate,()=>new VJoyTrialSink(watch,CanSend));phase=Phase.Challenge;NewCue();
                     }
+                    else if(!cueAcknowledged)
+                        text="请保持正中，等待中心提示显示。尚未输出。";
+                    else if(!centerIntent.Waiting(now))
+                        text=session.CenterGuide(now)+" 稳定后点击「确认回中」。仍未输出。";
+                    else text=session.CenterGuide(now)+" 稳定后自动进入下一步。尚未输出。";
                 }
                 if(phase==Phase.Challenge)
                 {
@@ -200,7 +231,7 @@ internal sealed class TrialService
                     if(cueAcknowledged&&updated&&challenge!.Observe(now))
                     {
                         if(challenge.Stage==ChallengeStage.Complete)
-                        { phase=Phase.Ready;text=$"本次映射方向已核对。虚拟输出死区 {session.Deadzone*100:F1}%（本轮中心波动）。点击「启动试玩」，30秒内切回所选游戏。"; }
+                        { mappingConfirmed=true;phase=Phase.Ready;text=$"本次映射方向已核对。虚拟输出死区 {session.Deadzone*100:F1}%（本轮中心波动）。点击「启动试玩」，30秒内切回所选游戏。"; }
                         else NewCue();
                     }
                     if(challenge!.Stage==ChallengeStage.Failed){failure="本次映射转向证据不足，未获取vJoy。";break;}
@@ -219,7 +250,7 @@ internal sealed class TrialService
                     {
                         if(gate!.Arm(game,now,true,true))
                         {
-                            if(controller!.Tick(Context)){phase=Phase.Playing;text="实验输出已启用 · 官方映射百分比（非原生）";}
+                            if(controller!.Tick(Context)){phase=Phase.Playing;text="当前仅三轴输出；按键仍由物理手柄自己处理。非原生六轴。";}
                             else{failure=controller.CleanupUnconfirmed?"vJoy中性/释放未确认。":"vJoy不可用、已被占用或获取时状态改变，已安全停止。";break;}
                         }
                     }
@@ -259,7 +290,13 @@ internal sealed class TrialService
             else if(watch.Blocked)
                 failure="vJoy调用超时，已停止后续写入；返回后尝试中性释放。请不要重复运行。";
             if(string.IsNullOrWhiteSpace(failure))failure=string.IsNullOrWhiteSpace(mailbox.Failure)?Volatile.Read(ref endReason):mailbox.Failure;
-            phase=Phase.Ended;Volatile.Write(ref view,new(failure+$"（普通样本={samples}，最长间隔={maxGap}ms；非原生六轴）",0,0,0,false,false,false,0,false,false,-1));
+            phase=Phase.Ended;
+            var summary=new TrialSummary(Path.GetFileName(target.FullPath),failure,samples,maxGap,mappingConfirmed,session.Deadzone,
+                controller?.ConfirmedAcquires??0,controller?.ConfirmedWrites??0,controller?.NonNeutralWrites??0,controller?.SteeringWrites??0,controller?.PedalWrites??0,controller?.ConfirmedReleases??0,
+                controller?.CleanupUnconfirmed==true||watch.Unconfirmed,watch.Blocked,menuBefore,menuDuring,viewBefore,viewDuring);
+            Volatile.Write(ref report,TrialReport.Build(summary));
+            Volatile.Write(ref view,new(failure+$"（普通样本={samples}，最长间隔={maxGap}ms；非原生六轴）",0,0,0,false,false,false,0,false,false,-1,
+                "已停止 · 未输出",summary.Writes,summary.NonNeutralWrites,summary.Acquires,summary.Releases));
             Volatile.Write(ref finished,1);
         }
     }

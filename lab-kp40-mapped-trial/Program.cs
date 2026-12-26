@@ -29,6 +29,12 @@ internal static class Program
             using var fixture=new TrialWindow();fixture.Show();Application.DoEvents();
             return fixture.VerifyIdleNoDevice()?0:5;
         }
+        #if KP40_UI_FIXTURE
+        if(args.Length==2&&args[0]=="--verify-ui-fixtures")
+        {
+            ApplicationConfiguration.Initialize();return TrialWindow.VerifyVisualFixtures(args[1]);
+        }
+#endif
         if(args.Length!=0)return 4;
         ApplicationConfiguration.Initialize();
         using var window=new TrialWindow();
@@ -37,98 +43,191 @@ internal static class Program
 }
 internal sealed class TrialWindow : Form
 {
-    private readonly ComboBox games=new(){DropDownStyle=ComboBoxStyle.DropDownList,Width=560};
-    private readonly Button refresh=new(){Text="刷新运行中的游戏",AutoSize=true};
+    private static readonly Color Background=Color.FromArgb(23,30,39),Panel=Color.FromArgb(49,65,81),
+        TextLight=Color.FromArgb(242,247,252),Blue=Color.FromArgb(120,211,255),Amber=Color.FromArgb(255,214,117),
+        Green=Color.FromArgb(127,237,174),Red=Color.FromArgb(255,140,140);
+    private readonly ComboBox games=new(){DropDownStyle=ComboBoxStyle.DropDownList,Width=470,BackColor=Color.White,ForeColor=Color.FromArgb(18,25,32)};
+    private readonly Button refresh=new(){Text="刷新游戏",AutoSize=true};
     private readonly CheckBox versions=new(){Text="已启用官方体感→左摇杆，原装2.4G，版本未改变（手柄1.2.2 / 接收器1.1.8）",AutoSize=true};
-    private readonly CheckBox reverse=new(){Text="反转映射方向（如果官方方向相反）",AutoSize=true};
-    private readonly Button start=new(){Text="开始一次验证",AutoSize=true};
+    private readonly CheckBox reverse=new(){Text="反转映射方向（官方方向相反时才选）",AutoSize=true};
+    private readonly Button start=new(){Text="1  摆正后开始",AutoSize=true};
     private readonly Button center=new(){Text="确认回中",AutoSize=true,Enabled=false};
-    private readonly Button play=new(){Text="启动试玩",AutoSize=true,Enabled=false};
-    private readonly Button stop=new(){Text="停止",AutoSize=true,Enabled=false};
-    private readonly Label status=new(){AutoSize=false,Height=66,Dock=DockStyle.Fill,ForeColor=Color.White};
-    private readonly Label axis=new(){AutoSize=false,Height=45,Dock=DockStyle.Fill,ForeColor=Color.FromArgb(120,211,255),Font=new Font("Segoe UI",18)};
+    private readonly Button play=new(){Text="2  启动试玩",AutoSize=true,Enabled=false};
+    private readonly Button stop=new(){Text="停止并保存报告",AutoSize=true,Enabled=false};
+    private readonly Button open=new(){Text="打开报告",AutoSize=true,Enabled=false};
+    private readonly Button copy=new(){Text="复制报告",AutoSize=true,Enabled=false};
+    private readonly Label stage=new(){AutoSize=false,Height=45,Dock=DockStyle.Fill,Font=new Font("Microsoft YaHei UI",17,FontStyle.Bold)};
+    private readonly Label status=new(){AutoSize=false,Height=70,Dock=DockStyle.Fill,ForeColor=TextLight,Font=new Font("Microsoft YaHei UI",12)};
+    private readonly Label axis=new(){AutoSize=false,Height=39,Dock=DockStyle.Fill,ForeColor=Blue,Font=new Font("Microsoft YaHei UI",15)};
+    private readonly Label counts=new(){AutoSize=false,Height=34,Dock=DockStyle.Fill,ForeColor=TextLight};
+    private readonly Label reportStatus=new(){AutoSize=false,Height=40,Dock=DockStyle.Fill,ForeColor=TextLight};
     private readonly ProgressBar left=new(){Minimum=0,Maximum=255,Dock=DockStyle.Fill};
     private readonly ProgressBar right=new(){Minimum=0,Maximum=255,Dock=DockStyle.Fill};
     private readonly System.Windows.Forms.Timer timer=new(){Interval=33};
     private TrialService? service;
     private nint notification;
-    private bool sessionNotification,closing;
+    private bool sessionNotification,closing,reportHandled,reportCloseWarned;
+    private string? savedReport,reportText;
     private int displayedCue;
+    private static void Style(Button b)
+    {
+        b.Font=new Font("Microsoft YaHei UI",12,FontStyle.Bold);
+        b.FlatStyle=FlatStyle.Flat;b.UseVisualStyleBackColor=false;b.BackColor=Panel;b.ForeColor=TextLight;
+        b.FlatAppearance.BorderColor=Color.FromArgb(119,157,187);b.FlatAppearance.MouseOverBackColor=Color.FromArgb(73,96,115);
+        b.Padding=new Padding(12,6,12,6);b.MinimumSize=new Size(110,44);
+    }
     internal TrialWindow()
     {
-        Text="北通鲲鹏40 · 官方映射试玩（实验）";
-        StartPosition=FormStartPosition.CenterScreen;MinimumSize=new(750,495);Size=new(850,560);
-        Font=new Font("Microsoft YaHei UI",10);
-        BackColor=Color.FromArgb(23,30,39);ForeColor=Color.White;
-        var layout=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(22),ColumnCount=1,RowCount=10,AutoScroll=true};
+        Text="北通鲲鹏40 · 官方映射试玩 V2（三轴实验）";
+        StartPosition=FormStartPosition.CenterScreen;MinimumSize=new(780,690);Size=new(880,750);
+        Font=new Font("Microsoft YaHei UI",10);BackColor=Background;ForeColor=TextLight;
+        var layout=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(18),ColumnCount=1,RowCount=14,AutoScroll=true};
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-        Label note=new(){AutoSize=false,Dock=DockStyle.Fill,Height=70,Text="实验功能：读取官方映射摇杆百分比及普通油刹，再映射到现有 vJoy。不是原生六轴、不是物理转角或900°。只允许选定的游戏前台输出；不要在正式Pad2Wheel运行时使用。无需修改驱动或防抢规则。"};
+        Label note=new(){AutoSize=false,Dock=DockStyle.Fill,Height=55,Text="官方映射试玩：只输出方向、油门、刹车到现有 vJoy，按键仍由物理手柄直接交给游戏。不是原生六轴或900°。全程不改配置、不安装驱动、不自动防抢。"};
         layout.Controls.Add(note);
-        FlowLayoutPanel select=new(){AutoSize=true,Dock=DockStyle.Fill,WrapContents=true};
-        select.Controls.Add(games);select.Controls.Add(refresh);layout.Controls.Add(select);
-        layout.Controls.Add(versions);layout.Controls.Add(reverse);
-        FlowLayoutPanel buttons=new(){AutoSize=true,Dock=DockStyle.Fill};
-        foreach(var button in new[]{start,center,play,stop})buttons.Controls.Add(button);
-        layout.Controls.Add(buttons);layout.Controls.Add(status);layout.Controls.Add(axis);
-        layout.Controls.Add(new Label{Text="左扳机 / 刹车",AutoSize=true});layout.Controls.Add(left);
-        layout.Controls.Add(new Label{Text="右扳机 / 油门",AutoSize=true});layout.Controls.Add(right);
+        FlowLayoutPanel select=new(){AutoSize=true,Dock=DockStyle.Fill,WrapContents=false};
+        Style(refresh);select.Controls.Add(games);select.Controls.Add(refresh);layout.Controls.Add(select);
+        versions.ForeColor=reverse.ForeColor=TextLight;layout.Controls.Add(versions);layout.Controls.Add(reverse);
+        FlowLayoutPanel buttons=new(){AutoSize=true,Dock=DockStyle.Fill,WrapContents=false};
+        foreach(var b in new[]{start,center,play,stop}){Style(b);buttons.Controls.Add(b);}
+        layout.Controls.Add(buttons);layout.Controls.Add(stage);layout.Controls.Add(status);layout.Controls.Add(axis);layout.Controls.Add(counts);
+        layout.Controls.Add(PedalRow("左扳机 / 刹车",left));layout.Controls.Add(PedalRow("右扳机 / 油门",right));
+        FlowLayoutPanel reportButtons=new(){AutoSize=true,Dock=DockStyle.Fill};
+        Style(open);Style(copy);reportButtons.Controls.Add(open);reportButtons.Controls.Add(copy);
+        layout.Controls.Add(reportButtons);layout.Controls.Add(reportStatus);
         Controls.Add(layout);
-        status.Text="先打开想试玩的白名单游戏，然后在这里刷新并选择。退出官方客户端和旧Pad2Wheel；原有映射保持不变。";
-        refresh.Click+=(_,_)=>RefreshGames();start.Click+=(_,_)=>Begin();
-        center.Click+=(_,_)=>service?.Center();play.Click+=(_,_)=>service?.Play();
-        stop.Click+=(_,_)=>service?.Stop();
-        timer.Tick+=(_,_)=>Render();timer.Start();
-        Shown+=(_,_)=>RefreshGames();
+        stage.Text="未开始 · 没有vJoy输出";stage.ForeColor=Amber;
+        status.Text="先打开游戏，再刷新并选中游戏。保持原有映射，退出北通客户端及旧Pad2Wheel；自然摆正，全松输入后点击「1 摆正后开始」。";
+        reportStatus.Text="停止后会在EXE同目录自动保存匿名TXT报告；可以一键打开或复制。";
+        counts.Text="实际vJoy写入：0";
+        refresh.Click+=(_,_)=>RefreshGames();start.Click+=(_,_)=>Begin();center.Click+=(_,_)=>service?.Center();play.Click+=(_,_)=>service?.Play();
+        stop.Click+=(_,_)=>service?.Stop();copy.Click+=(_,_)=>CopyReport();open.Click+=(_,_)=>OpenReport();
+        timer.Tick+=(_,_)=>Render();timer.Start();Shown+=(_,_)=>RefreshGames();
     }
-    // Actual window entrypoint smoke: no selection, no confirmation,
-    // no device acquisition and no hidden test input.
+    private static Control PedalRow(string text,ProgressBar progress)
+    {
+        var row=new TableLayoutPanel{AutoSize=true,ColumnCount=2,Dock=DockStyle.Fill};
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,125));row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        row.Controls.Add(new Label{Text=text,AutoSize=true,ForeColor=TextLight});progress.Height=22;row.Controls.Add(progress);return row;
+    }
     internal bool VerifyIdleNoDevice()
     {
         games.SelectedIndex=-1;versions.Checked=false;Begin();
-        return service==null&&!play.Enabled&&!center.Enabled;
+        return service==null&&!play.Enabled&&!center.Enabled&&!open.Enabled&&!copy.Enabled&&stage.Text.Contains("未开始")&&
+            start.ForeColor!=start.BackColor&&games.ForeColor!=games.BackColor;
     }
     private void RefreshGames()
     {
         if(service is {Finished:false})return;
         var candidates=ForegroundWindows.Running();games.Items.Clear();foreach(var candidate in candidates)games.Items.Add(candidate);
         if(games.Items.Count==1)games.SelectedIndex=0;
-        if(games.Items.Count==0)status.Text="没有发现运行中的白名单游戏。请先启动游戏，再刷新；本工具不会启动或修改任何游戏。";
+        if(games.Items.Count==0)status.Text="没有发现运行中的白名单游戏。请先启动游戏，再刷新。本工具不会启动或修改任何游戏。";
     }
     private void Begin()
     {
         if(service is {Finished:false})return;
-        if(service?.DriverBlocked==true||service?.CleanupUnconfirmed==true){status.Text="上一轮驱动调用超时；请关闭本工具再检查vJoy，不要在当前实例重复启动。";return;}
+        if(service?.DriverBlocked==true||service?.CleanupUnconfirmed==true){status.Text="上一轮清理未确认或驱动超时。不要重复启动，请保留现有报告后关闭工具。";return;}
         if(notification==0||!sessionNotification){status.Text="Windows设备或会话事件订阅失败，拒绝开始。";return;}
         if(games.SelectedItem is not GameTarget game||!game.Whitelisted||!versions.Checked)
         {status.Text="请选择正在运行的白名单游戏，并确认原有映射及版本。";return;}
-        if(MessageBox.Show(this,"这是独立实验试玩。只能使用官方映射百分比，不代表原生六轴，也不证明游戏兼容。\n程序不会修改配置、固件、HidHide、驱动；只在该游戏前台并明确启动后使用空闲 vJoy 1号。是否继续？","明确同意实验",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
-        displayedCue=0;service=new(game,Handle,reverse.Checked);service.Start();Render();
+        if(MessageBox.Show(this,"现在请把手柄自然摆正，同时松开两个扳机及全部按键。点击「是」即明确确认本轮回中；工具会等待真实静稳后自动推进。\n本次实验仅映射转向、油门、刹车；物理按键由游戏自己读取。只有明确启动并进入选中游戏前台才会使用空闲vJoy 1号。继续吗？","确认摆正并同意本次实验",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
+        displayedCue=0;reportHandled=reportCloseWarned=false;savedReport=reportText=null;open.Enabled=copy.Enabled=false;
+        reportStatus.Text="停止后自动保存本次匿名报告。";
+        service=new(game,Handle,reverse.Checked);service.Start();Render();
+    }
+    private void CopyReport()
+    {
+        if(reportText==null)return;
+        try{Clipboard.SetText(reportText);reportStatus.Text="匿名报告已复制，可直接粘贴发送，无须再次测试。";}
+        catch{reportStatus.Text="复制失败，请点击打开报告或发送当前状态截图。";}
+    }
+    private void OpenReport()
+    {
+        if(savedReport==null)return;
+        try{Process.Start(new ProcessStartInfo(savedReport){UseShellExecute=true});}
+        catch{reportStatus.Text="打开失败，请复制报告；无需再次测试。";}
+    }
+    private void ApplyView(TrialView v,bool active,bool fresh,bool blocked,bool uncertain)
+    {
+        bool live=fresh&&v.Output;
+        stage.Text=blocked?"驱动调用阻塞 · 清理未确认":uncertain?"清理未确认 · 禁止再次运行":
+            v.Output&&!fresh?"输入已过期 · 正在安全停机":v.Stage;
+        stage.ForeColor=blocked||uncertain||v.Output&&!fresh?Red:live?Green:Amber;
+        status.Text=blocked&&active?"已撤销进一步输出，等待Windows返回并确认中性释放；不要强关或再次启动。":v.Text;
+        axis.Text=fresh?$"物理映射转向 {v.Axis*100:+0.0;-0.0;0.0}%   ·   {(live?"当前vJoy会话":"仅物理预览 / 未输出")}":"物理映射转向 ―   ·   输入未验证或失效";
+        counts.Text=$"本次累计 vJoy：获取/中性确认 {v.Acquires} | 实际写入 {v.Writes} | 非零三轴 {v.NonNeutralWrites} | 中性确认后释放 {v.Releases}";
+        left.Value=fresh?v.LT:0;right.Value=fresh?v.RT:0;
+        center.Enabled=active&&fresh&&!closing&&v.CanCenter;play.Enabled=active&&fresh&&!closing&&v.CanPlay;
+        stop.Enabled=active;start.Enabled=!active&&!closing&&!blocked&&!uncertain;
     }
     private void Render()
     {
         var current=service;
         bool active=current is {Finished:false};
-        refresh.Enabled=games.Enabled=versions.Enabled=reverse.Enabled=start.Enabled=!active&&!closing&&!(current?.DriverBlocked==true||current?.CleanupUnconfirmed==true);
+        refresh.Enabled=games.Enabled=versions.Enabled=reverse.Enabled=start.Enabled=!active&&!closing&&
+            !(current?.DriverBlocked==true||current?.CleanupUnconfirmed==true);
         stop.Enabled=active;center.Enabled=play.Enabled=false;
-        if(current!=null)
+        if(current==null)return;
+        var v=current.View;
+        long now=WindowsReadOnly.Now;
+        bool fresh=v.Fresh&&!current.DriverBlocked&&!current.CleanupUnconfirmed&&v.HostAt>=0&&now>=v.HostAt&&
+            now-v.HostAt<=(v.Output?100:250);
+        ApplyView(v,active,fresh,current.DriverBlocked,current.CleanupUnconfirmed);
+        if(active&&v.Cue!=0&&v.Cue!=displayedCue)
         {
-            var v=current.View;
-            status.Text=current.DriverBlocked&&!current.Finished?
-                "vJoy调用尚未返回；已撤销进一步输出。请等待Windows返回以中性释放，勿强制关闭或重复启动。":v.Text;
-            long now=WindowsReadOnly.Now;
-            bool fresh=v.Fresh&&!current.DriverBlocked&&!current.CleanupUnconfirmed&&v.HostAt>=0&&now>=v.HostAt&&now-v.HostAt<=250;
-            bool live=fresh&&v.Output&&now-v.HostAt<=100;
-            axis.Text=fresh?$"映射转向 {v.Axis*100:+0.0;-0.0;0.0}%   ·   {(live?"输出中（实验）":"未输出")}":"映射转向 ―   ·   输入未验证或失效";
-            left.Value=fresh?v.LT:0;right.Value=fresh?v.RT:0;
-            center.Enabled=active&&fresh&&!closing&&v.CanCenter;play.Enabled=active&&fresh&&!closing&&v.CanPlay;
-            if(active&&v.Cue!=0&&v.Cue!=displayedCue)
+            stage.Refresh();status.Refresh(); // exact displayed controls, not human perception
+            displayedCue=v.Cue;current.Ack(v.Cue);
+        }
+        if(current.Finished&&!reportHandled)
+        {
+            reportHandled=true;reportText=current.Report;
+            if(!string.IsNullOrWhiteSpace(reportText))
             {
-                status.Refresh(); // cue actually dispatched and painted, not human perception
-                displayedCue=v.Cue;current.Ack(v.Cue);
+                savedReport=TrialReport.SaveUnique(AppContext.BaseDirectory,reportText);
+                open.Enabled=savedReport!=null;copy.Enabled=true;
+                reportStatus.Text=savedReport!=null?$"已自动保存到EXE同目录：{Path.GetFileName(savedReport)}（点打开或复制）":
+                    "同目录保存未成功；点击「复制报告」即可，不用再次测试。";
             }
-            if(current.Finished&&closing){timer.Stop();BeginInvoke(Close);}
+            else reportStatus.Text="报告不可用，请发送本窗口最终状态截图；不要再次测试。";
+            if(closing){closing=false;status.Text+=" 已停止。报告入口在下方，可再次关闭窗口。";}
         }
     }
+
+#if KP40_UI_FIXTURE
+    // This code is compiled into a separate internal fixture only. The
+    // production single EXE has no mock input/output entrypoint.
+    internal static int VerifyVisualFixtures(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        using var window=new TrialWindow();
+        window.Show();Application.DoEvents();window.timer.Stop();
+        if(!window.VerifyIdleNoDevice())return 7;
+        var samples=new (string,TrialView,bool,bool)[]
+        {
+            ("01-idle",new("先启动游戏，选中后摆正手柄再开始。",0,0,0,false,false,false,0,false,false,-1,"未开始 · 没有vJoy输出",0,0,0,0),false,false),
+            ("02-real-center",new("保持正中，稳定 330/500ms；达到500ms自动推进。",.02,0,0,true,false,false,1,true,false,10,"步骤 1/2：回正并全松 · 物理手柄预览，未输出",0,0,0,0),true,true),
+            ("03-direction",new("现在缓慢向右转，看到下一提示再回正。",.45,0,0,true,false,false,2,true,false,10,"步骤 2/2：按提示转向 · 未输出",0,0,0,0),true,true),
+            ("04-ready",new("映射已验证。点击启动试玩，30秒切回游戏。",0,0,0,true,false,true,0,true,false,10,"验证完成 · 当前未输出",0,0,0,0),true,true),
+            ("05-waiting-game",new("等待所选游戏前台，回正并松开全部输入。",0,0,0,true,false,false,0,true,false,10,"等待所选游戏前台 · 未输出",0,0,0,0),true,true),
+            ("06-writing-axes",new("当前仅三轴输出；按键由物理手柄自己处理。",-.43,180,125,true,false,false,0,true,true,10,"已输出到vJoy · 仅转向、油门、刹车",35,19,1,0),true,true),
+            ("07-stopped",new("用户停止：中性受理后释放；匿名报告已保存。",0,0,0,false,false,false,0,false,false,-1,"已停止 · 未输出",35,19,1,1),false,false)
+        };
+        foreach(var (name,v,active,fresh) in samples)
+        {
+            window.ApplyView(v,active,fresh,false,false);
+            window.status.Text="【内部视觉夹具模拟状态 · 无真实设备输出】 "+v.Text;
+            window.open.Enabled=window.copy.Enabled=name=="07-stopped";
+            window.reportStatus.Text=name=="07-stopped"?"模拟：报告已自动保存（打开/复制）。":"模拟状态仅用于截图检查。";
+            window.PerformLayout();window.Refresh();Application.DoEvents();
+            using var bitmap=new Bitmap(window.Width,window.Height);
+            window.DrawToBitmap(bitmap,new Rectangle(Point.Empty,bitmap.Size));
+            bitmap.Save(Path.Combine(directory,name+".png"));
+            if(window.stage.Text.Length==0||window.start.ForeColor==window.start.BackColor||
+                window.play.ForeColor==window.play.BackColor||window.stage.Bounds.Bottom>window.ClientSize.Height)return 8;
+        }
+        return 0;
+    }
+#endif
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Filter { internal int Size,Type,Reserved;internal Guid Class;internal short Name;}
@@ -163,6 +262,16 @@ internal sealed class TrialWindow : Form
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         if(service is {Finished:false}){e.Cancel=true;closing=true;service.Stop("关闭工具，等待中性释放。");status.Text="正在结束，等待确认中性及释放。";return;}
+        // The worker may finish just after the previous timer tick. Do not
+        // let closing the window lose this session's already-final report.
+        if(service is {Finished:true}&&!reportHandled)Render();
+        if(service is {Finished:true}&&savedReport==null&&!reportCloseWarned)
+        {
+            e.Cancel=true;reportCloseWarned=true;
+            reportStatus.Text=reportText!=null?"报告不能自动保存；先点击「复制报告」，再关闭即可，无须再次测试。":
+                "报告不可用，请先保存最终状态截图；再次关闭即可，无须再次测试。";
+            return;
+        }
         base.OnFormClosing(e);
     }
     protected override void OnHandleDestroyed(EventArgs e)

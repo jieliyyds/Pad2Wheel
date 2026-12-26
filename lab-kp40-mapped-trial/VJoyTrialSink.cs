@@ -54,13 +54,13 @@ internal sealed class VJoyTrialSink : ITrialSink
     public bool Send(VirtualDemand demand)=>TrySend(demand)==TrialSendResult.Sent;
     public TrialSendResult TrySend(VirtualDemand demand)
     {
-        if(disposed||output==null||!demand.Eligible||watch.Blocked)return TrialSendResult.Failed;
+        if(disposed||output==null||!demand.Eligible||watch.Blocked||demand.Buttons!=0)return TrialSendResult.Failed;
         return watch.Call(()=>
         {
             if(watch.Blocked)return TrialSendResult.Failed;
             var permission=stillValid(demand);
             if(permission!=TrialSendResult.Sent)return permission;
-            output.Send(demand.Axis.Value,new Pad{Throttle=demand.Throttle,Brake=demand.Brake,Buttons=demand.Buttons});
+            output.Send(demand.Axis.Value,new Pad{Throttle=demand.Throttle,Brake=demand.Brake,Buttons=0});
             return TrialSendResult.Sent;
         });
     }

@@ -55,6 +55,7 @@ internal sealed class PreviewSession
     internal double Deadzone { get; private set; }=.03;
     private bool reversed, hasLatest;
     private readonly Queue<Snapshot> neutral = new();
+    private long centerNotBefore=-1;
 
     // Caller serializes observations and explicit input/UI events on one control
     // thread; lost-device/PnP/power/session events must invoke Stop immediately.
@@ -65,7 +66,7 @@ internal sealed class PreviewSession
         if (State is Status.Observing or Status.Centered || !explicitSelection || !identity.Valid)
             return false;
         ++Epoch; Identity = identity; State = Status.Observing; Reason = StopReason.None;
-        hasLatest = false; Latest = default; Center = 0; Deadzone=.03; reversed = reverse; neutral.Clear();
+        hasLatest = false; Latest = default; Center = 0; Deadzone=.03; reversed = reverse; neutral.Clear();centerNotBefore=-1;
         return true;
     }
     internal void Stop(StopReason reason)
@@ -86,7 +87,7 @@ internal sealed class PreviewSession
         Latest = sample; hasLatest = true;
         // Real host receive times, continuously released within a bounded small
         // neutral interval. Repeated packet values do not prove new device data.
-        if (!sample.Released || Math.Abs((int)sample.LX) > 7000)
+        if (sample.At<=centerNotBefore||!sample.Released || Math.Abs((int)sample.LX) > 7000)
             neutral.Clear();
         else
         {
@@ -105,15 +106,37 @@ internal sealed class PreviewSession
     }
     internal bool Fresh(long now, int age = PreviewAgeMs) =>
         (State is Status.Observing or Status.Centered) && hasLatest && now >= Latest.At && now - Latest.At <= age;
+    // Called only after the actual center instruction was painted and
+    // acknowledged. Prior preview measurements are not reused.
+    internal void BeginCenterWindow(long actualCueAt){neutral.Clear();centerNotBefore=actualCueAt;}
+    internal string CenterGuide(long now)
+    {
+        if(!Fresh(now,FutureOutputAgeMs))return "等待新鲜输入。";
+        if(!Latest.Released)return "检测到物理按键或扳机仍按下，请全部松开。";
+        if(Math.Abs((int)Latest.LX)>7000)return "映射转向还不在中心允许范围，请回到自然正中。";
+        long duration=neutral.Count==0?0:Latest.At-neutral.Peek().At;
+        if(!Ready(now))return $"保持正中不动：稳定 {Math.Clamp(duration,0,CenterHoldMs)}/{CenterHoldMs}ms（不含展示前样本）。";
+        if(!CanRecenter(now))return "中心波动过大，继续保持正中不动；等待更稳定的输入。";
+        return "中心静稳证据已满足。";
+    }
     internal bool Ready(long now) => Fresh(now, FutureOutputAgeMs) && neutral.Count >= CenterCount &&
         Latest.Released && Latest.At - neutral.Peek().At >= CenterHoldMs;
+    private bool TryComputeCenter(long now,out short candidate,out double deadzone)
+    {
+        candidate=0;deadzone=.03;
+        if(!Ready(now))return false;
+        short mean=(short)Math.Round(neutral.Average(s => (int)s.LX));
+        double noise=neutral.Max(s=>Math.Abs(NormalizedSteering.From(s.LX,mean).Value));
+        if(noise+.01>.12)return false;
+        candidate=mean;deadzone=Math.Max(.03,noise+.01);return true;
+    }
+    // UI/auto/manual center must all use the same existing fit thresholds.
+    // Ready alone is intentionally retained for established return/arm gates.
+    internal bool CanRecenter(long now)=>TryComputeCenter(now,out _,out _);
     internal bool Recenter(long now, bool explicitClick)
     {
-        if (!explicitClick || !Ready(now)) return false;
-        short candidate=(short)Math.Round(neutral.Average(s => (int)s.LX));
-        double noise=neutral.Max(s=>Math.Abs(NormalizedSteering.From(s.LX,candidate).Value));
-        if(noise+.01>.12)return false;
-        Center=candidate;Deadzone=Math.Max(.03,noise+.01);
+        if(!explicitClick||!TryComputeCenter(now,out short candidate,out double deadzone))return false;
+        Center=candidate;Deadzone=deadzone;
         ++Epoch; State = Status.Centered; return true;
     }
     internal Observation View(long now, bool foreground = true)
@@ -125,7 +148,7 @@ internal sealed class PreviewSession
             return Observation.Empty;
         }
         return new(true, NormalizedSteering.From(Latest.LX, State == Status.Centered ? Center : (short)0, reversed),
-            Latest.LT, Latest.RT, Latest.Keys, Ready(now), State == Status.Centered);
+            Latest.LT, Latest.RT, Latest.Keys, State==Status.Observing?CanRecenter(now):Ready(now), State == Status.Centered);
     }
 }
 
@@ -195,9 +218,9 @@ internal sealed class MappingChallenge(PreviewSession session)
 // contract yet. Explicit trial authorization and real per-session corroboration
 // are required even when topology and a single XInput slot are inferred.
 internal readonly record struct ForegroundProof(string Key, bool Matched);
-internal readonly record struct VirtualDemand(bool Eligible, NormalizedSteering Axis, byte Throttle, byte Brake, uint Buttons, long HostAt, long Epoch, long ArmGeneration)
+internal readonly record struct VirtualDemand(bool Eligible, NormalizedSteering Axis, byte Throttle, byte Brake, uint Buttons, bool PhysicalReleased, long HostAt, long Epoch, long ArmGeneration)
 {
-    internal static VirtualDemand Neutral => new(false, NormalizedSteering.Neutral, 0, 0, 0,-1,-1,-1);
+    internal static VirtualDemand Neutral => new(false, NormalizedSteering.Neutral, 0, 0, 0,false,-1,-1,-1);
 }
 internal sealed class FutureOutputGuard(PreviewSession session,MappingChallenge challenge)
 {
@@ -220,10 +243,11 @@ internal sealed class FutureOutputGuard(PreviewSession session,MappingChallenge 
             !challenge.Confirmed(now) || session.State!=Status.Centered || !session.Fresh(now, PreviewSession.FutureOutputAgeMs))
         { Disarm(); return VirtualDemand.Neutral; }
         lastNow=now;Observation sample=session.View(now);
-        return sample.Present ? new(true,sample.Axis.WithDeadzone(session.Deadzone),sample.RT,sample.LT,MapKeys(sample.Keys),session.Latest.At,session.Epoch,armGeneration) : VirtualDemand.Neutral;
+        return sample.Present ? new(true,sample.Axis.WithDeadzone(session.Deadzone),sample.RT<=3?(byte)0:sample.RT,sample.LT<=3?(byte)0:sample.LT,0,session.Latest.Released,session.Latest.At,session.Epoch,armGeneration) : VirtualDemand.Neutral;
     }
-    // Exact original project's XInput→14 virtual button bits, no XInput
-    // vibration or other write; same full snapshot as LX and both triggers.
+    // Historic exact original XInput flag mapping, retained ONLY for
+    // education/source tests. This standalone axes-only route never uses
+    // it for a demand; physical buttons remain with the original controller.
     internal static uint MapKeys(ushort keys)
     {
         ushort[] masks=[0x1000,0x2000,0x4000,0x8000,0x0100,0x0200,0x0010,0x0020,0x0040,0x0080,0x0001,0x0002,0x0004,0x0008];
@@ -248,6 +272,14 @@ internal sealed class TrialOutputController(FutureOutputGuard guard, Func<ITrial
     private bool disposed;
     private long lastSentAt=-1,lastSentEpoch=-1,ownedArm=-1;
     internal bool CleanupUnconfirmed { get; private set; }
+    internal long ConfirmedAcquires { get; private set; }
+    internal long ConfirmedWrites { get; private set; }
+    internal long CurrentArmWrites { get; private set; }
+    internal long NonNeutralWrites { get; private set; }
+    internal long SteeringWrites { get; private set; }
+    internal long PedalWrites { get; private set; }
+    internal long ConfirmedReleases { get; private set; }
+    internal bool OwnedNeutralConfirmed => sink!=null&&ownedArm>=0;
     internal bool Tick(Func<SendContext> current)
     {
         if(CleanupUnconfirmed||disposed)return false;
@@ -278,7 +310,7 @@ internal sealed class TrialOutputController(FutureOutputGuard guard, Func<ITrial
                 bool neutral=false;
                 try{neutral=sink!.Neutral();}catch{}
                 if(!neutral){CleanupUnconfirmed=true;Close(false);return false;}
-                ownedArm=sample.ArmGeneration;lastSentEpoch=sample.Epoch;lastSentAt=sample.HostAt;
+                ownedArm=sample.ArmGeneration;lastSentEpoch=sample.Epoch;lastSentAt=sample.HostAt;++ConfirmedAcquires;CurrentArmWrites=0;
                 context=current();var afterNeutral=guard.Demand(context.Target,context.Now,context.Cancelled);
                 if(!afterNeutral.Eligible||afterNeutral.ArmGeneration!=ownedArm){Stop();return false;}
                 return true;
@@ -287,7 +319,13 @@ internal sealed class TrialOutputController(FutureOutputGuard guard, Func<ITrial
             if(sample.Epoch==lastSentEpoch && sample.HostAt<lastSentAt){Stop();return false;}
             var result=sink!.TrySend(sample);
             if(result==TrialSendResult.Failed){Stop();return false;}
-            if(result==TrialSendResult.Sent){lastSentEpoch=sample.Epoch;lastSentAt=sample.HostAt;}
+            if(result==TrialSendResult.Sent)
+            {
+                lastSentEpoch=sample.Epoch;lastSentAt=sample.HostAt;++ConfirmedWrites;++CurrentArmWrites;
+                if(sample.Axis.Value!=0||sample.Throttle!=0||sample.Brake!=0)++NonNeutralWrites;
+                if(sample.Axis.Value!=0)++SteeringWrites;
+                if(sample.Throttle>3||sample.Brake>3)++PedalWrites;
+            }
             // A newer same-identity snapshot before the call supersedes this
             // demand. A skipped frame is not a driver failure; do not mark
             // it sent or acquire again. Next control tick accepts the newest.
@@ -300,16 +338,18 @@ internal sealed class TrialOutputController(FutureOutputGuard guard, Func<ITrial
         }
         catch {Stop();return false;}
     }
-    private static bool Released(VirtualDemand sample)=>sample.Axis.Value==0&&sample.Throttle<=3&&sample.Brake<=3&&sample.Buttons==0;
+    private static bool Released(VirtualDemand sample)=>sample.PhysicalReleased&&sample.Axis.Value==0&&sample.Throttle<=3&&sample.Brake<=3&&sample.Buttons==0;
     internal void Stop()=>Close(true);
     private void Close(bool neutral)
     {
-        guard.Disarm();lastSentEpoch=lastSentAt=ownedArm=-1;
+        guard.Disarm();lastSentEpoch=lastSentAt=ownedArm=-1;CurrentArmWrites=0;
         ITrialSink? previous=sink;sink=null;
         if(previous is null)return;
-        if(neutral){try{if(!previous.Neutral())CleanupUnconfirmed=true;}
+        bool verifiedNeutral=false,verifiedRelease=false;
+        if(neutral){try{verifiedNeutral=previous.Neutral();if(!verifiedNeutral)CleanupUnconfirmed=true;}
         catch{CleanupUnconfirmed=true;}}
-        try{previous.Dispose();}catch{CleanupUnconfirmed=true;}
+        try{previous.Dispose();verifiedRelease=true;}catch{CleanupUnconfirmed=true;}
+        if(verifiedNeutral&&verifiedRelease)++ConfirmedReleases;
     }
     public void Dispose(){disposed=true;Stop();}
 }

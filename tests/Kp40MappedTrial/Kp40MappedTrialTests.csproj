@@ -5,6 +5,7 @@
     <Compile Include="../../lab-kp40-mapped/WindowsReadOnly.cs" Link="WindowsReadOnly.cs"/>
     <Compile Include="../../lab-kp40-mapped-trial/DriverWatch.cs" Link="DriverWatch.cs"/>
     <Compile Include="../../lab-kp40-mapped-trial/InputMailbox.cs" Link="InputMailbox.cs"/>
+    <Compile Include="../../lab-kp40-mapped-trial/TrialProgress.cs" Link="TrialProgress.cs"/>
     <Compile Include="../../lab-kp40-mapped-trial/GameTarget.cs" Link="GameTarget.cs"/>
   </ItemGroup>
 </Project>

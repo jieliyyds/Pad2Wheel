@@ -160,7 +160,7 @@ internal sealed class WindowsReadOnly(ISlotReader? slots = null) : IReadOnlyMapp
             {
                 if(p.Id==Environment.ProcessId)continue;
                 string name = p.ProcessName.ToUpperInvariant();
-                if (name is "BETOPGAME" or "AIPAN70" or "BETOPFIRMWAREEXT" or "BOOTCOMMANDER" or "PAD2WHEEL" or "G7PRO" or "G7PRO.MOTION") return true;
+                if (name is "BETOPGAME" or "AIPAN70" or "BETOPFIRMWAREEXT" or "BOOTCOMMANDER" or "PAD2WHEEL" or "G7PRO" or "G7PRO.MOTION" or "KP40-MAPPED-TRIAL" or "KP40-MAPPED-TRIAL-V2" or "KP40-STEERING-DIAGNOSTIC-V8") return true;
                 if (name.StartsWith("BETOP") && new[] {"UPDATE","UPGRADE","FIRMWARE","FLASH"}.Any(name.Contains)) return true;
             }
             return false;

@@ -79,6 +79,7 @@ static class Test
         }
         // Baseline data points are synthesized to exercise V8 aggregate bounds;
         // these are NOT replayed real samples or hardware results.
+        Must(FutureOutputGuard.MapKeys(0x0010)==(1u<<6)&&FutureOutputGuard.MapKeys(0x0020)==(1u<<7),"historic START/BACK bit mapping, not used by axes-only trial");
         Must(NormalizedSteering.From(700).WithDeadzone(.03).Value==0&&NormalizedSteering.From(32767).WithDeadzone(.12).Value==1,"percent deadzone no jitter/full endpoint");
         Must(NormalizedSteering.From(-32768).Value==-1 && NormalizedSteering.From(32767).Value==1,"axis endpoints");
         Must(NormalizedSteering.From(-790,-790).Value==0&&NormalizedSteering.From(-32768,-790).Value==-1&&
@@ -140,12 +141,12 @@ static class Test
             t+=33;Must(s.Accept(Frame(t,7000,235),t),"superseded demand fixture");
             fake.SkipSend=true;Must(controller.Tick(()=>new(A,t,false))&&calls.SequenceEqual(new[]{"acquire","neutral"}),"superseded snapshot does not write or disarm");fake.SkipSend=false;
             t+=33;Must(s.Accept(Frame(t,32767,235,255,0x1000),t),"live same snapshot");
-            Must(controller.Tick(()=>new(A,t,false)),"eligible fake send");
-            Must(fake.Last.Axis.Value==1&&fake.Last.Throttle==255&&fake.Last.Brake==235&&fake.Last.Buttons==1,"typed actual mapped controls");
+            Must(controller.Tick(()=>new(A,t,false))&&controller.ConfirmedAcquires==1&&controller.ConfirmedWrites==1&&controller.NonNeutralWrites==1,"eligible fake axes send and actual confirmation counts");
+            Must(fake.Last.Axis.Value==1&&fake.Last.Throttle==255&&fake.Last.Brake==235&&fake.Last.Buttons==0&&!fake.Last.PhysicalReleased,"typed actual mapped axes only; physical keys retained solely for release evidence");
             Must(calls.SequenceEqual(new[]{"acquire","neutral","send"}),"acquire then send");
             Must(controller.Tick(()=>new(A,t,false))&&calls.SequenceEqual(new[]{"acquire","neutral","send"}),"same host snapshot not resent");
             Must(!controller.Tick(()=>new(B,t,false)),"A to B denied without center/explicit arm");
-            Must(calls.SequenceEqual(new[]{"acquire","neutral","send","neutral","release"}),"A to B neutral first/release");
+            Must(calls.SequenceEqual(new[]{"acquire","neutral","send","neutral","release"})&&controller.ConfirmedReleases==1,"A to B neutral first/release confirmation");
             Must(!controller.Tick(()=>new(A,t,false)),"A return not rearmed");
         }
         t=0;s=Session();Center(s,ref t);c=Challenge(s,ref t);guard=new(s,c);Must(guard.Arm(A,t,true,true),"fresh trial");
@@ -170,6 +171,11 @@ static class Test
             Must(guard.Arm(B,t,true,true),"direct consumer attempts replacement authorization");
             Must(!controller.Tick(()=>new(B,t,false))&&calls.SequenceEqual(new[]{"neutral","neutral","release"}),"arm generation never reuses old acquisition");
         }
+        t=0;s=Session();Center(s,ref t);c=Challenge(s,ref t);guard=new(s,c);Must(guard.Arm(A,t,true,true),"physical key release fixture");
+        calls.Clear();fake=new(calls);
+        using(var controller=new TrialOutputController(guard,()=>{calls.Add("acquire");return fake;}))
+        {t+=33;Must(s.Accept(Frame(t,-790,keys:0x0010),t),"start key is physically held");
+         Must(!controller.Tick(()=>new(A,t,false))&&calls.Count==0,"axis-only zero virtual keys cannot bypass held physical key");}
         t=0;s=Session();Center(s,ref t);c=Challenge(s,ref t);guard=new(s,c);Must(guard.Arm(A,t,true,true),"fresh trial again");
         calls.Clear();fake=new(calls);
         using(var controller=new TrialOutputController(guard,()=>fake))
