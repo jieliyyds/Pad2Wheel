@@ -64,7 +64,7 @@ async function fixture({dashboard=false,pedals=true,buttons=true,width=844,heigh
   const frames=()=>packets.filter(x=>x.raw.startsWith('[')).map(x=>({...x,p:JSON.parse(x.raw)})).filter(x=>x.p[1]===2&&x.p.length===6);
   const last=()=>frames().at(-1).p;
   const values=(g,b,k)=>assert.deepEqual(last().slice(3),[g,b,k]);
-  function pointer(id,target,type='pointerdown',y=200,trusted=false){
+  function pointer(id,target,type='pointerdown',y=100,trusted=false){
     const ev={pointerId:id,pointerType:'touch',isTrusted:trusted,button:0,clientY:y,clientX:50,preventDefault(){}};
     if(type==='pointerdown'||type==='lostpointercapture')fields[target].listeners[type](ev);
     else events.get(type)(ev);
@@ -92,6 +92,12 @@ async function fixture({dashboard=false,pedals=true,buttons=true,width=844,heigh
   assert.equal(fields['touch-cockpit'].dataset.ready,'true');
   values(0,0,0);assert.equal(frames()[0].p[2],1);
   assert.equal(fields['touch-range'].hidden,false);
+  assert.equal(fields['touch-style']['aria-pressed'],'true','new session defaults to slide');
+  assert.equal(fields['touch-style'].textContent,'滑动');
+  pointer(900,'touch-gas','pointerdown',200);pointer(901,'touch-brake','pointerdown',150);values(128,191,0);
+  fields['touch-style'].onclick();values(0,0,0);status();
+  assert.equal(fields['touch-style']['aria-pressed'],'false','explicit full-press fallback');
+  pointer(900,'touch-gas','pointermove',100);pointer(901,'touch-brake','pointermove',100);values(0,0,0);
   for(const [angle,left] of [[90,'100%'],[0,'50%'],[-90,'0%']]){
     status({angle});assert.equal(fields['touch-needle'].style.left,left);
   }
@@ -132,7 +138,7 @@ async function fixture({dashboard=false,pedals=true,buttons=true,width=844,heigh
   status({sync:true});status({sync:false});pointer(17,'touch-gas','pointermove',100);values(0,0,0);
   pointer(18,'touch-gas','pointerdown',100);values(255,0,0);f.setBackpressure(4096);advance(50);
   assert.equal(f.closed.at(-1),4211);assert.equal(fields['touch-cockpit'].hidden,true);
-  await f.connect();values(0,0,0);assert.equal(f.last()[2],1);
+  await f.connect();values(0,0,0);assert.equal(f.last()[2],1);assert.equal(fields['touch-style'].textContent,'滑动','reconnect defaults to slide');
   pointer(19,'touch-gas');values(255,0,0);f.events.get('blur')();values(0,0,0);assert.equal(f.closed.at(-1),4201);
   await f.connect();pointer(20,'touch-gas');values(255,0,0);f.ctx.innerWidth=390;f.ctx.innerHeight=844;
   status();values(0,0,0); // Status before resize must clear, but still remember old driving layout.

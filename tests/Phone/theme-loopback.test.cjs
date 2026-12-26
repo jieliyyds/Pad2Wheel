@@ -34,29 +34,33 @@ const themes=['mono-dark','classic-dark','apex-light','mono-light','classic-ligh
         });
         await page.goto(link);await page.locator('#connect').tap();
         await page.waitForFunction(()=>active&&echo>0&&document.documentElement.dataset.phoneTheme==='apex-dark');
-        let cdp, start;
+        let cdp, start, heldGas;
         if(full){
           await page.waitForFunction(()=>!document.querySelector('#touch-center').disabled);
           await page.locator('#touch-center').tap();
           await page.waitForFunction(()=>document.querySelector('#touch-cockpit').dataset.ready==='true');
           cdp=await page.context().newCDPSession(page);
           const r=await page.locator('#touch-gas .touch-pedal-meter').boundingBox();
-          await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2),id:1}]});
-          await page.waitForFunction(()=>themePackets.filter(x=>x.length===6&&x[1]===2).at(-1)?.[3]===255);
+          assert.equal(await page.locator('#touch-style').textContent(),'滑动','default slider in actual embedded WSS');
+          const y=Math.round(r.y+r.height/2);
+          heldGas=Math.round(255*(r.y+r.height-y)/r.height);
+          assert.ok(heldGas>0&&heldGas<255);
+          await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:Math.round(r.x+r.width/2),y,id:1}]});
+          await page.waitForFunction(v=>themePackets.filter(x=>x.length===6&&x[1]===2).at(-1)?.[3]===v,heldGas);
           start=await page.evaluate(()=>themePackets.filter(x=>x.length===6&&x[1]===2).length);
         }
         for(const theme of themes){
           app.stdin.write('theme '+theme+'\n');
           await page.waitForFunction(k=>document.documentElement.dataset.phoneTheme===k,theme);
           assert.deepEqual(await page.evaluate(()=>[themeSocketCount,themeSocketClosed,active]),[1,0,true]);
-          if(full)assert.equal(await page.evaluate(()=>themePackets.filter(x=>x.length===6&&x[1]===2).at(-1)?.[3]),255,
+          if(full)assert.equal(await page.evaluate(()=>themePackets.filter(x=>x.length===6&&x[1]===2).at(-1)?.[3]),heldGas,
             'held pedal is not released or reconnected by appearance');
         }
         app.stdin.write('theme invalid-color\n');await page.waitForTimeout(150);
         assert.equal(await page.locator('html').getAttribute('data-phone-theme'),'apex-dark');
         if(full){
           const during=await page.evaluate(n=>themePackets.filter(x=>x.length===6&&x[1]===2).slice(n),start);
-          assert.ok(during.length>3&&during.every(x=>x[3]===255),'all pedal snapshots stay held across palette changes');
+          assert.ok(during.length>3&&during.every(x=>x[3]===heldGas),'all pedal snapshots stay held across palette changes');
           for(let i=1;i<during.length;i++)assert.equal(during[i][2],during[i-1][2]+1,'touch sequence is not reset by palette');
           await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
           await page.waitForFunction(()=>themePackets.filter(x=>x.length===6&&x[1]===2).at(-1)?.[3]===0);

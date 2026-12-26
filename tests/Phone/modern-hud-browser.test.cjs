@@ -155,8 +155,7 @@ async function actualDynamics(browser){
    };
    for(const value of [-90,-45,0,45,90])await checkAngle(value);
    await checkAngle(0);
-   await p.locator('#touch-style').tap();
-   assert.equal(await p.locator('#touch-style').textContent(),'滑动');
+   assert.equal(await p.locator('#touch-style').textContent(),'滑动','default slider');
    const gas=await p.locator('#touch-gas .touch-pedal-meter').boundingBox();
    const brake=await p.locator('#touch-brake .touch-pedal-meter').boundingBox();
    const xy=(rect,portion,id)=>({x:Math.round(rect.x+rect.width/2),y:Math.round(rect.y+rect.height*(1-portion)),id});
@@ -244,6 +243,7 @@ async function actualDynamics(browser){
  // preserving direct button/axis and actual telemetry.
  for(const reduced of [true,false]){
    const r=await fixture(browser,html,844,390,{reduced});
+   await r.page.locator('#touch-style').tap();await r.page.waitForFunction(()=>touchReady);
    if(!reduced)await r.page.evaluate(()=>{document.querySelector('#hud-motion').checked=false;document.querySelector('#hud-motion').dispatchEvent(new Event('change'))});
    await r.pointer(7,'#touch-gas');await r.values(255,0,0);
    assert.equal(await r.page.locator('#touch-gas-value').textContent(),'100');
@@ -271,6 +271,7 @@ async function actualDynamics(browser){
        assert.deepEqual(prior.errors,[]);await prior.page.close();
      }
      const f=await fixture(browser,html,w,h);
+     await f.page.locator('#touch-style').tap();await f.page.waitForFunction(()=>touchReady);
      const boxes=await f.geometry();
      if(priorBoxes)for(let i=0;i<6;i++)assert.deepEqual(boxes[i],priorBoxes[i],w+'x'+h+' original pedal/meter/shift geometry');
      await f.pointer(11,'#touch-gas');await f.pointer(12,'#touch-brake');await f.pointer(13,'#touch-shift-up');

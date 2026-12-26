@@ -69,6 +69,12 @@ async function fixture(browser,opts={}){
     await page.waitForFunction(()=>framesSent.some(x=>x.socket===window.sock?.id&&x.p[2]===1));
   }
   await connect();
+  const choosePress=async()=>{
+    assert.equal(await page.locator('#touch-style').textContent(),'滑动','new connection starts in slide mode');
+    await page.locator('#touch-style').tap();
+    assert.equal(await page.locator('#touch-style').textContent(),'按压');
+    await page.waitForFunction(()=>document.querySelector('#touch-cockpit').dataset.ready==='true');
+  };
   const last=()=>page.evaluate(()=>framesSent.at(-1)?.p||[]);
   async function waitValues(gas,brake,keys){
     try{await page.waitForFunction(([g,b,k])=>{
@@ -109,7 +115,7 @@ async function fixture(browser,opts={}){
       for(const {p} of rows)assert.ok(Number.isInteger(p[3])&&p[3]>=0&&p[3]<=255&&Number.isInteger(p[4])&&p[4]>=0&&p[4]<=255&&(p[5]&~0x47)===0);
     }
   }
-  return {page,errors,connect,last,waitValues,status,point,pointer,assertOrder};
+  return {page,errors,connect,last,waitValues,status,point,pointer,assertOrder,choosePress};
 }
 (async()=>{
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,headless:true,args:['--no-sandbox']});
@@ -126,6 +132,15 @@ async function fixture(browser,opts={}){
     // Actual browser CDP multi-touch (two fingers). Both pedals stay down while
     // each contact is active. Remaining release cases use precise pointer ids.
     const cdp=await p.context().newCDPSession(p);
+    assert.equal(await p.locator('#touch-style').getAttribute('aria-pressed'),'true','default slider');
+    assert.equal(await p.locator('#touch-style').textContent(),'滑动');
+    const firstGas=await point('#touch-gas',.75),firstBrake=await point('#touch-brake',.25);
+    const gBox=await p.locator('#touch-gas .touch-pedal-meter').boundingBox(),bBox=await p.locator('#touch-brake .touch-pedal-meter').boundingBox();
+    const pedal=(r,c)=>Math.max(0,Math.min(255,Math.round(255*(r.y+r.height-c.y)/r.height)));
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{...firstGas,id:901},{...firstBrake,id:902}]});
+    await waitValues(pedal(gBox,firstGas),pedal(bBox,firstBrake),0);
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await waitValues(0,0,0);
+    await f.choosePress(); // keep the legacy press-mode safety cases below explicit
     const a=await point('#touch-brake'),b=await point('#touch-gas');
     await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{...a,id:1},{...b,id:2}]});
     await waitValues(255,255,0);
@@ -207,13 +222,13 @@ async function fixture(browser,opts={}){
     await p.evaluate(()=>sock.bufferedAmount=4096);
     await p.waitForSelector('#join:not([hidden])');
     assert.ok(await p.evaluate(()=>closes.includes(4211)),'touch backpressure closes socket');
-    await f.connect();await waitValues(0,0,0);await f.assertOrder();
+    await f.connect();await waitValues(0,0,0);await f.assertOrder();await f.choosePress();
     await pointer(501,'#touch-gas');
     await waitValues(255,0,0);
     await p.evaluate(()=>window.dispatchEvent(new Event('blur')));
     await p.waitForSelector('#join:not([hidden])');
     await waitValues(0,0,0);
-    await f.connect();await pointer(502,'#touch-gas');await waitValues(255,0,0);
+    await f.connect();await f.choosePress();await pointer(502,'#touch-gas');await waitValues(255,0,0);
     await p.setViewportSize({width:390,height:844});await p.waitForSelector('#join:not([hidden])');
     await waitValues(0,0,0);
     await p.evaluate(()=>Object.assign(m,{ready:false,fresh:false,stage:0,live:false}));
@@ -227,7 +242,7 @@ async function fixture(browser,opts={}){
     await status({ready:true,fresh:true,stage:4,live:true});
     await p.waitForFunction(()=>document.querySelector('#touch-cockpit').dataset.ready==='true'&&!document.querySelector('#touch-cockpit').hidden);
     assert.equal(await p.evaluate(()=>closes.length),closesBeforeLandscape,'first uncentered portrait-to-landscape does not reconnect');
-    await pointer(503,'#touch-gas');await waitValues(255,0,0);
+    await f.choosePress();await pointer(503,'#touch-gas');await waitValues(255,0,0);
     await p.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
     await p.waitForSelector('#join:not([hidden])');await waitValues(0,0,0);
     await f.assertOrder();assert.deepEqual(f.errors,[]);
@@ -246,7 +261,7 @@ async function fixture(browser,opts={}){
     // Reproduce the real iPhone 4210 reports: a same-landscape address
     // bar/control area height shift must keep WSS and IMU, but all old
     // pointers and key pulses become neutral until the new layout settles.
-    const layout=await fixture(browser,{orientation:{type:'landscape-primary',angle:90}}),l=layout.page;
+    const layout=await fixture(browser,{orientation:{type:'landscape-primary',angle:90}}),l=layout.page;await layout.choosePress();
     await layout.pointer(710,'#touch-gas');await layout.pointer(711,'#touch-brake');await layout.waitValues(255,255,0);
     const beforeSize=await l.evaluate(()=>({closes:closes.length,motion:motionSent.length}));
     await l.setViewportSize({width:844,height:315});
@@ -268,7 +283,7 @@ async function fixture(browser,opts={}){
     // Reproduce the real 4211 short queue, now distinguish transient soft
     // backpressure from fault. No old nonzero bytes may enter the socket
     // with >256B queued; urgent release can send ONLY bounded zero.
-    const queue=await fixture(browser),u=queue.page;
+    const queue=await fixture(browser),u=queue.page;await queue.choosePress();
     await queue.pointer(720,'#touch-gas');await queue.waitValues(255,0,0);
     // Simulate a short observed congested lease tick and clear it in the
     // same Chromium task. The normal real retry timer runs afterward; RPC
@@ -306,7 +321,7 @@ async function fixture(browser,opts={}){
     },releasePoint);
     await u.waitForSelector('#join:not([hidden])');assert.equal(await u.evaluate(()=>closes.at(-1)),4211);
     assert.equal(await u.evaluate(()=>closeDetails.at(-1)),'release-blocked');
-    await queue.connect();await queue.waitValues(0,0,0);
+    await queue.connect();await queue.waitValues(0,0,0);await queue.choosePress();
     await queue.pointer(723,'#touch-gas');await queue.waitValues(255,0,0);
     await u.evaluate(()=>sock.bufferedAmount=300);
     await u.waitForSelector('#join:not([hidden])');
@@ -352,8 +367,9 @@ async function fixture(browser,opts={}){
     assert.equal(await q.locator('#touch-diag').textContent(),'184 KM/H · 5 档');
     await g.status({race:{state:'stale'}});
     assert.match(await q.locator('#touch-diag').textContent(),/Hz.*ms/);
-    await q.locator('#touch-style').tap();await q.waitForTimeout(80);
     if(process.env.PHONE_TOUCH_SHOTS)await q.screenshot({path:process.env.PHONE_TOUCH_SHOTS+'/touch-analog.png'});
+    await g.choosePress();await q.waitForTimeout(80);
+    if(process.env.PHONE_TOUCH_SHOTS)await q.screenshot({path:process.env.PHONE_TOUCH_SHOTS+'/touch-press.png'});
     assert.deepEqual(g.errors,[]);await q.close();
     // Independently enabled server capability, no input on absent capabilities.
     const h=await fixture(browser,{pedals:false,buttons:true});assert.equal(await h.page.locator('#touch-gas').isVisible(),false);assert.equal(await h.page.locator('#touch-range').isVisible(),false);

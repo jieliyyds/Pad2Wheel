@@ -401,14 +401,14 @@ button:focus-visible,input:focus-visible,.touch-pedal:focus-visible{outline-colo
 <section id="touch-cockpit" hidden aria-label="手机全控驾驶" data-ready="false">
  <div id="touch-top">
    <span class="logo">PAD<b>2</b>WHEEL</span><span id="touch-badge">未就绪</span>
-   <button type="button" id="touch-style" aria-pressed="false" title="切换触控踏板为滑动模拟或按压全量">按压</button>
+   <button type="button" id="touch-style" aria-pressed="true" title="滑动模拟：向上加力，松开归零；点击切换为按压全量">滑动</button>
    <button type="button" id="touch-center" disabled>回中</button>
    <button type="button" id="touch-haptics" class="haptic-toggle" aria-pressed="false" hidden>震动关</button>
  </div>
  <div id="touch-drivegrid">
    <div id="touch-brake" class="touch-pedal" role="button" aria-label="刹车" aria-disabled="true" data-disabled="true" data-down="false">
      <div class="touch-pedal-title">刹车 <small>BRK</small></div>
-     <div class="touch-pedal-meter"><i id="touch-brake-fill" class="touch-pedal-fill"></i><span class="touch-pedal-hint">按住</span></div>
+     <div class="touch-pedal-meter"><i id="touch-brake-fill" class="touch-pedal-fill"></i><span class="touch-pedal-hint">上滑加力</span></div>
      <output id="touch-brake-value" class="touch-pedal-readoff">0</output>
    </div>
    <div id="touch-middle">
@@ -437,7 +437,7 @@ button:focus-visible,input:focus-visible,.touch-pedal:focus-visible{outline-colo
    </div>
    <div id="touch-gas" class="touch-pedal" role="button" aria-label="油门" aria-disabled="true" data-disabled="true" data-down="false">
      <div class="touch-pedal-title">油门 <small>THR</small></div>
-     <div class="touch-pedal-meter"><i id="touch-gas-fill" class="touch-pedal-fill"></i><span class="touch-pedal-hint">按住</span></div>
+     <div class="touch-pedal-meter"><i id="touch-gas-fill" class="touch-pedal-fill"></i><span class="touch-pedal-hint">上滑加力</span></div>
      <output id="touch-gas-value" class="touch-pedal-readoff">0</output>
    </div>
  </div>
@@ -969,7 +969,7 @@ const TOUCH_MASK=0x47,TOUCH_PULSE_MS=60;
 const TOUCH_SOFT_BYTES=256,TOUCH_HARD_BYTES=768,TOUCH_CONGESTION_MS=80,TOUCH_RETRY_MS=16;
 const TOUCH_LAYOUT_SETTLE_MS=100;
 let touchSeq=0,touchTimer=0,touchPulseTimer=0,touchRetryTimer=0,touchMoveTimer=0,touchReady=false,touchWasLive=false,touchLayoutReady=false,touchLayoutCentered=false;
-let touchLayout=null,touchLayoutHoldUntil=0,touchAnalog=false,touchInitialSent=false;
+let touchLayout=null,touchLayoutHoldUntil=0,touchAnalog=true,touchInitialSent=false;
 let touchQueueSince=null,touchLastSent=null,touchLastAnalogAt=-Infinity,touchSentNonZero=false,touchQueueReleased=false,touchFailure='';
 let touchContacts=new Map(),touchPulses=new Map();
 const TOUCH_ZERO={gas:0,brake:0,keys:0};
@@ -1131,7 +1131,7 @@ function stopTouch(){
 function setTouchStyle(analog){
   touchAnalog=analog;$('touch-style').textContent=analog?'滑动':'按压';
   $('touch-style').setAttribute('aria-pressed',String(analog));
-  $('touch-style').title=analog?'滑动模拟：向上加力，松开归零':'按压：按住满量，松开归零';
+  $('touch-style').title=analog?'滑动模拟：向上加力，松开归零；点击切换为按压全量':'按压：按住满量，松开归零；点击切换为滑动模拟';
   for(const n of ['gas','brake'])$('touch-'+n).querySelector('.touch-pedal-hint').textContent=analog?'上滑加力':'按住';
 }
 function startTouch(){
@@ -1144,7 +1144,7 @@ function startTouch(){
   $('touch-keys').hidden=!touchButtons;
   $('touch-angle').textContent='—';$('touch-status').textContent='正在同步 · 先摆正手机';
   $('touch-rail').dataset.known='false';paintHudHeading(null,90);paintHudTelemetry(null);$('touch-diag').textContent='— Hz · — ms';
-  setTouchStyle(false);touchRender();
+  setTouchStyle(true);touchRender();
   touchTimer=setInterval(()=>touchSendCurrent(),50);
 }
 function resizeTouch(event){
