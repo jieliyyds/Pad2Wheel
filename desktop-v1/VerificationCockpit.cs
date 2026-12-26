@@ -82,32 +82,42 @@ internal static partial class Verification
                     Require(g.WheelPresented&&g.EntityAngle==raw&&g.Angle==raw,"exact true raw angle at size "+width+"/"+raw);
                     var number=layoutStage.Children.OfType<TextBlock>().Single(t=>t.Text==frame.Angle);
                     var caption=layoutStage.Children.OfType<TextBlock>().Single(t=>t.Text==frame.Caption);
-                    double center=Canvas.GetTop(g)+g.ActualHeight/2;
-                    double outer=g.ActualHeight*PitMetrics.DialOuterRadius/PitMetrics.DialNative;
                     var pivot=g.EntityPoint(new Point(304,304));
                     var marker=g.EntityPoint(new Point(304,104));
                     double radians=raw*Math.PI/180;
                     Require((pivot-new Point(304,304)).Length<.001&&
                         (marker-new Point(304+200*PitMetrics.WheelVisualScale*Math.Sin(radians),304-200*PitMetrics.WheelVisualScale*Math.Cos(radians))).Length<.001,
                         "actual composed WPF transform retains centered 1:1 angle, only uniform size");
-                    Require(center-outer-(Canvas.GetTop(number)+number.ActualHeight)>=4.99&&
-                        Canvas.GetTop(number)>=Canvas.GetTop(caption)+caption.ActualHeight-.01&&
-                        Canvas.GetTop(layoutStatus)-center-PitMetrics.WheelInkRadius(g.ActualHeight)>=10.99&&
-                        outer-PitMetrics.WheelInkRadius(g.ActualHeight)>=27.99,
-                        "visible scale, wheel, fixed readout and status have measured clearances");
-                    var realBounds=g.TransformToAncestor(view).TransformBounds(new Rect(g.RenderSize));
+                    // Save the actual frame first, even if the geometry guard
+                    // later fails. Measure rendered bounds in the same actual
+                    // stage coordinates, not the Canvas.Top request.
+                    var bitmap=new RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);bitmap.Render(view);
+                    var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                    string label=raw.ToString("0.0",System.Globalization.CultureInfo.InvariantCulture);
+                    using(var img=File.Create(Path.Combine(folder,$"game-entry-cockpit-room-{width}x{height}-{label}.png")))encoder.Save(img);
+                    Rect Bounds(FrameworkElement element,FrameworkElement ancestor)=>
+                        element.TransformToAncestor(ancestor).TransformBounds(new Rect(element.RenderSize));
+                    Rect dial=Bounds(g,layoutStage), digits=Bounds(number,layoutStage),
+                        hint=Bounds(caption,layoutStage), card=Bounds(layoutStatus,layoutStage);
+                    double center=dial.Top+dial.Height/2;
+                    double outer=dial.Height*PitMetrics.DialOuterRadius/PitMetrics.DialNative;
+                    double wheelRadius=PitMetrics.WheelInkRadius(dial.Height);
+                    double numberGap=center-outer-digits.Bottom, captionGap=digits.Top-hint.Bottom,
+                        statusGap=card.Top-center-wheelRadius, rimGap=outer-wheelRadius;
+                    string geometry=$"{width}x{height} @{label}: dial {dial}, digits {digits}, caption {hint}, status {card}; " +
+                        $"numberGap={numberGap:F3}, captionGap={captionGap:F3}, statusGap={statusGap:F3}, rimGap={rimGap:F3}";
+                    File.AppendAllText(Path.Combine(folder,"cockpit-room-layout.txt"),geometry+Environment.NewLine);
+                    Require(numberGap>=4.99&&captionGap>=-.01&&statusGap>=10.99&&rimGap>=27.99,
+                        "visible scale, wheel, fixed readout and status have measured clearances: "+geometry);
+                    var realBounds=Bounds(g,view);
                     if(width>900)
                     {
                         double scaleDiameter=realBounds.Width*2*PitMetrics.DialOuterRadius/PitMetrics.DialNative;
                         Require(scaleDiameter>=420&&scaleDiameter<=440&&
                             PitMetrics.WheelInkWidth(realBounds.Width) is >=358 and <=365&&
-                            (Canvas.GetTop(layoutStatus)-center-PitMetrics.WheelInkRadius(g.ActualHeight))*realBounds.Width/g.ActualWidth>=14,
-                            "same-height client windows preserve the approx. 360px wheel, 430px scale and clear status");
+                            statusGap*realBounds.Width/dial.Width>=14,
+                            "same-height client windows preserve the approx. 360px wheel, 430px scale and clear status: "+geometry+ $" actual dial {realBounds}");
                     }
-                    var bitmap=new RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);bitmap.Render(view);
-                    var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));
-                    string label=raw.ToString("0.0",System.Globalization.CultureInfo.InvariantCulture);
-                    using var img=File.Create(Path.Combine(folder,$"game-entry-cockpit-room-{width}x{height}-{label}.png"));encoder.Save(img);
                 }
             }
             // Full application shell, all existing six palettes, no mockup renderer.
