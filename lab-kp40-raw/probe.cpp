@@ -1,9 +1,11 @@
 // Standalone, opt-in diagnostic for the exact KP40 USB receiver collection.
 // No service, game, driver, firmware, profile, rumble, or factory-mode action.
-// Only the documented-by-firmware 0x35 read-status packet; three attempts max.
+// Only the exact V4-proven 0x35 read-status packet, bounded V5 staged sampling.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <wtsapi32.h>
+#include <memory>
 #include <setupapi.h>
 #include <cfgmgr32.h>
 #include <bcrypt.h>
@@ -30,18 +32,29 @@ extern "C" {
 #include <utility>
 #include "preflight.h"
 #include "preflight_selftest.h"
+#include "stream.h"
+#include "stream_selftest.h"
+#include <iomanip>
+#if __has_include("build_identity.h")
+#include "build_identity.h"
+#else
+#define KP40_BUILD L"local-unversioned"
+#endif
 
-static constexpr const wchar_t *Title=L"北通鲲鹏40 · 六轴一次性验证";
+static constexpr const wchar_t *Title=L"北通鲲鹏40 · V5 一次性验证";
 static constexpr UINT MSG_TEXT=WM_APP+1, MSG_DONE=WM_APP+2, MSG_APPROVE=WM_APP+3, MSG_HELP=WM_APP+4, MSG_HELP_HIDE=WM_APP+5, MSG_STAGE_READY=WM_APP+6;
 static HWND mainWindow{},intro{},progress{},dataBox{},versionCheck{},startButton{},cancelButton{},copyButton{},saveButton{},helpText{},helpCheck{},helpWait{};
 static HANDLE cancelEvent{},decisionEvent{},helperEvent{},stageEvent{};
-static std::atomic<bool> active{false},approved{false},queryAttempted{false},resolvingOfficial{false};
+static std::atomic<bool> active{false},approved{false},queryAttempted{false},resolvingOfficial{false},ioPoisoned{false};
 static std::atomic<int> helperAction{0};
 static std::atomic<unsigned long> stageSerial{0},stagePresented{0};
+static std::atomic<double> stagePaintMs{-1};
 static std::thread worker;
 static HDEVNOTIFY notification{};
+static bool sessionNotification=false;
 static GUID hidGuid{};
 static std::wstring finalReport;
+static std::wstring reportDirectoryFixture;
 struct Handle{
     HANDLE value{INVALID_HANDLE_VALUE};
     explicit Handle(HANDLE h=INVALID_HANDLE_VALUE):value(h){}
@@ -57,18 +70,27 @@ struct InfoSet{
 };
 static std::wstring Up(std::wstring x){for(auto& c:x)c=(wchar_t)towupper(c);return x;}
 static bool Includes(const std::wstring&s,const wchar_t *t){return s.find(t)!=std::wstring::npos;}
+static double QpcMs(){
+    LARGE_INTEGER now{},freq{};
+    if(!QueryPerformanceCounter(&now)||!QueryPerformanceFrequency(&freq)||freq.QuadPart<=0)return -1;
+    return (double)now.QuadPart*1000.0/(double)freq.QuadPart;
+}
 static bool Cancelled(){return WaitForSingleObject(cancelEvent,0)==WAIT_OBJECT_0;}
 static bool Pause(DWORD ms){return WaitForSingleObject(cancelEvent,ms)==WAIT_TIMEOUT;}
 static void Status(const std::wstring&s){auto p=new std::wstring(s);if(!PostMessageW(mainWindow,MSG_TEXT,0,(LPARAM)p))delete p;}
 
 // UI receives ownership of StageOffer. No stack pointer is posted.
 struct StageOffer{unsigned long serial;std::wstring text;};
-static bool StageVisible(const std::wstring& text,DWORD timeout=3000){
-    if(Cancelled()||!stageEvent)return false;
+static unsigned long OfferStage(const std::wstring& text){
+    if(Cancelled()||!stageEvent)return 0;
     ResetEvent(stageEvent);
     const auto serial=++stageSerial;
     auto p=new StageOffer{serial,text};
-    if(!PostMessageW(mainWindow,MSG_STAGE_READY,0,(LPARAM)p)){delete p;return false;}
+    if(!PostMessageW(mainWindow,MSG_STAGE_READY,0,(LPARAM)p)){delete p;return 0;}
+    return serial;
+}
+static bool StageVisible(const std::wstring& text,DWORD timeout=3000){
+    const auto serial=OfferStage(text);if(!serial)return false;
     HANDLE waits[]={cancelEvent,stageEvent};
     const auto start=GetTickCount64();
     while(GetTickCount64()-start<timeout){
@@ -197,14 +219,14 @@ static bool CheckTopology(const std::vector<NodeEvidence>& nodes,std::wstring& r
     if(!mi1)return Fail(L"TargetMI01Missing");
     return true;
 }
-static bool SingleSlot(DWORD& slot,XINPUT_GAMEPAD* state=nullptr,std::wstring* reason=nullptr){
+static bool SingleSlot(DWORD& slot,XINPUT_GAMEPAD* state=nullptr,std::wstring* reason=nullptr,DWORD* packet=nullptr){
     int found=-1;
     for(DWORD i=0;i<4;++i){
         XINPUT_STATE x{};DWORD rc=XInputGetState(i,&x);
         if(rc==ERROR_DEVICE_NOT_CONNECTED)continue;
         if(rc!=ERROR_SUCCESS){if(reason)*reason=Code(L"XInputStateError",rc);return false;}
         if(found>=0){if(reason)*reason=L"MultipleXInputSlots";return false;}
-        found=(int)i;if(state)*state=x.Gamepad;
+        found=(int)i;if(state)*state=x.Gamepad;if(packet)*packet=x.dwPacketNumber;
     }
     if(found<0){if(reason)*reason=L"NoXInputSlot";return false;}
     slot=(DWORD)found;return true;
@@ -551,27 +573,46 @@ static PreflightResult ReadOnlyPreflight(const Identity& id,std::wostringstream&
     return PreflightResult::NotVerified;
 }
 enum class Io{Complete,Timeout,Interrupted,Error};
+struct TransferStorage{
+    Handle event{CreateEventW(nullptr,TRUE,FALSE,nullptr)};
+    OVERLAPPED ov{};Report buffer{};
+    TransferStorage(){ov.hEvent=event.value;}
+};
+static Io PoisonTransfer(std::unique_ptr<TransferStorage>& pending){
+    // The driver has not retired this OVERLAPPED. Neither the stack nor the
+    // allocator may reuse its event, storage or buffer. Intentionally retain
+    // this single operation until process termination; the owner closes HID,
+    // never writes again, and the UI can still display/save/close the report.
+    // The OS owns pending-I/O teardown at process exit; a faulty driver is
+    // not claimed repaired. The process never retries this one diagnostic run.
+    (void)pending.release();ioPoisoned=true;queryAttempted=true;
+    SetEvent(cancelEvent);return Io::Error;
+}
 static Io Transfer(HANDLE h,Report& bytes,bool write,DWORD timeout,DWORD& n){
-    n=0;if(Cancelled())return Io::Interrupted;
-    Handle event(CreateEventW(nullptr,TRUE,FALSE,nullptr));if(!event)return Io::Error;
-    OVERLAPPED ov{};ov.hEvent=event.value;
-    BOOL ok=write?WriteFile(h,bytes.data(),(DWORD)bytes.size(),&n,&ov):ReadFile(h,bytes.data(),(DWORD)bytes.size(),&n,&ov);
-    if(ok)return Io::Complete;
+    n=0;if(Cancelled()||ioPoisoned)return Io::Interrupted;
+    auto pending=std::make_unique<TransferStorage>();if(!pending->event)return Io::Error;
+    if(write)pending->buffer=bytes;
+    auto& ov=pending->ov;auto& storage=pending->buffer;
+    BOOL ok=write?WriteFile(h,storage.data(),(DWORD)storage.size(),&n,&ov):ReadFile(h,storage.data(),(DWORD)storage.size(),&n,&ov);
+    if(ok){if(!write)bytes=storage;return Io::Complete;}
     if(GetLastError()!=ERROR_IO_PENDING)return Io::Error;
-    HANDLE choices[]={cancelEvent,event.value};
+    HANDLE choices[]={cancelEvent,pending->event.value};
     DWORD w=WaitForMultipleObjects(2,choices,FALSE,timeout);
-    if(w==WAIT_OBJECT_0+1)return GetOverlappedResult(h,&ov,&n,FALSE)?Io::Complete:Io::Error;
-    // The pending operation must be retired before its stack buffer/event
-    // goes away. No retry and no next write after timeout/cancellation.
+    if(w==WAIT_OBJECT_0+1){
+      const BOOL retired=GetOverlappedResult(h,&ov,&n,FALSE);
+      if(!retired){DWORD error=GetLastError();if(error==ERROR_IO_INCOMPLETE||error==ERROR_INVALID_HANDLE||error==ERROR_INVALID_PARAMETER){CancelIoEx(h,&ov);return PoisonTransfer(pending);}}
+      if(retired){if(!write)bytes=storage;return Io::Complete;}
+      return Io::Error;
+    }
+    // CancelIoEx requests cancellation, it does not wait. Never use TRUE or
+    // wait indefinitely. A late completion after cancellation is classified.
     CancelIoEx(h,&ov);
-    if(WaitForSingleObject(event.value,1000)==WAIT_TIMEOUT)
-        Status(L"已停止后续请求；正在等待 Windows 完成这次只读/状态请求取消。");
-    BOOL retired=GetOverlappedResult(h,&ov,&n,TRUE);
-    DWORD retireError=retired?ERROR_SUCCESS:GetLastError();
+    if(WaitForSingleObject(pending->event.value,500)!=WAIT_OBJECT_0)return PoisonTransfer(pending);
+    const BOOL retired=GetOverlappedResult(h,&ov,&n,FALSE);
+    const DWORD retireError=retired?ERROR_SUCCESS:GetLastError();
+    if(retireError==ERROR_IO_INCOMPLETE||retireError==ERROR_INVALID_HANDLE||retireError==ERROR_INVALID_PARAMETER)return PoisonTransfer(pending);
     if(Cancelled())return Io::Interrupted;
-    // A completion can win the cancellation race. Never silently discard
-    // that frame (it might be an old 0x35) just because the wait timed out.
-    if(retired)return Io::Complete;
+    if(retired){if(!write)bytes=storage;return Io::Complete;}
     if(w==WAIT_TIMEOUT&&retireError==ERROR_OPERATION_ABORTED)return Io::Timeout;
     return Io::Error;
 }
@@ -620,56 +661,7 @@ static QueryResult DrainPrior(const Identity& id,HANDLE h,const wchar_t* action,
 static bool SendPermitted(bool consent,bool cancelled,int attempts,bool sameSlot,bool otherProgram){
     return consent&&!cancelled&&attempts>=0&&attempts<3&&sameSlot&&!otherProgram;
 }
-static QueryResult OneQuery(const Identity& id,HANDLE h,Six& output,int& attempts,DWORD& responseMs){
-    // Full physical revalidation was made just before the second drain.
-    // Use immediate guards here to avoid leaving an unobserved stale-frame
-    // window while enumerating PnP nodes again.
-    DWORD slot{};bool same=SingleSlot(slot,nullptr,&lastGate)&&slot==id.slot;
-    if(!same&&lastGate.empty())Fail(L"TargetSlotChanged");
-    auto busy=BusyPrograms(&lastGate);
-    if(!SendPermitted(approved.load(),Cancelled(),attempts,same,busy)){
-        if(lastGate.empty())Fail(L"ConsentCancelledOrAttemptLimit");return QueryResult::Guard;
-    }
-    if(Cancelled()){Fail(L"CancelledOrPnpChanged");return QueryResult::Guard;}
-    DWORD n{};auto request=Request();++attempts;queryAttempted=true;
-    ULONGLONG start=GetTickCount64();
-    if(Transfer(h,request,true,300,n)!=Io::Complete||n!=64)return QueryResult::WriteFault;
-    for(int i=0;i<100&&GetTickCount64()-start<900;++i){
-        DWORD observed{};
-        if(Cancelled()){Fail(L"CancelledOrPnpChanged");return QueryResult::Guard;}
-        if(!SingleSlot(observed,nullptr,&lastGate))return QueryResult::Guard;
-        if(observed!=id.slot){Fail(L"TargetSlotChanged");return QueryResult::Guard;}
-        Report bytes{};
-        auto elapsed=GetTickCount64()-start;
-        DWORD remaining=elapsed<900?(DWORD)std::min<ULONGLONG>(100,900-elapsed):0;
-        auto io=Transfer(h,bytes,false,remaining,n);
-        if(io==Io::Timeout)continue;
-        if(io!=Io::Complete)return QueryResult::ReadFault;
-        auto r=Decode(bytes,n,output);
-        if(r==Reply::Malformed||r==Reply::Unexpected)return QueryResult::ReadFault;
-        if(r==Reply::EchoOrZero)return QueryResult::EchoOrZero;
-        if(r==Reply::BadStatus)return QueryResult::BadStatus;
-        if(r==Reply::Sensor){
-            responseMs=(DWORD)(GetTickCount64()-start);
-            if(responseMs>900)return QueryResult::Timeout;
-            return Recheck(id,h)?QueryResult::Valid:QueryResult::Guard;
-        }
-    }
-    return QueryResult::Timeout;
-}
-static const wchar_t* QueryText(QueryResult r){
-    switch(r){
-        case QueryResult::Valid:return L"取得非零候选六轴响应";
-        case QueryResult::Guard:return L"请求已停止：安全门禁/设备/取消状态变化";
-        case QueryResult::MotionTimingGuard:return L"请求前的只读动作或采样间隔未满足条件，停止";
-        case QueryResult::EchoOrZero:return L"首个精确响应为回显或六轴全零，停止";
-        case QueryResult::Timeout:return L"未等到精确状态响应，停止";
-        case QueryResult::WriteFault:return L"写入状态不确定或失败，停止且不重试";
-        case QueryResult::PriorResponse:return L"查询前已有0x35旧帧/自发报告，无法归因，停止";
-        case QueryResult::BadStatus:return L"响应模式状态与已知固件结构不一致，停止";
-        default:return L"读取不完整或中断，停止";
-    }
-}
+#include "stream_win.inc"
 static void ReportDone(std::wostringstream& log){
     auto value=new std::wstring(log.str());
     if(!PostMessageW(mainWindow,MSG_DONE,0,(LPARAM)value))delete value;
@@ -731,12 +723,14 @@ static bool PrepareOfficialExit(std::wostringstream& log){
 
 static void Run(){
     std::wostringstream log;lastGate.clear();
-    log<<L"KP40 真实六轴 · 独立一次性诊断 · v3 后离线预检研究候选（未发布）\r\n"
+    log<<L"KP40 真实六轴 · 独立一次性诊断 V5（未发布）\r\n"
+       <<L"源码提交="<<KP40_BUILD<<L"\r\n"
        <<L"玩家自述已核对手柄固件1.2.2/接收器1.1.8（USB REV0100 不等于固件版本）。\r\n"
-       <<L"只测已启用的原有官方体感映射；经单独确认才允许向唯一接口写入最多3个已核对的读取请求，无工厂/固件/配对/配置/驱动操作，不输出 vJoy。\r\n"
+       <<L"只测已启用的原有官方体感映射；经单独确认才允许对唯一接口发送有限0x35读取，最多2360次/120秒，起始间隔不小于25ms。无工厂/固件/配对/配置/驱动操作，不输出vJoy。\r\n"
        <<L"所有数据仅为汇总（含窗口均值/峰值/跨度及明确失败原因），不含设备或进程路径、PID、序列号、逐帧样本或原始帧。后台帮助仅定位原有官方主窗并等待正常退出，不结束任何进程。\r\n";
-    int attempts=0;
-    auto done=[&](const wchar_t* reason){log<<reason<<L"\r\n";if(!lastGate.empty())log<<L"门禁详细原因="<<lastGate<<L"\r\n";log<<L"状态查询尝试次数="<<attempts<<L"（最多3；不保证每次写入成功）\r\n";ReportDone(log);};
+    unsigned attempts=0;
+    log<<std::fixed<<std::setprecision(3);
+    auto done=[&](const wchar_t* reason){log<<reason<<L"\r\n";if(!lastGate.empty())log<<L"门禁详细原因="<<lastGate<<L"\r\n";log<<L"状态查询尝试次数="<<attempts<<L"（最多2360；不保证每次写入成功）\r\n";ReportDone(log);};
     Status(L"正在核对北通后台；尚未读取或查询设备…");
     if(!PrepareOfficialExit(log)){
         if(Prefix(lastGate,L"OfficialUpdateOrBootHelper"))done(L"发现固件或更新辅助进程：请等待官方流程正常完成；不要强退、拔接收器或重启。未查询。");
@@ -774,79 +768,39 @@ static void Run(){
     Handle h(CreateFileW(id.path.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,FILE_FLAG_OVERLAPPED,nullptr));
     if(!h){Fail(Code(L"TargetHidExclusiveOpenError",GetLastError()));done(L"厂商接口独占访问失败；不抢占其他软件，不查询。");return;}
     if(!Recheck(id,h.value)){done(L"独占句柄的设备身份或描述符变更，不查询。");return;}
-    std::array<Six,3> values{};int count=0;
-    const std::array<const wchar_t*,3> hints={
-        L"六轴 1/3：现在缓慢持续向右旋转，不碰摇杆（勿停住）",
-        L"六轴 2/3：现在缓慢持续向左旋转，不碰摇杆（勿停住）",
-        L"六轴 3/3：改变手柄倾斜方向并保持姿态，勿碰摇杆"};
-    QueryResult failure=QueryResult::Valid;
-    bool firstDrainRecovered=false;
-    for(size_t i=0;i<hints.size();++i){
-        const wchar_t* prep=i==0?L"准备右转，等到继续旋转提示再动。":i==1?L"准备左转，等到继续旋转提示再动。":L"准备改变倾斜姿态，等到提示再动。";
-        DrainObservation observation{};
-        auto prepareAndDrain=[&](){
-            observation={};
-            if(!PrepareReadOnly(id,prep,h.value))return QueryResult::Guard;
-            Status(L"正在排除旧35、自发响应（两个有界窗口约2.4秒），暂时不动作…");
-            return DrainPrior(id,h.value,hints[i],i<2,observation);
-        };
-        auto prior=prepareAndDrain();
-        // Exactly one additional full passive observation, and only before ANY write
-        // for the exact motion/timing-only insufficiency. No stale/IO/background/identity/
-        // other-input/cancel fault can enter this path. Recheck the entire identity.
-        if(kp40_preflight::MayRecoverFirstDrain(prior==QueryResult::MotionTimingGuard,attempts,firstDrainRecovered,Cancelled())){
-            const auto firstReason=lastGate;
-            LogDrain(observation,log);
-            if(!Recheck(id,h.value)){failure=QueryResult::Guard;break;}
-            log<<L"首次查询前只读动作/时序未满足，零次查询："<<firstReason<<L"。本次运行只再准备并完整观察两窗一次。\r\n";
-            firstDrainRecovered=true;lastGate.clear();
-            prior=prepareAndDrain();
-        }
-        if(prior!=QueryResult::Valid){LogDrain(observation,log);failure=prior;break;}
-        DWORD responseMs{};
-        // No formatting or new wait is inserted between the clean drain and the original guarded send.
-        auto r=OneQuery(id,h.value,values[i],attempts,responseMs);
-        LogDrain(observation,log);
-        if(r!=QueryResult::Valid){failure=r;break;}
-        log<<L"查询"<<i+1<<L"：完整非零、状态字段1..4，写入开始至响应≤"<<responseMs<<L" ms（不代表传感器采样延迟），查询前两个有界窗口无0x35。\r\n";
-        ++count;
-    }
-    // Release exclusive handle before the final passive pedal check.
-    CloseHandle(h.value);h.value=INVALID_HANDLE_VALUE;
-    log<<L"精确非零候选响应数="<<count<<L"\r\n";
-    if(count<3){
-        if(count==2)for(size_t j=0;j<6;++j)
-            log<<(j<3?L"GYR":L"ACC")<<(j%3+1)<<L" 反向相对首次右转差="<<values[1][j]-values[0][j]<<L"（候选固件数值）。\r\n";
-        log<<L"定向查询已经停止，保留已取得的差分证据；未继续请求或改变配置。\r\n";
-        done(QueryText(failure));return;
-    }
-    int changed=0;
-    for(size_t j=0;j<6;++j){
-        int span=std::max({values[0][j],values[1][j],values[2][j]})-std::min({values[0][j],values[1][j],values[2][j]});
-        if(span)++changed;
-        log<<(j<3?L"GYR":L"ACC")<<(j%3+1)<<L" 跨度="<<span<<L"；反向/保持变姿相对首次右转差="
-           <<values[1][j]-values[0][j]<<L"/"<<values[2][j]-values[0][j]<<L"（固件数值，不是角度/比例）。\r\n";
-    }
-    log<<L"变化候选轴数="<<changed<<L"；有限帧只证实数据响应，不能保证真实物理轴、单位、频率或游戏可用。\r\n";
-    const std::array<const wchar_t*,2> pedalPrep={
-        L"摆正手柄，准备检查左扳机LT。先松开两只扳机。",
-        L"准备检查右扳机RT。先松开两只扳机。"};
-    const std::array<const wchar_t*,2> pedalCue={
-        L"现在只缓慢按下并松开左扳机LT，右扳机RT保持不动（3秒）",
-        L"现在只缓慢按下并松开右扳机RT，左扳机LT保持不动（3秒）"};
-    for(size_t i=0;i<pedalCue.size();++i){
-        if(!PrepareReadOnly(id,pedalPrep[i])){done(L"最后油刹对照未完成。");return;}
-        AxisStats pedal{};kp40_preflight::SamplingTiming timing{};
-        if(!Observe(id,3000,pedal,&timing,pedalCue[i])){done(L"最后油刹对照未完成。");return;}
-        log<<L"油刹 XInput 同一槽、"<<(i==0?L"单独LT":L"单独RT")<<L"阶段：n="<<pedal.n<<L" LT跨度="<<pedal.Span(0)
-           <<L" RT跨度="<<pedal.Span(1)<<L" LT峰值="<<pedal.hi[0]<<L" RT峰值="<<pedal.hi[1]
-           <<L" 最大采样间隔ms="<<timing.maxGap<<L"；分段观察，不代表已验证独立线性踏板。\r\n";
-        if(pedal.n<4||!timing.Pass(3000)){Fail(L"PedalObservationInsufficient");done(L"最后油刹证据采样不足，不追加查询。");return;}
-    }
-    done(changed?L"候选六轴出现变化，需开发者进一步核对。":L"候选数据未见动作变化，不能宣布已支持。");
+    NativeStream stream(id,h.value);
+    auto finish=[&](const wchar_t* explanation){
+      attempts=stream.budget.attempts;stream.Totals(log);
+      if(ioPoisoned){
+        // One quarantined handle accompanies the one unretired OVERLAPPED.
+        // Do not call a possibly blocking driver CloseHandle before reporting.
+        // Nothing can access either again; OS owns cleanup at process exit.
+        h.value=INVALID_HANDLE_VALUE;
+        log<<L"Windows未在500ms内确认I/O取消：已经禁止所有后续请求，并将一个未退役的请求及其独占句柄隔离至程序退出。请发送报告后关闭本程序，由Windows清理；不确定驱动是否已恢复，不要再次运行。\r\n";
+      }else{
+        BOOL closed=CloseHandle(h.value);h.value=INVALID_HANDLE_VALUE;
+        log<<(closed?L"安全结束：已关闭独占句柄。\r\n":L"Windows未确认独占句柄关闭，请发送报告后关闭程序，不要重复运行。\r\n");
+      }
+      log<<L"没有任何额外设备命令，不调整或保存玩家配置。当前证据仅为主机响应及物理候选，固件0x35返回缓存，缺少设备帧序号/传感器时间戳，不能证明每次传输均为新传感器样本。\r\n";
+      done(explanation);
+    };
+    if(!stream.Ramp(log)){finish(L"连续通信阶梯未全部通过；已禁止进一步查询；无需重复运行。");return;}
+    log<<L"有限连续通信阶梯达标；分阶段以候选频率观察，不代表实机长期速率安全或真实采样率。\r\n";
+    std::vector<kp40_v5::Leg> legs;
+    if(!CollectCalibration(stream,legs,log)){finish(L"物理动作过程的连续通信/安全门禁未通过，已禁止继续。");return;}
+    auto cal=kp40_v5::Fit(legs);LogCalibration(cal,log);
+    auto old=kp40_v5::CheckOld(legs,cal);
+    log<<L"P2W既有静置/短转物理阈值的候选单位等价对照：16静置通过="<<old.staticPassed<<L"/"<<old.staticBlocks
+       <<L"；Z轴正反短转通过="<<old.zPassed<<L"/"<<old.zLegs<<L"；判定="<<(old.valid?L"候选等价条件通过":L"未证实")
+       <<L"。仅公式对照，未运行C#程序或游戏，不等于正式校准通过。\r\n";
+    bool pedalsOk=false;
+    if(!CollectPedals(stream,cal,legs,pedalsOk,log)){finish(L"油刹并行检查过程的通信/安全门禁未通过；已禁止继续。");return;}
+    if(!stream.FullGuard()||!stream.IdleUntil(QpcMs()+300)){finish(L"最后被动静默检查未通过；此前证据不可当作无异常采样。");return;}
+    finish(cal.valid&&old.valid&&pedalsOk?L"有限连续通信、物理标定候选及油刹并行一次性动作证据达标。仍需开发者核对并实机驾驶验收，不能当作正式支持。":L"通信过程完成，但物理标定/已有物理阈值/油刹至少一项未获得充分证据。不要重新跑，请把本次完整报告交给开发者。");
 }
 static int SelfTest(){
     if(auto failure=kp40_preflight::RunPreflightSelftest())return 100+(int)failure;
+    if(auto failure=kp40_v5::RunStreamSelftest())return 200+(int)failure;
     for(unsigned i=0;i<256;++i)if(Dec(Enc((unsigned char)i))!=i)return 1;
     auto p=Request();if(p[0]!=2||p[1]!=0xfd||p[2]!=0x08||Enc(0x45)!=0x1d)return 2;
     Six axes{};if(Decode(p,64,axes)!=Reply::EchoOrZero||Decode(p,63,axes)!=Reply::Malformed)return 3;
@@ -963,16 +917,42 @@ static HWND Ctrl(const wchar_t* cls,const wchar_t* text,DWORD style,int x,int y,
 }
 static void HideHelp(){ShowWindow(helpText,SW_HIDE);ShowWindow(helpCheck,SW_HIDE);ShowWindow(helpWait,SW_HIDE);ShowWindow(dataBox,SW_SHOW);}
 static void SetWorking(bool isWorking){EnableWindow(startButton,!isWorking&&!queryAttempted&&SendMessageW(versionCheck,BM_GETCHECK,0,0)==BST_CHECKED);EnableWindow(versionCheck,!isWorking&&!queryAttempted);EnableWindow(cancelButton,isWorking);EnableWindow(copyButton,!isWorking&&!finalReport.empty());EnableWindow(saveButton,!isWorking&&!finalReport.empty());}
-static void Save(){
-    wchar_t name[MAX_PATH]=L"KP40-六轴诊断.txt";OPENFILENAMEW o{};o.lStructSize=sizeof(o);o.hwndOwner=mainWindow;
-    o.lpstrFile=name;o.nMaxFile=MAX_PATH;o.lpstrFilter=L"文本文件\0*.txt\0\0";o.lpstrDefExt=L"txt";o.Flags=OFN_OVERWRITEPROMPT|OFN_PATHMUSTEXIST;
-    if(!GetSaveFileNameW(&o))return;
-    Handle f(CreateFileW(name,GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr));
-    if(!f){MessageBoxW(mainWindow,L"未能保存，请尝试复制报告。",Title,MB_OK|MB_ICONWARNING);return;}
+static bool WriteReport(const std::wstring& name,DWORD disposition){
+    if(finalReport.empty()||finalReport.size()>200*1024)return false;
+    Handle f(CreateFileW(name.c_str(),GENERIC_WRITE,0,nullptr,disposition,FILE_ATTRIBUTE_NORMAL,nullptr));
+    if(!f)return false;
     DWORD n{};const unsigned short bom=0xFEFF;
     bool ok=WriteFile(f.value,&bom,2,&n,nullptr)&&n==2;
-    DWORD bytes=(DWORD)(finalReport.size()*sizeof(wchar_t));
-    ok=ok&&WriteFile(f.value,finalReport.data(),bytes,&n,nullptr)&&n==bytes;
+    const DWORD bytes=(DWORD)(finalReport.size()*sizeof(wchar_t));
+    ok=ok&&WriteFile(f.value,finalReport.data(),bytes,&n,nullptr)&&n==bytes&&FlushFileBuffers(f.value);
+    if(!ok&&disposition==CREATE_NEW){CloseHandle(f.value);f.value=INVALID_HANDLE_VALUE;DeleteFileW(name.c_str());}
+    return ok;
+}
+static std::wstring AutoSave(){
+    std::wstring dir=reportDirectoryFixture;
+    if(dir.empty()){
+      std::vector<wchar_t> module(32768);DWORD n=GetModuleFileNameW(nullptr,module.data(),(DWORD)module.size());
+      if(!n||n>=module.size())return L"";
+      dir.assign(module.data(),n);auto slash=dir.find_last_of(L"\\/");
+      if(slash==std::wstring::npos)return L"";
+      dir.resize(slash+1);
+    }
+    if(dir.back()!=L'\\')dir+=L'\\';
+    SYSTEMTIME t{};GetLocalTime(&t);wchar_t stamp[80]{};
+    if(swprintf_s(stamp,L"%04u%02u%02u-%02u%02u%02u",(unsigned)t.wYear,(unsigned)t.wMonth,(unsigned)t.wDay,(unsigned)t.wHour,(unsigned)t.wMinute,(unsigned)t.wSecond)<0)return L"";
+    const std::wstring base=std::wstring(L"KP40-六轴诊断-V5-")+stamp;
+    for(int k=0;k<10;++k){
+      const std::wstring file=dir+base+(k?L"-"+std::to_wstring(k):L"")+L".txt";
+      if(WriteReport(file,CREATE_NEW))return file;
+      if(GetLastError()!=ERROR_FILE_EXISTS&&GetLastError()!=ERROR_ALREADY_EXISTS)return L"";
+    }
+    return L"";
+}
+static void Save(){
+    wchar_t name[MAX_PATH]=L"KP40-六轴诊断-V5.txt";OPENFILENAMEW o{};o.lStructSize=sizeof(o);o.hwndOwner=mainWindow;
+    o.lpstrFile=name;o.nMaxFile=MAX_PATH;o.lpstrFilter=L"文本文件\0*.txt\0\0";o.lpstrDefExt=L"txt";o.Flags=OFN_OVERWRITEPROMPT|OFN_PATHMUSTEXIST;
+    if(!GetSaveFileNameW(&o))return;
+    bool ok=WriteReport(name,CREATE_ALWAYS);
     MessageBoxW(mainWindow,ok?L"报告已保存，可手动发送给开发者。":L"保存失败，可复制报告。",Title,MB_OK|MB_ICONINFORMATION);
 }
 static void Copy(){
@@ -983,16 +963,20 @@ static void Copy(){
     }else GlobalFree(h);}
     CloseClipboard();
 }
+static void ReportDoneNativeNoDevice(){
+    std::wostringstream report;report<<L"KP40 V5：无法订阅Windows设备/会话变更，拒绝启动。\r\n状态查询尝试次数=0\r\n";
+    ReportDone(report);
+}
 static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
     switch(msg){
     case WM_CREATE:{
         mainWindow=hwnd;
         font=CreateFontW(-17,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");
-        intro=Ctrl(L"STATIC",L"只测原有体感→左摇杆映射。退出 iControl、游戏和 Pad2Wheel；若北通窗口不见，可定位隐藏主窗。只连接这只 2.4G 接收器，不改配置或固件。",0,20,18,650,64);
-        versionCheck=Ctrl(L"BUTTON",L"已核对手柄固件1.2.2 / 接收器1.1.8（不确定，请勿开始或升级）",BS_AUTOCHECKBOX,20,79,650,32,5);
-        progress=Ctrl(L"STATIC",L"勾选后点击开始；内置自动准备和有限重试。活跃条件通过才询问读取六轴。",0,20,116,650,53);
+        intro=Ctrl(L"STATIC",L"先完整解压。保持原有体感→左摇杆映射。退出 iControl、游戏、Pad2Wheel，只连接这只接收器。测试中保持本窗口在前台。",0,20,18,650,64);
+        versionCheck=Ctrl(L"BUTTON",L"与上次版本一致：手柄1.2.2 / 接收器1.1.8（未升级）",BS_AUTOCHECKBOX,20,79,650,32,5);
+        progress=Ctrl(L"STATIC",L"勾选并开始。按提示翻转8次、按扳机3次；自动保存报告。看到开始提示再动，不用准确转90°。",0,20,116,650,53);
         dataBox=Ctrl(L"EDIT",L"报告将在本窗口显示。",ES_MULTILINE|ES_READONLY|WS_VSCROLL|ES_AUTOVSCROLL,20,175,650,185,0,WS_EX_CLIENTEDGE);
-        startButton=Ctrl(L"BUTTON",L"开始只读预检",BS_DEFPUSHBUTTON,20,378,156,45,1);
+        startButton=Ctrl(L"BUTTON",L"开始一次性诊断",BS_DEFPUSHBUTTON,20,378,156,45,1);
         cancelButton=Ctrl(L"BUTTON",L"取消",BS_PUSHBUTTON,183,378,96,45,2);
         copyButton=Ctrl(L"BUTTON",L"复制报告",BS_PUSHBUTTON,386,378,120,45,3);
         saveButton=Ctrl(L"BUTTON",L"保存报告",BS_PUSHBUTTON,516,378,154,45,4);
@@ -1001,17 +985,18 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         helpWait=Ctrl(L"BUTTON",L"显示北通窗口并等待退出",BS_PUSHBUTTON,20,326,300,40,7);
         HideHelp();SetWorking(false);
         DEV_BROADCAST_DEVICEINTERFACE_W f{};f.dbcc_size=sizeof(f);f.dbcc_devicetype=DBT_DEVTYP_DEVICEINTERFACE;f.dbcc_classguid=hidGuid;
-        notification=RegisterDeviceNotificationW(hwnd,&f,DEVICE_NOTIFY_WINDOW_HANDLE);return 0;
+        notification=RegisterDeviceNotificationW(hwnd,&f,DEVICE_NOTIFY_WINDOW_HANDLE);
+        sessionNotification=WTSRegisterSessionNotification(hwnd,NOTIFY_FOR_THIS_SESSION)!=FALSE;return 0;
     }
     case WM_COMMAND:
         if(LOWORD(w)==5&&!active.load()){SetWorking(false);return 0;}
         if(LOWORD(w)==1&&!active.load()&&!queryAttempted.load()&&SendMessageW(versionCheck,BM_GETCHECK,0,0)==BST_CHECKED){
             if(worker.joinable())worker.join();finalReport.clear();SetWindowTextW(dataBox,L"");
-            if(!notification){SetWindowTextW(progress,L"无法订阅设备变更，已拒绝采样。");return 0;}
+            if(!notification||!sessionNotification){ReportDoneNativeNoDevice();return 0;}
             ResetEvent(cancelEvent);ResetEvent(decisionEvent);ResetEvent(helperEvent);helperAction=0;approved=false;resolvingOfficial=false;active=true;SetWorking(true);
             worker=std::thread([](){
                 try{Run();}catch(...){
-                    auto t=new std::wstring(L"诊断异常结束。未继续请求；无法确认已经发送的请求次数。");
+                    auto t=new std::wstring(L"KP40 V5 诊断异常结束。未继续请求；无法确认已经发送的请求次数。请发送这份报告，不要再测。");
                     if(!PostMessageW(mainWindow,MSG_DONE,0,(LPARAM)t))delete t;
                 }
             });return 0;
@@ -1031,7 +1016,7 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
             // Force the target control to paint before acknowledging the cue. This proves UI dispatch,
             // not human perception; the visible countdown still allows the user to prepare.
             if(RedrawWindow(progress,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_UPDATENOW)){
-                stagePresented=p->serial;SetEvent(stageEvent);
+                stagePaintMs=QpcMs();stagePresented=p->serial;SetEvent(stageEvent);
             }
         }
         delete p;return 0;
@@ -1046,16 +1031,28 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
     case MSG_HELP_HIDE:HideHelp();return 0;
     case MSG_APPROVE:
         if(!Cancelled()){
-            int answer=MessageBoxW(hwnd,L"已观察到原有左摇杆映射随手柄旋转变化。是否允许一次性向唯一厂商接口发出最多 3 次已核实的 0x35 状态读取？\n不切换模式、不改配置、不进入工厂。若首个响应全零、回显或异常，立即停止。",
+            int answer=MessageBoxW(hwnd,L"原有左摇杆体感映射已确认。是否允许本次向唯一接口阶梯式读取0x35（最多2360次、120秒、每秒最多40次请求；真实连续性仍待验证）？\n不改配置、不进工厂、不输出方向盘；遇首次读取异常立即停止。请保持本窗口前台；按提示操作，随时可取消。\n8次翻转顺序：平放→顶边朝上→右侧朝上→平放→底边朝上→右侧朝上→按键朝下→左侧朝上→平放。每次等待开始提示。",
                 Title,MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2);
             approved=answer==IDYES&&!Cancelled();
         }
         if(!approved)SetEvent(cancelEvent);SetEvent(decisionEvent);return 0;
     case MSG_DONE:{
         auto t=(std::wstring*)l;finalReport=*t;delete t;active=false;resolvingOfficial=false;HideHelp();
-        SetWindowTextW(dataBox,finalReport.c_str());SetWindowTextW(progress,L"已结束。请预览并复制或保存报告；不自动发送。");
+        SetWindowTextW(dataBox,finalReport.c_str());
+        auto path=AutoSave();
+        if(path.empty())SetWindowTextW(progress,L"已结束。自动保存失败，请点击「保存报告」或「复制报告」；不要重跑。");
+        else{auto leaf=path.substr(path.find_last_of(L"\\/")+1);SetWindowTextW(progress,(L"已结束。报告在本程序同目录：\r\n"+leaf+L"；请把它发给开发者。").c_str());}
         SetWorking(false);return 0;
     }
+    case WM_POWERBROADCAST:
+        if(active.load()&&(w==PBT_APMSUSPEND||w==PBT_APMRESUMEAUTOMATIC||w==PBT_APMRESUMESUSPEND))SetEvent(cancelEvent);
+        return TRUE;
+    case WM_WTSSESSION_CHANGE:
+        if(active.load()&&(w==WTS_SESSION_LOCK||w==WTS_SESSION_LOGOFF||w==WTS_CONSOLE_DISCONNECT||w==WTS_REMOTE_DISCONNECT))SetEvent(cancelEvent);
+        return 0;
+    case WM_ACTIVATEAPP:
+        if(!w&&active.load()&&approved.load()&&!resolvingOfficial.load())SetEvent(cancelEvent);
+        return 0;
     case WM_DEVICECHANGE:
         if(active&&!resolvingOfficial.load()&&(w==DBT_DEVICEARRIVAL||w==DBT_DEVICEREMOVECOMPLETE||w==DBT_DEVNODES_CHANGED))SetEvent(cancelEvent);
         return TRUE;
@@ -1064,6 +1061,7 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         DestroyWindow(hwnd);return 0;
     case WM_DESTROY:
         if(notification)UnregisterDeviceNotification(notification);
+        if(sessionNotification)WTSUnRegisterSessionNotification(hwnd);
         if(font)DeleteObject(font);
         PostQuitMessage(0);return 0;
     }
@@ -1100,6 +1098,115 @@ static int VerifyStagePrompts(){
     GetWindowTextW(progress,text,128);if(wcscmp(text,L"fresh cue after timeout"))return 49;
     SetEvent(cancelEvent);if(run(L"cancelled cue",250,true))return 50;
     ResetEvent(cancelEvent);pump();
+    double posted=QpcMs();auto delayed=OfferStage(L"delayed asynchronous cue");
+    if(!delayed)return 51;
+    Sleep(150);pump();
+    if(stagePresented.load()!=delayed||stagePaintMs.load()-posted<100)return 52;
+    ResetEvent(cancelEvent);SendMessageW(own,WM_POWERBROADCAST,PBT_APMSUSPEND,0);if(!Cancelled())return 53;
+    ResetEvent(cancelEvent);SendMessageW(own,WM_WTSSESSION_CHANGE,WTS_SESSION_LOCK,0);if(!Cancelled())return 54;
+    ResetEvent(cancelEvent);SendMessageW(own,WM_DEVICECHANGE,DBT_DEVNODES_CHANGED,0);if(!Cancelled())return 55;
+    ResetEvent(cancelEvent);approved=true;SendMessageW(own,WM_ACTIVATEAPP,FALSE,0);approved=false;if(!Cancelled())return 56;
+    ResetEvent(cancelEvent);
+    return 0;
+}
+static int VerifyTransfer(){
+    Handle cancel(CreateEventW(nullptr,TRUE,FALSE,nullptr));if(!cancel)return 90;cancelEvent=cancel.value;
+    std::wstring name=L"\\\\.\\pipe\\KP40V5-selftest-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());
+    Handle server(CreateNamedPipeW(name.c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_OVERLAPPED,PIPE_TYPE_BYTE|PIPE_READMODE_BYTE|PIPE_WAIT,1,256,256,0,nullptr));
+    if(!server)return 91;
+    Handle ready(CreateEventW(nullptr,TRUE,FALSE,nullptr));if(!ready)return 92;
+    OVERLAPPED ov{};ov.hEvent=ready.value;
+    BOOL connected=ConnectNamedPipe(server.value,&ov);DWORD err=connected?ERROR_SUCCESS:GetLastError();
+    if(!connected&&err!=ERROR_IO_PENDING&&err!=ERROR_PIPE_CONNECTED)return 93;
+    Handle client(CreateFileW(name.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr));
+    if(!client)return 94;
+    DWORD n{};
+    if(err==ERROR_IO_PENDING&&(WaitForSingleObject(ready.value,1000)!=WAIT_OBJECT_0||!GetOverlappedResult(server.value,&ov,&n,FALSE)))return 95;
+    Report data{},expected{};expected.fill(0xAA);
+    if(Transfer(server.value,data,false,25,n)!=Io::Timeout||ioPoisoned.load())return 96;
+    if(!WriteFile(client.value,expected.data(),(DWORD)expected.size(),&n,nullptr)||n!=64)return 97;
+    if(Transfer(server.value,data,false,250,n)!=Io::Complete||n!=64||data!=expected)return 98;
+    std::thread requestCancel([]{Sleep(10);SetEvent(cancelEvent);});
+    auto result=Transfer(server.value,data,false,500,n);requestCancel.join();
+    if(result!=Io::Interrupted||ioPoisoned.load())return 99;
+    ResetEvent(cancelEvent);
+    if(Transfer(server.value,data,false,25,n)!=Io::Timeout)return 100;
+    return 0;
+}
+static int VerifyPoisonIsolation(){
+    Handle cancel(CreateEventW(nullptr,TRUE,FALSE,nullptr));if(!cancel)return 101;cancelEvent=cancel.value;
+    auto pending=std::make_unique<TransferStorage>();if(!pending->event)return 102;
+    auto ptr=pending.get();ptr->buffer.fill(0x5A);
+    if(PoisonTransfer(pending)!=Io::Error||pending||!ioPoisoned||!queryAttempted||!Cancelled())return 103;
+    ResetEvent(cancelEvent);Report p{};DWORD n{};
+    if(Transfer(INVALID_HANDLE_VALUE,p,true,1,n)!=Io::Interrupted||ptr->buffer[0]!=0x5A||WaitForSingleObject(ptr->event.value,0)!=WAIT_TIMEOUT)return 104;
+    return 0;
+}
+static bool ReadSavedExact(const std::wstring& path,const std::wstring& expected){
+    if(path.empty())return false;
+    Handle f(CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr));
+    if(!f)return false;LARGE_INTEGER size{};
+    if(!GetFileSizeEx(f.value,&size)||size.QuadPart!=(LONGLONG)(2+expected.size()*sizeof(wchar_t)))return false;
+    unsigned short bom{};DWORD n{};
+    if(!ReadFile(f.value,&bom,2,&n,nullptr)||n!=2||bom!=0xFEFF)return false;
+    std::wstring actual(expected.size(),L'\0');
+    DWORD bytes=(DWORD)(actual.size()*sizeof(wchar_t));
+    return ReadFile(f.value,actual.data(),bytes,&n,nullptr)&&n==bytes&&actual==expected;
+}
+static int VerifyEntryNoDevice(){
+    Handle cancel(CreateEventW(nullptr,TRUE,FALSE,nullptr)),decision(CreateEventW(nullptr,TRUE,FALSE,nullptr)),
+        helper(CreateEventW(nullptr,TRUE,FALSE,nullptr)),stage(CreateEventW(nullptr,TRUE,FALSE,nullptr));
+    if(!cancel||!decision||!helper||!stage)return 60;
+    cancelEvent=cancel.value;decisionEvent=decision.value;helperEvent=helper.value;stageEvent=stage.value;HidD_GetHidGuid(&hidGuid);
+    BusyInfo busy;std::wstring why;if(!ScanBusy(busy,why)||!busy.Clear())return 61;
+    std::vector<std::wstring> present;if(!PresentNodes(present))return 62;
+    for(auto& id:present)if(TargetModel(Up(id)))return 63; // No actual device fixture.
+    wchar_t temp[MAX_PATH]{};if(!GetTempPathW(MAX_PATH,temp))return 64;
+    std::wstring directory=std::wstring(temp)+L"KP40V5-selftest-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());
+    if(!CreateDirectoryW(directory.c_str(),nullptr))return 65;
+    reportDirectoryFixture=directory;
+    struct Cleanup{
+      std::wstring directory;
+      ~Cleanup(){reportDirectoryFixture.clear();WIN32_FIND_DATAW f{};HANDLE find=FindFirstFileW((directory+L"\\*.txt").c_str(),&f);
+        if(find!=INVALID_HANDLE_VALUE){do{if(!(f.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY))DeleteFileW((directory+L"\\"+f.cFileName).c_str());}while(FindNextFileW(find,&f));FindClose(find);}RemoveDirectoryW(directory.c_str());}
+    } cleanup{directory};
+    HINSTANCE module=GetModuleHandleW(nullptr);WNDCLASSW wc{};wc.hInstance=module;wc.lpfnWndProc=Wnd;wc.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);wc.lpszClassName=L"KP40EntryFixture";
+    if(!RegisterClassW(&wc))return 66;
+    HWND own=CreateWindowW(wc.lpszClassName,L"Self-owned no-device actual entry",WS_OVERLAPPEDWINDOW,100,100,712,486,nullptr,nullptr,module,nullptr);
+    if(!own)return 67;
+    struct Close{HWND window;~Close(){SetEvent(cancelEvent);if(worker.joinable())worker.join();active=false;DestroyWindow(window);}} close{own};
+    ShowWindow(own,SW_SHOWNOACTIVATE);UpdateWindow(own);
+    if(!notification||!sessionNotification)return 75;
+    SendMessageW(own,WM_COMMAND,1,0);
+    if(active||IsWindowEnabled(startButton))return 68;
+    SendMessageW(versionCheck,BM_SETCHECK,BST_CHECKED,0);SendMessageW(own,WM_COMMAND,5,0);
+    if(!IsWindowEnabled(startButton))return 69;
+    SendMessageW(own,WM_COMMAND,1,0);
+    const auto begin=GetTickCount64();
+    while((active.load()||finalReport.empty())&&GetTickCount64()-begin<10000){MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}Sleep(5);}
+    if(active||finalReport.empty()||queryAttempted||!worker.joinable()||!Includes(finalReport,L"状态查询尝试次数=0")||(!Includes(finalReport,L"NoXInputSlot")&&!Includes(finalReport,L"TargetNotPresent")))return 70;
+    if(worker.joinable())worker.join();
+    WIN32_FIND_DATAW findData{};HANDLE find=FindFirstFileW((directory+L"\\*.txt").c_str(),&findData);
+    if(find==INVALID_HANDLE_VALUE)return 71;FindClose(find);
+    std::wstring first=directory+L"\\"+findData.cFileName;
+    if(!ReadSavedExact(first,finalReport))return 72;
+    auto second=AutoSave();
+    if(second.empty()||second==first||!ReadSavedExact(second,finalReport)||!ReadSavedExact(first,finalReport))return 73;
+    reportDirectoryFixture=directory+L"\\does-not-exist";
+    if(!AutoSave().empty())return 74;
+    reportDirectoryFixture=directory;
+    return 0;
+}
+static int VerifySingleInstance(){
+    Handle own(CreateMutexW(nullptr,TRUE,L"Local\\KP40.SixAxisDiagnostic.Single"));
+    if(!own||GetLastError()==ERROR_ALREADY_EXISTS)return 80;
+    wchar_t module[32768]{};auto n=GetModuleFileNameW(nullptr,module,(DWORD)_countof(module));
+    if(!n||n>=_countof(module))return 81;
+    STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION pi{};
+    std::wstring cmd=L"\""+std::wstring(module,n)+L"\"";
+    if(!CreateProcessW(module,cmd.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&si,&pi))return 82;
+    Handle child(pi.hProcess),thread(pi.hThread);DWORD code{};
+    if(WaitForSingleObject(child.value,5000)!=WAIT_OBJECT_0||!GetExitCodeProcess(child.value,&code)||code!=1)return 83;
     return 0;
 }
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int show){
@@ -1107,6 +1214,10 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int show){
     if(args&&wcscmp(args,L"--verify-owned-window")==0)return VerifyOwnedWindow();
     if(args&&wcscmp(args,L"--verify-stage-prompts")==0)return VerifyStagePrompts();
     if(args&&wcscmp(args,L"--verify-native-idle")==0)return VerifyNativeIdle();
+    if(args&&wcscmp(args,L"--verify-entry-no-device")==0)return VerifyEntryNoDevice();
+    if(args&&wcscmp(args,L"--verify-single-instance")==0)return VerifySingleInstance();
+    if(args&&wcscmp(args,L"--verify-transfer")==0)return VerifyTransfer();
+    if(args&&wcscmp(args,L"--verify-poison-isolation")==0)return VerifyPoisonIsolation();
     if(args&&wcscmp(args,L"--verify-mock-updater")==0)return VerifyMockBlocker(true);
     if(args&&wcscmp(args,L"--verify-mock-client")==0)return VerifyMockBlocker(false);
     Handle single(CreateMutexW(nullptr,TRUE,L"Local\\KP40.SixAxisDiagnostic.Single"));
