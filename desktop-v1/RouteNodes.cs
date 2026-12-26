@@ -78,7 +78,7 @@ internal sealed partial class MainWindow
     }
     private void Presets()
     {
-        var dialog=Dialog("常用预设  /  只修改草稿",627,490);
+        var dialog=Dialog("常用预设  /  只修改草稿",627,541);
         var body=(Canvas)dialog.Content;
         Add(body,Text("先选用途，启用时再核对实体。专用体感及专用油刹方案只支持已兼容的型号。",15,colors.Muted),24,67,571,44);
         var display=new CheckBox { Content="手机显示仪表", IsChecked=Work.Dashboard==Source.Phone,
@@ -94,6 +94,7 @@ internal sealed partial class MainWindow
                 foreach(var src in DeviceMap.Supported.Where(d=>layout.Has(d)&&!next.Has(d))) next=next.Add(src);
                 foreach(var role in new[]{Role.Steering,Role.Pedals,Role.Buttons,Role.Dashboard})
                     next=next.Assign(role,layout[role]);
+                if(id==ConnectPlan.PhoneFull) next=next.Assign(Role.Auxiliary,Source.None);
                 Stage(next with {PadPlan=layout.PadPlan});dialog.Close();
             },25,y,574,45);
             Identify(btn,"editor-preset-"+id);
@@ -101,7 +102,7 @@ internal sealed partial class MainWindow
         }
         if(Work.Pedals==Source.External)
             PitAction(body,"手机转向 + 保留已分配的独立踏板",()=>{Stage(RoutingDraft.Preset(Work,Source.Phone,false));dialog.Close();},25,y,574,45);
-        PitAction(body,"自定义：在设备与通道手动分配",dialog.Close,25,426,574,40);
+        PitAction(body,"自定义：在设备与通道手动分配",dialog.Close,25,477,574,40);
         ShowOwnedDimmed(dialog);
     }
 }

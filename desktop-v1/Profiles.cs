@@ -14,9 +14,12 @@ internal sealed record GameProfile(string Id, string Name, string Process, bool 
         return fresh && Math.Abs(angle) <= 1 && pad.Throttle <= 3 && pad.Brake <= 3 && pad.Buttons == 0 ? next : previous;
     }
 
-    internal double Output(double angle)
+    // Pure handheld mode uses an independent physical travel; the persisted
+    // game/physical-wheel range is unchanged and the same deadzone/curve apply.
+    internal const int PhoneHandheldRange = 180;
+    internal double Output(double angle, bool phoneHandheld = false)
     {
-        double limit = Range / 2.0;
+        double limit = (phoneHandheld ? PhoneHandheldRange : Range) / 2.0;
         double magnitude = Math.Clamp((Math.Abs(angle) - Deadzone) / (limit - Deadzone), 0, 1);
         double value = Curve switch
         {

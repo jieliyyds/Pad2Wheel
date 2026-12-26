@@ -26,6 +26,7 @@ internal static partial class Verification
         proof.Add("网卡：实体候选、停用、虚拟/TUN、跨子网拒绝逻辑通过；Windows 实体标志需另行实测。");
 
         TestDeviceMap(proof);
+        TestPhoneControls(proof);
         var input = new PhoneInput();
         var setup = new ChannelSetup(ChannelSetup.PhoneMotion, Dashboard: true, Phone: input);
         var (source, mixer) = Channels.Create(setup, false);
@@ -239,6 +240,167 @@ internal static partial class Verification
         proof.Add("手机：六轴检查、多圈、网络抖动、重力纠偏、手动回中、扳机门槛、断线停发与恢复保护通过。");
     }
 
+    private static void TestPhoneControls(List<string> proof)
+    {
+        var empty = new HomeInputScan([], [], true, null, false);
+        var full = ConnectionPlan.Layout(ConnectPlan.PhoneFull, DeviceMap.Default, false);
+        var turnOnly = ConnectionPlan.Layout(ConnectPlan.Phone, DeviceMap.Default, false);
+        Require(full.Valid && full.CanStart && full.Devices == Source.Phone && !full.UsesPad &&
+            full.Steering == Source.Phone && full.PhonePedals && full.PhoneButtons && full.PhoneHandheld && full.Dashboard == Source.None &&
+            ConnectionPlan.Resolve(ConnectPlan.PhoneFull, full, empty)?.Kind == HomeInputKind.Phone,
+            "纯手机方案无需物理手柄或仪表权限");
+        Require(!turnOnly.UsesPad && !turnOnly.UsesPhoneControls && !turnOnly.PhoneHandheld &&
+            turnOnly.Bind(new PhoneInput()).Pedals == ChannelSetup.Off &&
+            turnOnly.Bind(new PhoneInput()).Buttons == ChannelSetup.Off &&
+            ConnectionPlan.Layout(ConnectPlan.PhoneXbox, DeviceMap.Default, true).UsesPad &&
+            !ConnectionPlan.Layout(ConnectPlan.PhoneXbox, DeviceMap.Default, true).UsesPhoneControls,
+            "旧手机纯转向、手机+实体手柄的权限不变");
+        var profile = Profiles.Forza;
+        Require(profile.Range==900&&profile.Output(90,true)==1&&profile.Output(-90,true)==-1&&
+            profile.Output(0,true)==0&&profile.Output(1.4,true)==0&&profile.Output(90)<1&&
+            profile.Output(45,true)>0.4&&profile.Output(45,true)<0.6&&
+            (profile with {Curve="soft"}).Output(45,true)<profile.Output(45,true),
+            "纯手机±90°满舵、零点/死区/曲线，保留原游戏900°范围和旧输出");
+        Require(!full.Assign(Role.Buttons,Source.None).PhoneHandheld,"部分手机触控不擅自覆盖实体轮行程");
+        var outputs=LogicalOutput.Table(full);
+        Require(outputs.Where(x=>x.Assigned).Select(x=>x.Id).SequenceEqual(["X","Y","Z","B1","B2","B3","B7"]) &&
+            !GuideRow.Build(full,true).Any(g=>g.Id=="start" && g.Output.Id=="B3"),
+            "真实触屏输出：XYZ+手刹升降挡暂停，无虚假按键");
+        var converted=full.Add(Source.G7).Assign(Role.Steering,Source.G7);
+        Require(converted.Valid&&!converted.UsesPhoneControls&&converted.Pedals==Source.None&&converted.Buttons==Source.None,
+            "改变转向来源不会保留悬空手机触控");
+        Require(!full.Remove(Source.Phone).UsesPhoneControls, "移除手机清掉触控");
+        var root=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"p2w-full-phone-"+Guid.NewGuid().ToString("N"));
+        try
+        {
+            var profiles=new Profiles(root);
+            var draft=new RoutingDraft(profiles.Devices);
+            draft.Stage(full);
+            Require(profiles.Devices==DeviceMap.Default && draft.Dirty,
+                "选择全控草稿不会改动当前设备方案");
+            draft.Commit(profiles,false);
+            Require(new Profiles(root).Devices==full && !full.UsesPad, "手机全控持久化完整，仅保存后生效");
+        }
+        finally { if(System.IO.Directory.Exists(root)) System.IO.Directory.Delete(root,true); }
+
+        var phone=new PhoneInput(true,true);
+        try { full.Bind(new PhoneInput()); throw new Exception("旧配对不能获得触控权限"); }
+        catch(InvalidOperationException) {}
+        int physicalReads=0;
+        var fake=new XInputPad(()=>throw new Exception("不能打开物理手柄"),(out Pad p,out bool multiple)=>
+        {physicalReads++;p=default;multiple=false;return true;});
+        var setup=full.Bind(phone);
+        Require(setup.PhoneHandheld&&!turnOnly.Bind(new PhoneInput()).PhoneHandheld,"真实启动参数只给纯手机180°");
+        var (source,mixer)=Channels.Create(setup,false,fake);
+        Require(ReferenceEquals(phone,source) && mixer.GripSlot==-1 && mixer.Pedals.Name=="手机触控油刹" &&
+            mixer.Buttons.Name=="手机触控按键", "全控读取同一认证来源，不开启 XInput");
+        mixer.Pedals.Open();mixer.Buttons.Open();phone.Open(CancellationToken.None);
+        long start=Stopwatch.GetTimestamp();
+        long At(int ms)=>start+Stopwatch.Frequency*ms/1000;
+        void Put(int ms,byte gas=0,byte brake=0,uint keys=0)=>phone.OfferControls(At(ms),gas,brake,keys);
+        bool Read(int ms,out Pad pad)=>mixer.Read(At(ms),out pad,out _);
+        Put(1,255,255,PhoneInput.TouchKeyMask);
+        Require(!Read(2,out var p) && p.Throttle==0 && p.Brake==0 && p.Buttons==0,
+            "新会话不能继承按住的旧触控");
+        Put(3);
+        Require(Read(4,out p)&&p.Throttle==0&&p.Brake==0&&p.Buttons==0,"先收到完整松开状态");
+        Put(5,144,92,PhoneInput.TouchKeyMask);
+        Require(Read(6,out p)&&p.Throttle==144&&p.Brake==92&&p.Buttons==0x47&&physicalReads==0,
+            "模拟量双踏板与四键同一快照保持");
+        Put(7,42,63,4);
+        // The two readers in one control tick must not split different state frames.
+        var pedal=mixer.Pedals.Read(At(8));
+        Put(9,0,0,0);
+        var button=mixer.Buttons.Read(At(8));
+        Require(pedal.Throttle==42&&pedal.Brake==63&&button.Buttons==4&&Read(10,out p)&&p.Buttons==0,
+            "同一轮读取同批状态，下一轮及时松开");
+        Put(11,255,255,0x47);
+        phone.Offer(new PhoneSample(1,11,0,default,new(9.81,0,0),At(11)));
+        Require(!Read(261,out p) && p.Throttle==0 && p.Brake==0 && p.Buttons==0 &&
+            !phone.Drain(_=>throw new InvalidOperationException("过期输入不应消费")),
+            "触控断流 250ms 归零并撤销运动会话");
+        Put(262,255,42,2);
+        Require(!Read(263,out p),"断流后不能自动恢复按住的油门");
+        Put(264);
+        Require(Read(265,out p)&&p.Buttons==0,"恢复要先全松");
+        Put(266,255,1,1);
+        phone.Interrupt();
+        Require(!Read(267,out p)&&p.Throttle==0&&p.Brake==0&&p.Buttons==0,"断线立即归零");
+        phone.Open(CancellationToken.None);
+        Put(300);
+        Put(550,15,255,3);
+        Require(!Read(551,out p)&&!phone.Drain(_=>{}),"即使在控制循环前已恢复，250ms缺口仍然被锁存");
+
+        // Read -> normal change / interrupt / expiry before native write.
+        // The real engine checks this lease after foreground/vJoy acquisition,
+        // never reusing a previously sampled pressed pedal.
+        var lease=new PhoneInput(true,true);
+        lease.Open(CancellationToken.None);
+        lease.Offer(new PhoneSample(1,560,0,default,new(9.81,0,0),At(560)));
+        lease.OfferControls(At(560),0,0,0);
+        lease.OfferControls(At(561),120,35,2);
+        Require(lease.ReadControls(At(562)).Connected&&
+            lease.CheckControls(At(562),At(563))==PhoneInput.ControlLease.Current,"current authenticated press");
+        lease.OfferControls(At(564),120,35,2);
+        Require(lease.CheckControls(At(562),At(565))==PhoneInput.ControlLease.Current,"same-value renewal does not stutter the engine");
+        lease.OfferControls(At(566),0,0,0);
+        Require(lease.CheckControls(At(562),At(567))==PhoneInput.ControlLease.Changed,"normal release cannot replay older press");
+        // Neutral captured for a manual center, then a new press before the
+        // center action. This must also be guarded outside a whitelisted game.
+        lease.ReadControls(At(568));
+        bool centeredOnOldZero=false;
+        lease.OfferControls(At(569),0,0,2);
+        Require(!lease.WithCurrentControlsForCenter(At(568),()=>centeredOnOldZero=true,At(570))&&!centeredOnOldZero,
+            "过期零快照不能授权回中（包括没有前台游戏）");
+        lease.OfferControls(At(571),0,0,0);
+        lease.ReadControls(At(572));
+        Require(lease.WithCurrentControlsForCenter(At(572),()=>centeredOnOldZero=true,At(573))&&centeredOnOldZero,
+            "当前已验证的零快照才可执行本地回中");
+        lease.Interrupt();
+        lease.OfferControls(At(574),0,0,0);
+        Require(lease.CheckControls(At(572),At(575))==PhoneInput.ControlLease.Revoked,"interruption after mixer read cannot send even after new neutral");
+        lease.Drain(_=>{});
+        lease.Offer(new PhoneSample(2,576,0,default,new(9.81,0,0),At(576)));
+        lease.OfferControls(At(577),255,0,1);lease.ReadControls(At(578));
+        Require(lease.CheckControls(At(578),At(827))==PhoneInput.ControlLease.Revoked,"touch lease expires after capture before write");
+        lease.Drain(_=>{});
+        lease.Offer(new PhoneSample(3,830,0,default,new(9.81,0,0),At(830)));
+        lease.OfferControls(At(830),0,0,0);lease.OfferControls(At(1030),255,0,0);lease.ReadControls(At(1031));
+        Require(lease.CheckControls(At(1031),At(1080))==PhoneInput.ControlLease.Revoked,"motion expires after capture even with fresh touch");
+
+        var drive=new DriveSession(true,false,true);
+        PhoneSample Sample(int ms)=>new(ms+1,ms,0,default,new(9.81,0,0),At(ms),StreamId:1);
+        for(int ms=600;ms<=1000;ms+=20) Require(drive.AcceptPhone(Sample(ms)),"手机六轴进入现有估计器");
+        Require(!drive.Center(true,new Pad{Throttle=1})&&!drive.Center(true,new Pad{Buttons=2}) &&
+            drive.Center(true,default),"触控必须完全松开才能回中");
+        Require(!drive.MaySend(true,new Pad{Buttons=1})&&!drive.MaySend(true,new Pad{Throttle=1})&&
+            drive.MaySend(true,default)&&drive.MaySend(true,new Pad{Throttle=123,Brake=45,Buttons=3}),
+            "首次进入游戏前禁止按住，接通后三通道可并行输入");
+        Require(drive.UpdateInput(At(1000),true,false,default),"正常全控状态");
+        drive.ResetGate(); // Same gate reset used when whitelist foreground changes.
+        Require(!drive.MaySend(true,new Pad{Buttons=4})&&drive.MaySend(true,default),
+            "切换前台不带着旧按键重新接通");
+        // Game A was sending, then game B becomes foreground and resets the
+        // gate. The previously captured neutral may open B only provisionally.
+        int sameCenter=drive.CenterEpoch;
+        drive.ResetGate();bool beforeNewGame=drive.OutputGateActive;
+        Require(!beforeNewGame&&drive.MaySend(true,default),"new target first neutral gate");
+        drive.RecheckGateAfterTouchChange(true,beforeNewGame,sameCenter);
+        Require(!drive.MaySend(true,new Pad{Buttons=4})&&drive.MaySend(true,default),
+            "旧游戏仍live时切白名单目标，读后新按下不能继承旧零许可");
+        bool ongoing=drive.OutputGateActive;
+        drive.RecheckGateAfterTouchChange(true,ongoing,sameCenter);
+        Require(ongoing&&drive.MaySend(true,new Pad{Throttle=128,Brake=17,Buttons=2}),
+            "既已接通的同一目标正常触控变化不会强制重复回中");
+        Require(!drive.UpdateInput(At(1001),false,false,default)&&drive.Stage==3&&!drive.MaySend(false,default),
+            "即便六轴仍新鲜，触控失效也立即作废回中基准");
+        for(int ms=1020;ms<=1400;ms+=20) drive.AcceptPhone(Sample(ms));
+        Require(drive.UpdateInput(At(1400),true,false,default)&&!drive.MaySend(true,default)&&
+            drive.Center(true,default)&&drive.MaySend(true,default),
+            "恢复必须再次手动回中（不同于实体手柄短暂停顿）");
+        proof.Add("手机全控：无物理手柄方案、原模式回归、配置草稿保存、真实输出槽、触控全状态速度/按键、原子读取、250ms归零、回中与白名单门槛合成测试。");
+    }
+
     private static void TestDeviceMap(List<string> proof)
     {
         var folder = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "pad2wheel-map-" + Guid.NewGuid().ToString("N"));
@@ -284,7 +446,7 @@ internal static partial class Verification
                 try { invalid(); return false; } catch (InvalidOperationException) { return true; }
             }
             Require(Refuses(() => map.Bind(null)) && Refuses(() => removed.Bind(null)) &&
-                Refuses(() => map.Assign(Role.Buttons, Source.Phone)) && Refuses(() => map.Add(Source.Phone)) &&
+                Refuses(() => dashboard.Assign(Role.Buttons, Source.Phone)) && Refuses(() => map.Add(Source.Phone)) &&
                 Refuses(() => removed.Assign(Role.Steering, Source.Phone)) &&
                 Refuses(() => store.SaveDevices(map with { Devices = (Source)8 })), "拒绝失配或重复设备");
             foreach (string bad in new[] { "{", "{}", "{\"Version\":1,\"Devices\":3,\"Steering\":4,\"Buttons\":2,\"Pedals\":2,\"Dashboard\":0}" })

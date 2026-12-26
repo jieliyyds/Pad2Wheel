@@ -168,9 +168,90 @@ internal sealed class PhoneWheel
     }
 }
 
-internal sealed class PhoneInput : IMotionSource
+internal sealed class PhoneInput(bool touchPedals = false, bool touchButtons = false) : IMotionSource
 {
     private readonly object sync = new();
+    internal bool TouchPedals { get; } = touchPedals;
+    internal bool TouchButtons { get; } = touchButtons;
+    // The first mobile cockpit exposes handbrake B1, shift +/− B2/B3 and pause B7.
+    internal const uint TouchKeyMask = 0x47;
+    private Pad touchState;
+    private long touchAt;
+    private bool touchArmed;
+    private long controlReadAt = long.MinValue;
+    private long touchEpoch, readEpoch;
+    internal enum ControlLease { Revoked, Changed, Current }
+    private (bool Connected, Pad Pad) controlRead;
+
+    // A full snapshot, never an event queue. The authenticated transport validates
+    // integer ranges, capability and per-socket sequence before this boundary.
+    // After start/interrupt/expiry require a neutral snapshot before any press.
+    internal void OfferControls(long at, byte gas, byte brake, uint keys)
+    {
+        lock (sync)
+        {
+            if ((!TouchPedals && (gas != 0 || brake != 0)) ||
+                (!TouchButtons && keys != 0) || (keys & ~TouchKeyMask) != 0 ||
+                !(TouchPedals || TouchButtons) || at <= 0) return;
+            if (touchAt != 0 && Frame.Seconds(at, touchAt) >= Steering.Timeout)
+                Clear(true); // Irrespective of which control-loop tick sees this gap.
+            if (!touchArmed)
+            {
+                if (gas != 0 || brake != 0 || keys != 0) return;
+                touchArmed = true;
+            }
+            touchAt = at;
+            touchState = new Pad { Throttle = gas, Brake = brake, Buttons = keys };
+            Monitor.Pulse(sync);
+        }
+    }
+
+    internal (bool Connected, Pad Pad) ReadControls(long now)
+    {
+        lock (sync)
+        {
+            // Same host-loop stamp for pedals and keys preserves atomic state.
+            if (controlReadAt == now) return controlRead;
+            if (touchAt != 0 && Frame.Seconds(now, touchAt) >= Steering.Timeout)
+                Clear(true);
+            controlReadAt = now;
+            readEpoch = touchEpoch;
+            return controlRead = touchArmed && touchAt != 0 ? (true, touchState) : (false, default);
+        }
+    }
+    // The engine revalidates its own atomic mixer snapshot after any potentially
+    // blocking work and before the native write. Same-value refreshes are valid;
+    // an updated value is not silently substituted from an old sample.
+    internal ControlLease CheckControls(long readAt, long? fixtureNow = null)
+    {
+        lock(sync)
+        {
+            long now=fixtureNow ?? System.Diagnostics.Stopwatch.GetTimestamp();
+            if (touchAt != 0 && Frame.Seconds(now,touchAt) >= Steering.Timeout)
+                Clear(true);
+            if (interrupted || !touchArmed || touchAt == 0 || controlReadAt != readAt || readEpoch != touchEpoch ||
+                !controlRead.Connected || diagnostic is not { } motion || Frame.Seconds(now,motion.At) >= Steering.Timeout)
+                return ControlLease.Revoked;
+            var old=controlRead.Pad;
+            return old.Throttle == touchState.Throttle && old.Brake == touchState.Brake && old.Buttons == touchState.Buttons
+                ? ControlLease.Current : ControlLease.Changed;
+        }
+    }
+
+    // A center action is only local estimator/mailbox math, never driver or
+    // network I/O. Serialize that tiny action with the raw touch state so a
+    // stale neutral cannot establish the center while a new press is already
+    // pending, including when no game is foreground.
+    internal bool WithCurrentControlsForCenter(long readAt,Action center,long? fixtureNow=null)
+    {
+        lock(sync)
+        {
+            if(CheckControls(readAt,fixtureNow)!=ControlLease.Current)return false;
+            center();
+            return true;
+        }
+    }
+
     private PhoneSample? pending, diagnostic;
     internal PhoneSample? Diagnostic { get { lock (sync) return diagnostic; } }
     private long skipped;
@@ -216,6 +297,12 @@ internal sealed class PhoneInput : IMotionSource
     private void Clear(bool notify)
     {
         interrupted = notify;
+        touchEpoch++;
+        touchState = default;
+        touchAt = 0;
+        touchArmed = false;
+        controlReadAt = long.MinValue;
+        controlRead = default;
         pending = diagnostic = null;
         skipped = 0;
         sampleInterval = arrivalInterval = 0;

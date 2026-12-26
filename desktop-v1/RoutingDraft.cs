@@ -92,7 +92,8 @@ internal sealed class RoutingDraft(DeviceMap baseline)
 
         internal bool Supports(DeviceMap map, Role role)
         {
-            if (Kind != Source.External) return map.Has(Kind) && DeviceMap.Can(Kind, role);
+            if (Kind != Source.External) return map.Has(Kind) && DeviceMap.Can(Kind, role) &&
+                !(Kind == Source.Phone && (role is Role.Pedals or Role.Buttons) && map.Steering != Source.Phone);
             if (role == Role.Dashboard) return false;
             if (Device == Binding.XInput)
                 return role == Role.Auxiliary && Axis && Input is "LT" or "RT" && map.Has(Source.Pad) && map.Pedals == Source.External;
@@ -209,8 +210,8 @@ internal sealed class RoutingDraft(DeviceMap baseline)
             if (from.Hardware.Routes.Any(b => b.Role == r.Role && b.Output == r.Output && b.Device == r.Device && b.Input == r.Input))
                 yield return r.Device + " / " + r.Input + "  ·  " + (r.Reverse ? "反向" : "正向") +
                     (r.Role == Role.Steering ? $"  {r.Degrees}°" : r.Role is Role.Buttons or Role.Auxiliary ? $"  按下 {r.Press:P0} / 释放 {r.Release:P0}" : "");
-        if (to.Buttons == Source.Pad && to[Role.Auxiliary] != Source.None)
-            yield return "辅助优先于同号手柄按键：" + string.Join("、", after.Where(a => a.Auxiliary).Select(a => a.Label));
+        if ((to.Buttons == Source.Pad || to.PhoneButtons) && to[Role.Auxiliary] != Source.None)
+            yield return "辅助优先于同号主按键：" + string.Join("、", after.Where(a => a.Auxiliary).Select(a => a.Label));
         if (!to.CanStart) yield return "未分配转向，暂不能启动。";
     }
     internal static (string Label, string Tone) State(DeviceMap map, Role role, Telemetry s, bool paired, bool wasPaired, bool listening = false)
@@ -224,6 +225,8 @@ internal sealed class RoutingDraft(DeviceMap baseline)
                     listening ? ("等待扫码", "") : ("未开启", "");
             if (!paired) return wasPaired ? ("已断连", "warn") : ("待配对", "");
             if (!s.Running) return ("已配对", "");
+            if (role is Role.Pedals or Role.Buttons)
+                return s.PadReady && s.Fresh ? ("触控数据正常", "good") : ("等待触控", "warn");
             return s.MotionReady || s.Fresh ? ("数据正常", "good") : ("等待数据", "warn");
         }
         if (!s.Running) return ("已分配", "");

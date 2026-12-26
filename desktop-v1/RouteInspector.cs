@@ -68,7 +68,8 @@ internal sealed partial class MainWindow
         Add(area, host, 0, 76, w, 482);
         Grow(host);
         int x = 24;
-        foreach (var src in DeviceMap.Supported.Where(d => DeviceMap.Can(d, role)))
+        foreach (var src in DeviceMap.Supported.Where(d => DeviceMap.Can(d, role) &&
+            !(d == Source.Phone && (role is Role.Pedals or Role.Buttons) && Work.Steering != Source.Phone)))
         {
             var btn = PitAction(host, (Work.Has(src) ? "" : "＋  ") + DeviceName(src), () =>
             {
@@ -98,7 +99,7 @@ internal sealed partial class MainWindow
         string note = role switch
         {
             Role.Steering => "外设使用绝对轴。总行程 90–2160°，采集行程在底座。",
-            Role.Pedals => "两项可选不同外设。松开应为 0%，数值相反时勾反向。",
+            Role.Pedals => "手机触控需要先分配手机转向。外设松开应为 0%，数值相反时勾反向。",
             _ => "辅助优先于手柄同号键；轴转按键需按下 % 高于释放 %。"
         };
         var candidates = RoutingDraft.Pins(Work).Where(p => p.Kind == Source.External && p.Supports(Work, role)).ToArray();
@@ -113,6 +114,8 @@ internal sealed partial class MainWindow
         {
             string assigned = Work[role] switch
             {
+                Source.Phone when pedals => "手机触屏油门 → Y 轴     /     手机触屏刹车 → Z 轴",
+                Source.Phone when keys => "手机触屏手刹、升挡、降挡、暂停 → B1 / B2 / B3 / B7",
                 Source.Phone => "手机体感 → X 轴",
                 Source.G7 => "手柄专用体感 → X 轴",
                 Source.Pad when pedals => "手柄 RT → Y 轴     /     手柄 LT → Z 轴",

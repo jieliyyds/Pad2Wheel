@@ -365,6 +365,7 @@ internal sealed partial class MainWindow
                     Row("01","只用手柄","检测到支持体感的手柄时，可选择体感转向，扳机和按键照常用。","pad");
                     Row("02","手柄 + 手机仪表","保留手柄分配；手机选仪表。同一局域网内扫「连接手机仪表」。","phone");
                     Row("03","手机转向 + 手柄油刹","手机选转向，也可兼任仪表。手柄继续管油刹和按键。","link");
+                    Row("04","手机全控驾驶","没有手柄也能玩：选择手机全控，横屏握持。触屏油刹与换挡经电脑的 vJoy 输出。","phone");
                     content.Children.Add(Text("XInput 通道可用按键和扳机，不代表体感受支持。未识别到时，保持设备连接、手柄开机，直接导出诊断；不用另跑 BAT。",12,colors.Muted));
                     if (!engine.Busy) guideFollow=Follow("连接设备  ›",()=>{if(Navigate("home"))OpenHomeConnections();});
                     guideDiagnostic=Follow("查看并导出诊断",ShowInputReport);

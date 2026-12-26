@@ -123,6 +123,7 @@ internal sealed partial class MainWindow
             if (id == ConnectPlan.Custom) { custom = true; dialog.Close(); return; }
             auto = false; pending = null; noImplicit = reselect = false; selected = id;
             if (id == ConnectPlan.Saved) dash = saved.Dashboard == Source.Phone;
+            if (id == ConnectPlan.PhoneFull) dash = true;
             message = ""; picked = Offer(id); Draw();
         }
         void Entry(StackPanel list,string title,string desc,Action click,string automation,bool enabled,bool active=false)
@@ -168,6 +169,7 @@ internal sealed partial class MainWindow
                 Entry(inventory,name,desc,()=>Select(ConnectPlan.Custom),"device-found-external-"+inventory.Children.Count,true);
             if(inventory.Children.Count==0)inventory.Children.Add(Text(loading?"正在读取设备…":"暂未发现已连接的输入设备。手机可在右边选好方案后扫码。",15,colors.Muted));
             if(haveSaved) AddPlan(ConnectPlan.Saved,ConnectionPlan.Detail(saved),"saved");
+            AddPlan(ConnectPlan.PhoneFull,"无需手柄：手机手持 ±90°满舵，触屏油刹、换挡、手刹和暂停。","phone-full");
             if(empty.Receivers.Length>0) AddPlan(ConnectPlan.G7,"手柄体感转向，两侧扳机负责油门和刹车；需核对已支持的体感型号。","g7");
             if(empty.Receivers.Length>0) AddPlan(ConnectPlan.PhoneG7,"手机管转向，使用已核对的专用手柄输入；需核对接收器。","g7phonepad");
             AddPlan(ConnectPlan.PhoneXbox,"这路 XInput 只读取油刹和按键，不读取体感。","xbox");
@@ -276,7 +278,9 @@ internal sealed partial class MainWindow
         if(custom){Navigate("devices");return;}
         if(accepted==null)return;
         if(phoneHost!=null && (phoneHost.Steering!=(accepted.Layout.Steering==Source.Phone) ||
-            Map.Dashboard!=accepted.Layout.Dashboard || (Map.Pedals==Source.None)!=(accepted.Layout.Pedals==Source.None)))
+            Map.Dashboard!=accepted.Layout.Dashboard || (Map.Pedals==Source.None)!=(accepted.Layout.Pedals==Source.None) ||
+            phoneHost.TouchPedals!=accepted.Layout.PhonePedals || phoneHost.TouchButtons!=accepted.Layout.PhoneButtons ||
+            phoneHost.HandheldRange!=(accepted.Layout.PhoneHandheld?GameProfile.PhoneHandheldRange:0)))
         {Banner("当前手机连接的用途与新方案不同。请先关闭手机配对，再启用新方案。");return;}
         homeRunMap=accepted.Layout;
         isolationTicket=accepted.Ticket;

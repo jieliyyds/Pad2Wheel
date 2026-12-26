@@ -14,7 +14,7 @@ using G7Probe;
 
 namespace G7Pro;
 
-internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetry> snapshot, Action<RemoteCenter> dashboardCenter, bool dashboard = true, RaceHub raceHub = null, bool pedalsMapped = false)
+internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetry> snapshot, Action<RemoteCenter> dashboardCenter, bool dashboard = true, RaceHub raceHub = null, bool pedalsMapped = false, bool touchPedals = false, bool touchButtons = false, bool handheld = false)
 {
     internal const int Port = 38671;
     private volatile bool raceEnabled;
@@ -24,7 +24,11 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
     internal string Link => Origin + "/#" + key;
     internal string PairCode { get; } = RandomNumberGenerator.GetInt32(10000000, 100000000).ToString();
     internal string Fingerprint { get; private set; }
-    internal PhoneInput Input { get; } = new();
+    internal PhoneInput Input { get; } = new(steering && touchPedals, steering && touchButtons);
+    internal bool TouchPedals => Input.TouchPedals;
+    internal bool TouchButtons => Input.TouchButtons;
+    internal bool TouchControls => TouchPedals || TouchButtons;
+    internal int HandheldRange => handheld && TouchPedals && TouchButtons ? GameProfile.PhoneHandheldRange : 0;
     internal bool Steering => steering;
     internal LanAdapter Adapter => adapter;
     internal bool HasPaired => Volatile.Read(ref pinUsed) != 0;
@@ -165,6 +169,8 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
         4205 => "手机六轴事件停发",
         4206 => "手机六轴事件积压",
         4207 => "手机未获运动权限",
+        4210 => "手机方向或控制区改变",
+        4211 => "手机触控发送暂停",
         1000 => "手机关闭连接",
         _ => "连接意外中断"
     };
@@ -185,7 +191,7 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
     private static int PeerCause(WebSocket socket)
     {
         int peer = (int)(socket.CloseStatus ?? WebSocketCloseStatus.Empty);
-        return peer is 1000 or >= 4201 and <= 4207 ? peer : 1006;
+        return peer is 1000 or >= 4201 and <= 4207 or 4210 or 4211 ? peer : 1006;
     }
 
     private static bool TransportFailure(Exception e) =>
@@ -253,13 +259,17 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
                 Interlocked.Exchange(ref pinUsed, 1);
                 pairedAt = Stopwatch.GetTimestamp();
                 if (steering) Input.Interrupt();
-                await socket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(new { key, steering, dashboard }),
-                    WebSocketMessageType.Text, true, authDeadline.Token);
+                // A client cannot grant itself a control channel. Only the PC's
+                // selected mapping sets these extra capabilities.
+                var auth = TouchControls
+                    ? JsonSerializer.SerializeToUtf8Bytes(new { key, steering, dashboard, touch = true, touchPedals = TouchPedals, touchButtons = TouchButtons, handheldRange = HandheldRange })
+                    : JsonSerializer.SerializeToUtf8Bytes(new { key, steering, dashboard });
+                await socket.SendAsync(auth, WebSocketMessageType.Text, true, authDeadline.Token);
             }
 
             var feedback = new Feedback { ResumeAfter = pairedAt };
             send = SendDashboard(socket, producerStop.Token, feedback, () => Volatile.Read(ref press));
-            long lastSeq = 0;
+            long lastSeq = 0, lastControlSeq = 0;
             double lastTime = -1, lastAngle = 0;
             long lastCenter = 0, lastEcho = 0, lastId = 0;
             while (socket.State == WebSocketState.Open)
@@ -342,7 +352,7 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
                 if (packet.Length == 2 && packet[1] == 0) continue;
                 if (centerPacket)
                 {
-                    if (!dashboard) continue;
+                    if (!dashboard && !TouchControls) continue;
                     // Accept the previous page's two-field press. New pages correlate
                     // each result and never replay an unacknowledged request.
                     double raw = packet.Length == 2 ? lastId + 1 : packet[2];
@@ -360,6 +370,26 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
                     {
                         lastCenter = now;
                         dashboardCenter(next);
+                    }
+                    continue;
+                }
+                if (packet.Length == 6 && packet[1] == 2)
+                {
+                    // [echo, 2, sequence, gas, brake, keys], a bounded full state.
+                    // Neither these packets nor heartbeats refresh the motion watchdog.
+                    if (!TouchControls || !Integer(packet[2], 1, 9007199254740991L) ||
+                        !Integer(packet[3], 0, 255) || !Integer(packet[4], 0, 255) ||
+                        !Integer(packet[5], 0, PhoneInput.TouchKeyMask) ||
+                        (lastControlSeq >= (long)packet[2]) ||
+                        ((uint)packet[5] & ~PhoneInput.TouchKeyMask) != 0 ||
+                        (!TouchPedals && (packet[3] != 0 || packet[4] != 0)) ||
+                        (!TouchButtons && packet[5] != 0))
+                    { cause = 4107; break; }
+                    lastControlSeq = (long)packet[2];
+                    if (!blocked)
+                    {
+                        token.Token.ThrowIfCancellationRequested();
+                        Input.OfferControls(now, (byte)packet[3], (byte)packet[4], (uint)packet[5]);
                     }
                     continue;
                 }
@@ -453,6 +483,9 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
         _ => "input"
     };
 
+    private static bool Integer(double value, double min, double max) =>
+        double.IsFinite(value) && value == Math.Truncate(value) && value >= min && value <= max;
+
     private async Task SendDashboard(WebSocket socket, CancellationToken token, Feedback feedback, Func<RemoteCenter> latestCenter)
     {
         using var demand = raceHub?.Dashboard();
@@ -473,7 +506,7 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
             if (hold != 0 && echo > Feedback.Millis(hold))
                 Interlocked.CompareExchange(ref feedback.ProbeMs, echo, 0);
             var bytes = hold != 0 ? JsonSerializer.SerializeToUtf8Bytes(new { echo, sync = true }) :
-                !dashboard ? JsonSerializer.SerializeToUtf8Bytes(new { echo, running = view.Running, steeringState = SteeringStatus(view) }) :
+                !dashboard && !TouchControls ? JsonSerializer.SerializeToUtf8Bytes(new { echo, running = view.Running, steeringState = SteeringStatus(view) }) :
                 JsonSerializer.SerializeToUtf8Bytes(new {
                 echo,
                 centerHint = view.CenterHint, centerId = center?.Id, centerState = center?.State,

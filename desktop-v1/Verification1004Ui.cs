@@ -115,6 +115,47 @@ internal static partial class Verification
             if(genericFailure!=null)throw genericFailure;
             Require(genericChecked,"actual WPF generic picker is brand-neutral");
 
+            // No physical receivers or XInput slots. The actual WPF picker
+            // must offer the independent full-phone plan and open the existing
+            // pairing route, without saving over the user's default scheme.
+            window.VerifyPage("home",new Telemetry("未启动"));
+            var noHardware=new HomeInputScan([],[],true,null,false);
+            HomeInputTicket fullTicket=null;Exception fullError=null;int fullTicks=0;
+            bool fullClicked=false;
+            var fullTimer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(30)};
+            fullTimer.Tick+=(_,_) =>
+            {
+                var d=Application.Current.Windows.OfType<Window>().FirstOrDefault(w=>w.IsVisible&&w.Title=="连接设备");
+                if(d==null)return;
+                try
+                {
+                    if(++fullTicks>200)throw new InvalidOperationException("Full phone picker timed out.");
+                    var controls=All(d).OfType<Button>().ToArray();
+                    Button Find(string id)=>controls.SingleOrDefault(b=>AutomationProperties.GetAutomationId(b)==id);
+                    if(fullClicked||Find("home-connect-refresh")?.IsEnabled!=true)return;
+                    var full=Find("home-connect-phone-full");var start=Find("home-connect-start");
+                    Require(full?.IsEnabled==true && Find("home-connect-phone")?.IsEnabled==true &&
+                        Find("home-connect-xbox")?.IsEnabled==false&&!start.IsEnabled,
+                        "with no controller, full mode and legacy steering-only remain distinct choices");
+                    full.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    start=All(d).OfType<Button>().Single(b=>AutomationProperties.GetAutomationId(b)=="home-connect-start");
+                    Require(start.IsEnabled&&Equals(start.Content,"扫码配对"),
+                        "explicit full mobile plan enters QR pairing, not XInput/admin");
+                    fullClicked=true;fullTimer.Stop();
+                    start.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                }
+                catch(Exception error){fullError=error;fullTimer.Stop();d.Close();}
+            };
+            fullTimer.Start();
+            window.VerifyHomeConnections(_=>noHardware,selected=>fullTicket=selected);
+            fullTimer.Stop();
+            if(fullError!=null)throw fullError;
+            Require(fullClicked&&fullTicket?.Kind==HomeInputKind.Phone&&
+                window.LastConnectionMapForTest is {PhonePedals:true,PhoneButtons:true,UsesPad:false,Steering:Source.Phone,Dashboard:Source.Phone}&&
+                store.Devices==DeviceMap.Default&&!File.Exists(Path.Combine(store.Root,"devices.json")),
+                "actual no-device picker opens full-phone pairing without replacing saved mapping");
+
+
             // Actual WPF capture dialog with synthetic samples. No native reads,
             // no game or output service, writes go only into a fresh temp profile.
             int frame=0;var frames=G7InputCapture.FixtureFrames();
@@ -139,7 +180,7 @@ internal static partial class Verification
             Require(!window.ShowG7Capture(true,Read,(_,_,_,_)=>throw new InvalidOperationException("Cancelled wizard saved")) &&
                 File.ReadAllBytes(Path.Combine(root,"g7-1004-input-map.json")).SequenceEqual(prior),
                 "cancelled capture does not modify prior mapping or start output");
-            File.WriteAllText(report,"PASS: actual home picker, same-root 1004 GameInput fallback, missing proof refused, route-change reselection, UAC hint, full WPF LT/RT/dual/buttons capture, restart persistence and cancellation. Synthetic samples only; no hardware or output.");
+            File.WriteAllText(report,"PASS: actual home picker, same-root 1004 GameInput fallback, missing proof refused, route-change reselection, UAC hint, no-device full-phone QR route (without persisted config overwrite), full WPF LT/RT/dual/buttons capture, restart persistence and cancellation. Synthetic samples only; no hardware or output.");
             return 0;
         }
         catch(Exception ex){File.WriteAllText(report,"FAIL: "+ex);return 1;}

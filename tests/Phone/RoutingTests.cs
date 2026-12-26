@@ -76,7 +76,11 @@ internal static partial class Verification
             Reject(()=>d.Stage(d.Connect(P("gas"),Role.Pedals,2)),"duplicate axis");
             Reject(()=>d.Stage(d.Connect(P("one"),Role.Steering)),"button steering");
             Reject(()=>d.Stage(d.Connect(P("brake"),Role.Dashboard)),"USB dashboard");
-            Reject(()=>d.Stage(d.Connect(phone,Role.Pedals,1)),"phone pedals");
+            Reject(()=>new RoutingDraft(original).Connect(phone,Role.Pedals,1),"phone pedals require phone steering");
+            var touchDraft=new RoutingDraft(d.Value);
+            var changedToPhone=touchDraft.Connect(phone,Role.Pedals,1);
+            Require(changedToPhone.Valid && changedToPhone.PhonePedals && changedToPhone.Hardware.Routes.All(r=>r.Role!=Role.Pedals),
+                "phone touch replaces both pedal sockets without inventing external routes");
             Reject(()=>d.Stage(d.Connect(new Pin(Source.External,"ghost","ghost",true),Role.Steering)),"spoofed device");
             d.Diagram=false;
             d.Stage(d.Connect(P("slider"),Role.Pedals,2));

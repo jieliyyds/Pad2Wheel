@@ -192,7 +192,7 @@ internal sealed partial class MainWindow
             Add(stage, effects, 21, 130, 1003, 414);
             Grow(effects);
         }
-        gauge = new Gauge(colors) { Range = Current.Range };
+        gauge = new Gauge(colors) { Range = Map.PhoneHandheld ? GameProfile.PhoneHandheldRange : Current.Range };
         Add(stage, gauge, 324.5, 147, 396, 396);
         cockpitCeremony=new MotionInk();
         Add(stage,cockpitCeremony,264.5,115,516,460);

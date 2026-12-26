@@ -19,6 +19,11 @@ internal sealed record ChannelSetup(
     internal const string G7ProMotion = "g7pro-imu";
     internal const string XInputTriggers = "xinput-triggers";
     internal const string XInputButtons = "xinput-buttons";
+    internal const string PhoneTouchPedals = "phone-touch-pedals";
+    internal const string PhoneTouchButtons = "phone-touch-buttons";
+    internal bool UsesPhoneControls => Pedals == PhoneTouchPedals || Buttons == PhoneTouchButtons;
+    internal bool PhoneHandheld => Steering == PhoneMotion && Pedals == PhoneTouchPedals && Buttons == PhoneTouchButtons &&
+        (Rig == null || Rig.Routes.Length == 0);
     internal static readonly ChannelSetup Default = new();
 }
 
@@ -105,6 +110,26 @@ internal static class Channels
         public void Open() { }
         public ButtonReading Read(long now) => new(true, false, 0);
     }
+    private sealed class TouchPedals(PhoneInput input) : IPedalSource
+    {
+        public string Name => "手机触控油刹";
+        public void Open() { }
+        public PedalReading Read(long now)
+        {
+            var (connected, pad) = input.ReadControls(now);
+            return new(connected, false, pad.Throttle, pad.Brake);
+        }
+    }
+    private sealed class TouchKeys(PhoneInput input) : IButtonSource
+    {
+        public string Name => "手机触控按键";
+        public void Open() { }
+        public ButtonReading Read(long now)
+        {
+            var (connected, pad) = input.ReadControls(now);
+            return new(connected, false, pad.Buttons);
+        }
+    }
     internal static (IMotionSource Motion, InputMixer Mixer) Create(ChannelSetup setup, bool wireless, XInputPad testPad = null, Func<Port,LiveProvider> factory = null,
         CancellationToken openCancellation = default)
     {
@@ -127,17 +152,23 @@ internal static class Channels
         if (setup.HomeInput is { Kind: HomeInputKind.Xbox } && setup.Steering != ChannelSetup.PhoneMotion && !(custom && externalSteers))
             throw new UserIssue("普通 Xbox 手柄仅可搭配手机作为油刹来源。未启动。");
         XInputPad SharedPad() => pad ??= new XInputPad(wireless ? g7 : null, setup.HomeInput);
+        if (setup.UsesPhoneControls && (setup.Steering != ChannelSetup.PhoneMotion || externalSteers ||
+            setup.Phone == null || setup.Phone.TouchPedals != (setup.Pedals == ChannelSetup.PhoneTouchPedals) ||
+            setup.Phone.TouchButtons != (setup.Buttons == ChannelSetup.PhoneTouchButtons)))
+            throw new UserIssue("手机触控与本次配对权限不一致，请关闭配对后重新连接。");
 
         IPedalSource pedals = setup.Pedals switch
         {
             ChannelSetup.Off => new NoPedals(),
             ChannelSetup.XInputTriggers => SharedPad().Triggers,
+            ChannelSetup.PhoneTouchPedals => new TouchPedals(setup.Phone),
             _ => throw new UserIssue($"不认识的踏板来源：{setup.Pedals}。")
         };
         IButtonSource buttons = setup.Buttons switch
         {
             ChannelSetup.Off => new NoButtons(),
             ChannelSetup.XInputButtons => SharedPad().Keys,
+            ChannelSetup.PhoneTouchButtons => new TouchKeys(setup.Phone),
             _ => throw new UserIssue($"不认识的按键来源：{setup.Buttons}。")
         };
         var bus = setup.Rig == null ? null : new ExtensionBus(setup.Rig, setup.Rig.Triggers ? SharedPad() : null, factory);
@@ -147,7 +178,7 @@ internal static class Channels
             ChannelSetup.G7ProMotion => g7 ?? new G7ProMotionSource(wireless),
             _ => throw new UserIssue($"不认识的转向来源：{setup.Steering}。")
         };
-        return (motion, new InputMixer(pedals, buttons, bus, pedals is NoPedals && buttons is NoButtons && setup.Rig?.Triggers != true ? null : pad));
+        return (motion, new InputMixer(pedals, buttons, bus, setup.Pedals == ChannelSetup.XInputTriggers || setup.Buttons == ChannelSetup.XInputButtons || setup.Rig?.Triggers == true ? pad : null));
     }
 }
 

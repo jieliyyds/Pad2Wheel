@@ -59,6 +59,7 @@ namespace G7Pro
                 return;
             }
             if (args is ["--phone-wss-race"]) { await TestWssRace(); return; }
+            if (args is ["--phone-full-controls"]) { TestPhoneControls([]); await TestFullPhoneWss(); return; }
             if (args is ["--phone-steering-only"])
             {
                 List<string> phoneProof = [];
@@ -115,6 +116,7 @@ namespace G7Pro
             await Handshake(true);
             await Handshake(false);
             await Handshake(true, false);
+            await TestFullPhoneWss();
             Console.WriteLine("PASS: HTTPS, WSS, same-origin, pairing, replay/timeout, steering and independent dashboard.");
         }
 

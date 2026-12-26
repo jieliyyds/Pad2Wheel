@@ -104,6 +104,75 @@ margin-top:calc(2.2 * var(--u));border-radius:calc(2.2 * var(--u));z-index:1}
  footer{font-size:3.3vw;bottom:max(4vh,env(safe-area-inset-bottom))}#feed{max-width:46vw}
 }
 @media (orientation:portrait) and (min-aspect-ratio: 3/5){:root{--u:.64vh}#dial{top:-6vh}#pedals{bottom:10vh}.pedal{gap:1vh}.pedal output{font-size:5vh}.track{height:2vh}.pedal label{font-size:2vh}header{top:3vh}footer{bottom:2vh;font-size:2vh}}
+
+/* The full-phone controller is a separate, fixed physical control surface.
+   Preserve the three legacy cockpit layouts and do not rotate the controls. */
+html.touch-driving,html.touch-driving body{overflow:hidden;overscroll-behavior:none}
+#touch-cockpit{
+ position:fixed;inset:0;overflow:hidden;display:grid;grid-template-rows:auto minmax(0,1fr);gap:clamp(8px,2vh,14px);
+ padding:max(9px,calc(env(safe-area-inset-top) + 7px)) max(12px,calc(env(safe-area-inset-right) + 10px))
+ max(9px,calc(env(safe-area-inset-bottom) + 7px)) max(12px,calc(env(safe-area-inset-left) + 10px));
+ background:radial-gradient(ellipse at 50% 22%,#25343b 0,#10181d 47%,#080c10 94%);isolation:isolate;
+ touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none
+}
+#touch-cockpit button{touch-action:none;min-height:44px;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#touch-top{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;min-height:44px}
+#touch-top .logo{font-size:clamp(15px,2.7vw,22px)}
+#touch-badge{margin-left:auto;color:#91a0a8;font:bold 11px/1.1 Arial,system-ui,sans-serif;letter-spacing:.05em;white-space:nowrap}
+#touch-badge:before{content:"";display:inline-block;width:7px;height:7px;margin-right:6px;border-radius:50%;background:currentColor;vertical-align:1px}
+#touch-cockpit[data-ready=true] #touch-badge{color:var(--acid)}
+#touch-style,#touch-center{background:#1c272c;border:1px solid #49575d;color:var(--ice);padding:0 10px;font-size:12px;white-space:nowrap}
+#touch-style[aria-pressed=true]{border-color:var(--acid);color:var(--acid)}
+#touch-center{min-width:62px}
+#touch-center:disabled{opacity:.48;cursor:default}
+#touch-drivegrid{display:grid;grid-template-columns:minmax(78px,1fr) minmax(156px,1.6fr) minmax(78px,1fr);gap:clamp(8px,2vw,20px);min-height:0;min-width:0}
+.touch-pedal{position:relative;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:6px;overflow:hidden;
+ border:1px solid #49575d;border-radius:15px;padding:10px;background:linear-gradient(160deg,#263139,#162027 70%);
+ --pedal-color:var(--brake);color:var(--ice);min-width:0;touch-action:none}
+#touch-gas{--pedal-color:var(--acid)}
+.touch-pedal[data-down=true]{border-color:var(--pedal-color);background:linear-gradient(160deg,#29383b,#182126 85%)}
+.touch-pedal[data-disabled=true]{opacity:.46;pointer-events:none}
+.touch-pedal:focus-visible{outline:2px solid white;outline-offset:-2px}
+.touch-pedal-title{display:flex;justify-content:space-between;align-items:baseline;font-size:clamp(15px,2.55vw,22px);font-weight:850;white-space:nowrap}
+.touch-pedal-title small{font-size:10px;font-weight:700;color:var(--pedal-color);letter-spacing:.08em}
+.touch-pedal-meter{position:relative;min-height:40px;overflow:hidden;border:1px solid #47545a;border-radius:7px;background:#11191d}
+.touch-pedal-fill{position:absolute;inset:0;background:var(--pedal-color);transform:scaleY(0);transform-origin:bottom;opacity:.78;pointer-events:none}
+.touch-pedal-meter:after{position:absolute;inset:0;content:"";pointer-events:none;background:repeating-linear-gradient(0deg,transparent 0 8.5%,#10191ccc 8.5% 10%)}
+.touch-pedal-hint{position:absolute;inset:0;display:grid;place-items:center;z-index:1;font-size:12px;font-weight:850;color:#e7eff1;text-shadow:0 1px 4px #000;pointer-events:none}
+.touch-pedal-readoff{font:italic 900 clamp(28px,6vh,48px)/.88 Arial,sans-serif;letter-spacing:-.07em;text-align:center;min-height:30px}
+.touch-pedal-readoff:after{content:"%";font-size:.48em;color:#aab6ba;padding-left:3px}
+#touch-middle{display:grid;grid-template-rows:minmax(0,1fr) auto auto;min-width:0;min-height:0;gap:6px}
+#touch-aim{min-height:0;display:grid;align-content:center;gap:4px;text-align:center}
+#touch-angle-line{display:flex;align-items:baseline;justify-content:center;gap:7px;min-width:0;flex-wrap:wrap}
+#touch-range{font-size:10px;color:#a8b8bd;white-space:nowrap}
+#touch-angle{font:italic 800 clamp(25px,7.4vh,56px)/1 Arial,sans-serif;letter-spacing:-.05em;color:#edf3f5;white-space:nowrap}
+#touch-rail{height:9px;border-radius:3px;position:relative;background:#354249;margin:0 4px}
+#touch-rail::before{content:"";position:absolute;width:2px;top:-3px;bottom:-3px;left:50%;background:#7a8b93}
+#touch-needle{position:absolute;top:-2px;width:8px;height:13px;border-radius:3px;left:50%;transform:translateX(-50%);background:var(--acid);box-shadow:0 0 8px #d4fa5870}
+#touch-rail[data-known=false] #touch-needle{display:none}
+#touch-status{font-size:11px;color:#b9c7cc;line-height:1.25;text-wrap:balance;min-height:1em;max-height:2.5em;overflow:hidden}
+#touch-diag{color:#91a0a8;font-size:11px;white-space:nowrap;text-align:center}
+#touch-keys{display:grid;grid-template-columns:repeat(2,minmax(44px,1fr));gap:6px}
+.touch-key{background:#232e35;color:var(--ice);border:1px solid #4d5b62;border-radius:9px;min-width:44px;padding:0 4px;font-size:13px;line-height:1.15;display:flex;align-items:center;justify-content:center;gap:5px}
+.touch-key strong{font-size:21px;line-height:1;color:var(--acid)}
+.touch-key small{font-size:10px;color:#9eabb0}
+.touch-key[data-down=true]{border-color:var(--acid);background:#3b4a33;color:#eaf3df}
+.touch-key:disabled{opacity:.45;cursor:default}
+#touch-rotate{display:none}
+@media (orientation:portrait),(max-width:440px){
+ #touch-cockpit{grid-template-rows:auto minmax(0,1fr)}
+ #touch-drivegrid{display:none}
+ #touch-style,#touch-center{display:none}
+ #touch-rotate{display:grid;place-content:center;text-align:center;gap:16px;padding:12px}
+ #touch-rotate .rotate-symbol{font:bold 50px/1 Arial,sans-serif;color:var(--acid)}
+ #touch-rotate strong{font-size:21px}#touch-rotate p{margin:0;color:var(--mute);line-height:1.5}
+}
+@media (orientation:landscape) and (max-height:292px){
+ #touch-cockpit{gap:5px;padding-top:max(5px,env(safe-area-inset-top));padding-bottom:max(5px,env(safe-area-inset-bottom))}
+ #touch-middle{gap:4px}#touch-aim{gap:2px}#touch-keys{gap:4px}.touch-pedal{padding:7px}
+}
+@media(max-width:595px){.touch-pedal-title small,.touch-key small{display:none}#touch-drivegrid{gap:8px}}
+@media(forced-colors:active){.touch-pedal[data-down=true],.touch-key[data-down=true]{outline:2px solid Highlight;outline-offset:-3px}}
 </style>
 <section id="join"><h1 class="logo">PAD<b>2</b>WHEEL</h1><p id="guide">请关闭系统自动旋转，固定手机，屏幕朝向驾驶员。<br>转向需允许访问运动传感器。</p>
 <input id="pin" type="text" inputmode="numeric" maxlength="8" autocomplete="off" placeholder="电脑上的配对码"><button id="connect">连接电脑</button>
@@ -131,6 +200,41 @@ margin-top:calc(2.2 * var(--u));border-radius:calc(2.2 * var(--u));z-index:1}
 </section>
 <footer><span id="stats">— Hz · — ms</span><span id="feed">暂无游戏数据</span></footer>
 </section>
+
+<section id="touch-cockpit" hidden aria-label="手机全控驾驶" data-ready="false">
+ <div id="touch-top">
+   <span class="logo">PAD<b>2</b>WHEEL</span><span id="touch-badge">未就绪</span>
+   <button type="button" id="touch-style" aria-pressed="false" title="切换触控踏板为滑动模拟或按压全量">按压</button>
+   <button type="button" id="touch-center" disabled>回中</button>
+ </div>
+ <div id="touch-drivegrid">
+   <div id="touch-brake" class="touch-pedal" role="button" aria-label="刹车" aria-disabled="true" data-disabled="true" data-down="false">
+     <div class="touch-pedal-title">刹车 <small>BRK</small></div>
+     <div class="touch-pedal-meter"><i id="touch-brake-fill" class="touch-pedal-fill"></i><span class="touch-pedal-hint">按住</span></div>
+     <output id="touch-brake-value" class="touch-pedal-readoff">0</output>
+   </div>
+   <div id="touch-middle">
+     <div id="touch-aim">
+       <div id="touch-angle-line"><span id="touch-angle">—</span><small id="touch-range" hidden>手持 ±90° 满舵</small></div>
+       <div id="touch-rail" data-known="false"><i id="touch-needle"></i></div>
+       <span id="touch-status" role="status">正在同步 · 先摆正手机</span>
+     </div>
+     <div id="touch-keys" aria-label="驾驶按键">
+       <button type="button" class="touch-key" id="touch-shift-up" disabled><strong>+</strong> 升挡 <small>B2</small></button>
+       <button type="button" class="touch-key" id="touch-shift-down" disabled><strong>−</strong> 降挡 <small>B3</small></button>
+       <button type="button" class="touch-key" id="touch-handbrake" disabled>手刹 <small>B1</small></button>
+       <button type="button" class="touch-key" id="touch-menu" disabled>菜单 <small>B7</small></button>
+     </div>
+     <span id="touch-diag">— Hz · — ms</span>
+   </div>
+   <div id="touch-gas" class="touch-pedal" role="button" aria-label="油门" aria-disabled="true" data-disabled="true" data-down="false">
+     <div class="touch-pedal-title">油门 <small>THR</small></div>
+     <div class="touch-pedal-meter"><i id="touch-gas-fill" class="touch-pedal-fill"></i><span class="touch-pedal-hint">按住</span></div>
+     <output id="touch-gas-value" class="touch-pedal-readoff">0</output>
+   </div>
+ </div>
+ <div id="touch-rotate"><span class="rotate-symbol" aria-hidden="true">↻</span><strong>请横持手机</strong><p>像握方向盘一样握住手机。<br>横屏后摆正、回中，再触控油门和刹车。</p></div>
+</section>
 <dialog id="effect-picker" aria-labelledby="effect-title" aria-describedby="effect-help">
 <div class="picker-title"><h2 id="effect-title">仪表动效</h2><p id="effect-help">点缩略图播放模拟预览，点名称选择。应用后才切换背景。</p></div>
 <div id="effect-options"></div>
@@ -155,6 +259,7 @@ $('upright').onchange=()=>{
   updateLevel();
 };
 let token=location.hash.slice(1), ws=null, active=false, steering=false, dashboard=true, echo=0, last=0, seq=0, angle=0, rate=0, wake=null, timer=0, lastMotion=0, lastStatus=0;
+let touch=false,touchPedals=false,touchButtons=false,touchHandheldRange=0;
 if(token){history.replaceState(null,'',location.pathname);$('pin').hidden=true}
 // BEGIN EFFECT CONTRACT (also exercised from Node without the rest of the page)
 const effectKey=id=>id==='warp'||id==='off'?id:'classic';
@@ -206,7 +311,7 @@ const fxStars=(()=>{
   let n=2319;const r=()=>{n=(Math.imul(n,1664525)+1013904223)>>>0;return (n>>>8)/16777216};
   return Array.from({length:27},()=>{const a=r()*Math.PI*2,d=.35+.95*r();return [Math.cos(a)*d,Math.sin(a)*d,r(),.5+1.25*r()]});
 })();
-function fxOn(){return active && dashboard && !effectPicker.open && !document.hidden && !reduceFx?.matches && !forcedFx?.matches && fxChoice==='warp'}
+function fxOn(){return active && dashboard && !touch && !effectPicker.open && !document.hidden && !reduceFx?.matches && !forcedFx?.matches && fxChoice==='warp'}
 function stopEffects(paint=false){
   if(fxFrame)cancelAnimationFrame(fxFrame);
   fxFrame=fxDraw=fxMode=0;fxFlow=effectStep({},effectInput(null),0);
@@ -386,10 +491,272 @@ $('effect-apply').onclick=()=>{
 };
 effectPicker.addEventListener('cancel',event=>{event.preventDefault();dismissEffectPicker()});
 for(const mq of [reduceFx,forcedFx])mq?.addEventListener?.('change',()=>{stopEffects(true);motionOptions()});
-window.addEventListener('blur',()=>stopDemo());
-window.addEventListener('resize',()=>{fxSizeDirty=true;if(fxOn()&&!fxFrame){fxDirty=true;fxFrame=requestAnimationFrame(renderEffects)}});
+window.addEventListener('blur',()=>{
+  stopDemo();
+  if(touch&&active)reset('手机失去焦点，触控已停止。请重新连接并回中。',4201);
+});
+window.addEventListener('resize',()=>{
+  fxSizeDirty=true;if(fxOn()&&!fxFrame){fxDirty=true;fxFrame=requestAnimationFrame(renderEffects)}
+  resizeTouch();
+});
+
+
+// BEGIN TOUCH CONTROL CONTRACT
+// Independent full-state lease: a lost change can never leave an indefinitely
+// latched edge. The host independently applies its 250 ms freshness watchdog.
+const TOUCH_KEYS={'touch-shift-up':2,'touch-shift-down':4,'touch-handbrake':1,'touch-menu':64};
+const TOUCH_MASK=0x47,TOUCH_PULSE_MS=60;
+let touchSeq=0,touchTimer=0,touchPulseTimer=0,touchReady=false,touchWasLive=false;
+let touchWidth=0,touchHeight=0,touchAnalog=false,touchInitialSent=false;
+let touchContacts=new Map(),touchPulses=new Map();
+const touchLandscape=()=>innerWidth>innerHeight && innerWidth>440;
+function touchPermitted(kind){
+  return touch && active && touchReady && !syncSince && touchLandscape() &&
+    !document.hidden && performance.now()-lastStatus<250 &&
+    (kind==='key'?touchButtons:touchPedals);
+}
+function touchValues(now=performance.now()){
+  let gas=0,brake=0,keys=0;
+  for(const p of touchContacts.values()){
+    if(p.kind==='gas')gas=p.value;
+    if(p.kind==='brake')brake=p.value;
+    if(p.kind==='key')keys|=p.mask;
+  }
+  for(const [mask,deadline] of touchPulses)if(deadline>now)keys|=mask;
+  return {gas,brake,keys:keys&TOUCH_MASK};
+}
+function touchRender(values=touchValues()){
+  if(!touch)return;
+  for(const n of ['brake','gas']){
+    const v=values[n],box=$('touch-'+n);
+    $(box.id+'-value').textContent=String(Math.round(v*100/255));
+    $(box.id+'-fill').style.transform='scaleY('+(v/255)+')';
+    box.dataset.down=Array.from(touchContacts.values()).some(p=>p.kind===n)?'true':'false';
+    const enabled=touchPermitted(n);
+    box.dataset.disabled=String(!enabled);box.setAttribute('aria-disabled',String(!enabled));
+  }
+  for(const [id,mask] of Object.entries(TOUCH_KEYS)){
+    const b=$(id);b.disabled=!touchPermitted('key');b.dataset.down=String((values.keys&mask)!==0);
+    b.setAttribute('aria-pressed',b.dataset.down);
+  }
+  $('touch-cockpit').dataset.ready=String(touchReady&&touchLandscape());
+  $('touch-center').textContent=$('center').textContent;
+  $('touch-center').disabled=$('center').disabled || !!(values.gas||values.brake||values.keys) || !touchLandscape();
+  $('touch-badge').textContent=touchReady&&touchLandscape()?(touchWasLive?'输出中':'已就绪'):'未就绪';
+}
+function touchDropContacts(){
+  const contacts=Array.from(touchContacts.values());
+  touchContacts.clear();touchPulses.clear();
+  if(touchPulseTimer)clearTimeout(touchPulseTimer);
+  touchPulseTimer=0;
+  for(const p of contacts){
+    try {if(p.target.hasPointerCapture?.(p.id))p.target.releasePointerCapture(p.id)}catch{}
+  }
+}
+function touchSend(snapshot){
+  if(!touch||!active||!echo||!ws)return false;
+  // Do not change the sequence for a frame we did not send. Never retry an
+  // old press. A blocked/throwing send is fatal to a touch-control lease.
+  const id=touchSeq+1;
+  try {
+    if(!Number.isSafeInteger(id)||!send([echo,2,id,snapshot.gas,snapshot.brake,snapshot.keys]))return false;
+  }catch{return false}
+  touchSeq=id;touchInitialSent=true;return true;
+}
+function touchFail(){
+  if(!touch||!active)return;
+  touchReady=false;touchDropContacts();touchRender();
+  reset('触控连接中断 · 已停止发送。请重新连接并回中。',4211);
+}
+function touchSendCurrent(){
+  if(!touch||!active||!echo)return;
+  if(!touchReady||syncSince||document.hidden||!touchLandscape()||performance.now()-lastStatus>=250){
+    touchReady=false;touchDropContacts();
+  }
+  let values=touchValues();
+  if(!touchSend(values)){touchFail();return}
+  touchRender(values);
+}
+function clearTouchInput(sendZero=true,disarm=true){
+  if(!touch)return;
+  if(disarm)touchReady=false;
+  touchDropContacts();
+  // A synchronous zero frame precedes a reset when the socket can still
+  // accept data; otherwise the connection is closed rather than holding input.
+  if(sendZero&&active&&echo&&!touchSend({gas:0,brake:0,keys:0})){
+    touchFail();return;
+  }
+  touchRender();
+}
+function stopTouch(){
+  if(!touch)return;
+  if(touchTimer)clearInterval(touchTimer);
+  touchTimer=0;touchReady=false;touchDropContacts();
+  // Reset always closes the socket; attempt release without recursive reset.
+  if(active&&echo)touchSend({gas:0,brake:0,keys:0});
+  touchSeq=0;touchInitialSent=false;touchWasLive=false;
+  $('touch-cockpit').hidden=true;document.documentElement.classList.remove('touch-driving');
+  touch=false;touchPedals=false;touchButtons=false;touchHandheldRange=0;
+}
+function setTouchStyle(analog){
+  touchAnalog=analog;$('touch-style').textContent=analog?'滑动':'按压';
+  $('touch-style').setAttribute('aria-pressed',String(analog));
+  $('touch-style').title=analog?'滑动模拟：向上加力，松开归零':'按压：按住满量，松开归零';
+  for(const n of ['gas','brake'])$('touch-'+n).querySelector('.touch-pedal-hint').textContent=analog?'上滑加力':'按住';
+}
+function startTouch(){
+  if(!touch)return;
+  touchSeq=0;touchInitialSent=false;touchReady=false;touchWasLive=false;
+  touchWidth=innerWidth;touchHeight=innerHeight;touchDropContacts();
+  $('touch-cockpit').hidden=false;document.documentElement.classList.add('touch-driving');
+  $('touch-style').hidden=!touchPedals;$('touch-range').hidden=touchHandheldRange!==180;
+  $('touch-gas').style.visibility=$('touch-brake').style.visibility=touchPedals?'visible':'hidden';
+  $('touch-keys').hidden=!touchButtons;
+  $('touch-angle').textContent='—';$('touch-status').textContent='正在同步 · 先摆正手机';
+  $('touch-rail').dataset.known='false';$('touch-diag').textContent='— Hz · — ms';
+  setTouchStyle(false);touchRender();
+  touchTimer=setInterval(()=>touchSendCurrent(),50);
+}
+function resizeTouch(){
+  if(!touch||!active)return;
+  const w=innerWidth,h=innerHeight;
+  const changed=(touchWidth>touchHeight)!==(w>h) || Math.abs(w-touchWidth)>24 || Math.abs(h-touchHeight)>24;
+  if(!changed)return;
+  const wasReady=touchReady||touchContacts.size>0||touchPulses.size>0;
+  touchWidth=w;touchHeight=h;
+  if(wasReady){
+    reset('屏幕方向或尺寸变化，触控已停止。请横持手机、重新连接并回中。',4210);return;
+  }
+  clearTouchInput();
+}
+function touchStatus(m){
+  if(!touch||!active)return;
+  const live=m.live===true,drop=touchWasLive&&!live;
+  const allowed=m.ready===true&&m.fresh===true&&m.stage===4&&m.running!==false&&!syncSince&&!document.hidden;
+  const next=allowed&&touchLandscape();
+  if(drop||(touchReady&&!next)){
+    clearTouchInput();if(!active||!touch)return;
+  }
+  touchWasLive=live;touchReady=next;
+  // Establish the lease with an explicit, zero full snapshot. No phone
+  // controls are tappable before the authenticated status/echo handoff.
+  if(!touchInitialSent&&!touchSend({gas:0,brake:0,keys:0})){touchFail();return}
+  touchRender();
+}
+function updateTouchDisplay(m,pose){
+  if(!touch)return;
+  const v=Number.isFinite(pose)?pose:null;
+  $('touch-angle').textContent=v==null?'—':v.toFixed(1)+'°';
+  $('touch-rail').dataset.known=String(v!=null);
+  if(v!=null){const half=touchHandheldRange===180?90:450;$('touch-needle').style.left=(50+50*Math.max(-1,Math.min(1,v/half)))+'%';}
+  let status=$('msg').textContent;
+  if(!touchLandscape())status='请横持手机';
+  else if(!m.fresh&&!pending)status=m.running===false?'请在电脑首页启动':'等待传感器 · 请停稳';
+  else if(m.ready===true&&m.stage===4&&!pending&&!(notice&&performance.now()<showUntil))status=m.live?'转向及触控已就绪':'已就绪 · 可在游戏中绑定';
+  $('touch-status').textContent=status;
+  const race=m.race;
+  const realTelemetry=dashboard&&race?.state==='live'&&[race.kmh,race.rpm,race.limit,race.gear].every(Number.isFinite)&&
+    race.kmh>=0&&race.rpm>=0&&race.limit>0&&Number.isInteger(race.gear)&&race.gear>=0&&race.gear<=11;
+  $('touch-diag').textContent=realTelemetry?(Math.round(race.kmh)+' KM/H · '+(race.gear===0?'R':race.gear===11?'N':race.gear)+' 档'):$('stats').textContent;
+  touchRender();
+}
+function touchPedalValue(e,p){
+  if(!touchAnalog)return 255;
+  const r=p.target.querySelector('.touch-pedal-meter').getBoundingClientRect();
+  return Math.max(0,Math.min(255,Math.round(255*(r.bottom-e.clientY)/Math.max(1,r.height))));
+}
+function touchDown(e,kind,target,mask=0){
+  if(!touchPermitted(kind))return;
+  if(e.pointerType==='mouse'&&e.button!==0)return;
+  if(!Number.isInteger(e.pointerId)||touchContacts.has(e.pointerId))return;
+  if(Array.from(touchContacts.values()).some(p=>p.target===target))return;
+  if(kind==='key'&&touchPulses.has(mask))return;
+  e.preventDefault();
+  const p={id:e.pointerId,kind,target,mask,start:performance.now(),value:0};
+  if(kind!=='key')p.value=touchPedalValue(e,p);
+  touchContacts.set(p.id,p);
+  try{
+    target.setPointerCapture(e.pointerId);
+    if(e.isTrusted===true&&!target.hasPointerCapture(e.pointerId)){
+      clearTouchInput();return;
+    }
+  }catch{
+    // A real finger with no capture must never latch indefinitely. Test
+    // synthetic events can lack native capture; window handlers still verify.
+    if(e.isTrusted===true){clearTouchInput();return}
+  }
+  touchSendCurrent();
+}
+function touchMove(e){
+  const p=touchContacts.get(e.pointerId);
+  if(!p)return;
+  if(!touchPermitted(p.kind)){clearTouchInput();return}
+  e.preventDefault();
+  if(p.kind==='key'){
+    const r=p.target.getBoundingClientRect();
+    if(e.clientX<r.left-20||e.clientX>r.right+20||e.clientY<r.top-20||e.clientY>r.bottom+20){
+      // Deliberately leaving a button is a release, not a second button.
+      touchContacts.delete(p.id);touchSendCurrent();
+    }
+  }else{
+    const v=touchPedalValue(e,p);
+    if(v!==p.value){p.value=v;touchSendCurrent()}
+  }
+}
+function touchPulseSchedule(){
+  if(touchPulseTimer)clearTimeout(touchPulseTimer);
+  touchPulseTimer=0;if(!touchPulses.size)return;
+  const wait=Math.max(0,Math.min(...touchPulses.values())-performance.now());
+  touchPulseTimer=setTimeout(()=>{
+    touchPulseTimer=0;const now=performance.now();
+    for(const [mask,deadline] of touchPulses)if(deadline<=now)touchPulses.delete(mask);
+    touchSendCurrent();touchPulseSchedule();
+  },wait);
+}
+function touchRelease(e){
+  const p=touchContacts.get(e.pointerId);
+  if(!p)return;
+  e.preventDefault();touchContacts.delete(p.id);
+  if(p.kind==='key'&&touchPermitted('key')){
+    const deadline=p.start+TOUCH_PULSE_MS;
+    if(deadline>performance.now()){touchPulses.set(p.mask,deadline);touchPulseSchedule()}
+  }
+  touchSendCurrent();
+}
+function touchCancel(e){
+  if(!touchContacts.has(e.pointerId))return;
+  // One lost contact may accompany a browser-wide gesture; release every axis
+  // and button (including a pulse), not just the cancelled pointer.
+  clearTouchInput();
+}
+for(const n of ['brake','gas']){
+  const target=$('touch-'+n);
+  target.addEventListener('pointerdown',e=>touchDown(e,n,target),{passive:false});
+  target.addEventListener('lostpointercapture',touchCancel);
+}
+for(const [id,mask] of Object.entries(TOUCH_KEYS)){
+  const target=$(id);
+  target.addEventListener('pointerdown',e=>touchDown(e,'key',target,mask),{passive:false});
+  target.addEventListener('lostpointercapture',touchCancel);
+}
+window.addEventListener('pointermove',touchMove,{passive:false});
+window.addEventListener('pointerup',touchRelease,{passive:false});
+window.addEventListener('pointercancel',touchCancel,{passive:false});
+$('touch-cockpit').addEventListener('contextmenu',e=>e.preventDefault());
+$('touch-style').onclick=()=>{
+  if(!touch||!active||!touchPedals)return;
+  clearTouchInput();if(!active||!touch)return;
+  setTouchStyle(!touchAnalog);touchRender();
+};
+$('touch-center').onclick=()=>{
+  if(!touch||!active||$('touch-center').disabled)return;
+  clearTouchInput();if(!active||!touch)return;
+  $('center').onclick();touchRender();
+};
+// END TOUCH CONTROL CONTRACT
 
 function reset(reason,code=1000){
+  stopTouch();
   resetPress();poseAngle=null;
   active=false; dismissEffectPicker(); fxState=effectInput(null);stopEffects(); echo=0; last=0; seq=0; angle=0; lastMotion=0; clearInterval(timer);
   window.removeEventListener('devicemotion',measure);
@@ -460,6 +827,12 @@ let centerSeq=0, pending=0, sentAt=0, notice='', showUntil=0;
 let syncSince=0,awaitingProbe=false;
 function pauseDisplay(){
   if(syncSince)return;
+  if(touch){
+    clearTouchInput();
+    if(!active)return;
+    $('touch-angle').textContent='—';$('touch-rail').dataset.known='false';
+    $('touch-status').textContent='同步暂停 · 恢复后请回中';$('touch-center').disabled=true;
+  }
   fxState=effectInput(null);stopEffects(true);
   syncSince=performance.now()||1;
   pending=0;notice=''; // Keep the dial orientation, but blank unavailable values.
@@ -476,7 +849,7 @@ function notifyPress(code){
   $('msg').textContent=notices[code]||'请重新回中';
 }
 $('center').onclick=()=>{
-  if(pending || $('center').disabled || !dashboard)return;
+  if(pending || $('center').disabled || (!dashboard&&!touch))return;
   const id=++centerSeq;
   if(!send([echo,1,id])){notifyPress('busy');return}
   pending=id;sentAt=performance.now();notice='';
@@ -523,15 +896,19 @@ $('connect').onclick=async()=>{
     const m=JSON.parse(e.data);
     if(m.key){
       clearTimeout(limit);token=m.key;steering=m.steering;dashboard=m.dashboard;
+      touchPedals=steering===true&&m.touch===true&&m.touchPedals===true;
+      touchButtons=steering===true&&m.touch===true&&m.touchButtons===true;
+      touch=touchPedals||touchButtons;touchHandheldRange=touchPedals&&touchButtons&&m.handheldRange===180?180:0;
       resetPress();poseAngle=null;
       $('level').hidden=!(dashboard && steering);$('link').hidden=dashboard && steering;
       $('center').disabled=true;
       for(const id of ['angle','angleLabel','pedals','rpm','stats','feed','center','effect-choice'])$(id).hidden=!dashboard;
-      $('cockpit').hidden=false;clearInstruments();
+      $('cockpit').hidden=touch;clearInstruments();
       if(steering && (!permitted || !needsMotion)){reset('请允许浏览器访问运动传感器后再试。',4207);return}
       active=true;$('join').hidden=true;$('dial').hidden=false;
       $('dial').style.transform='';$('angle').textContent='—';$('msg').textContent='正在同步';$('pin').value='';
       keepAwake();lastStatus=performance.now();lastMotion=lastStatus;fxState=effectInput(null);stopEffects(true);
+      if(touch)startTouch();
       if(steering)window.addEventListener('devicemotion',measure);
       timer=setInterval(()=>{
         const silent=performance.now()-lastStatus;
@@ -546,10 +923,11 @@ $('connect').onclick=async()=>{
       },100);return
     }
     lastStatus=performance.now();echo=m.echo;send([echo,awaitingProbe && !m.sync?-1:0]);
+    if(touch&&!touchInitialSent&&!touchSend({gas:0,brake:0,keys:0})){touchFail();return}
     if(m.sync){awaitingProbe=false;pauseDisplay();return}
     if(awaitingProbe)return;
     syncSince=0;
-    if(!dashboard){
+    if(!dashboard&&!touch){
       // No wheel, pedals, game telemetry or remote button when assigned only to steering.
       const caption=steeringCaptions[m.steeringState] || '手机转向已连接 · 状态见电脑';
       $('msg').textContent=m.running?caption:'已连接 · 请在电脑首页启动';return
@@ -570,6 +948,7 @@ $('connect').onclick=async()=>{
     setEffectSnapshot(m);
     $('stats').textContent=m.hz+' Hz  ·  往返 '+(m.ping<0?'—':m.ping)+' ms';
     if(pose!=null){poseAngle=pose;updateLevel()}
+    if(touch){touchStatus(m);if(active&&touch)updateTouchDisplay(m,pose)}
   }
 };
 document.addEventListener('visibilitychange',()=>{if(document.hidden && ws)reset('页面已切到后台，请重新连接并回中。',4201)});

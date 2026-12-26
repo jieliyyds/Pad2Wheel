@@ -115,6 +115,28 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Full source regression failed' }
           dotnet run --project tests/Phone/PhoneTests.csproj -c Release --no-build -- --phone-wss-race
           if ($LASTEXITCODE -ne 0) { throw 'Phone WSS race regression failed' }
+      - name: Verify the phone full-control browser contract (candidate only)
+        if: github.ref == 'refs/heads/release/v1.3.4-phone-full-control-candidate'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node tests/Phone/browser.test.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Legacy phone browser contract failed' }
+          node tests/Phone/effects-contract.test.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Legacy effects contract failed' }
+          node tests/Phone/touch-contract.test.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Full phone touch contract failed' }
+          npm install --no-save --no-package-lock --ignore-scripts playwright@1.62.1
+          if ($LASTEXITCODE -ne 0) { throw 'Playwright fixture dependency install failed' }
+          npx playwright install chromium --only-shell
+          if ($LASTEXITCODE -ne 0) { throw 'Chromium fixture install failed' }
+          $env:PHONE_TOUCH_SHOTS = Join-Path $env:P2W_RELEASE_RESULTS 'touch'
+          New-Item -ItemType Directory -Path $env:PHONE_TOUCH_SHOTS | Out-Null
+          node tests/Phone/touch-browser.test.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Full phone actual Chromium synthetic multitouch and layout failed' }
+          $manifest = Get-Content -LiteralPath artifacts/source-identity.json -Raw | ConvertFrom-Json
+          $manifest.automatic_tests += @('Phone full-control C# source and real loopback WSS','Phone full-control real Chromium synthetic input / touch contracts / landscape layout')
+          $manifest | ConvertTo-Json | Set-Content -LiteralPath artifacts/source-identity.json -Encoding utf8
       - name: Upload exact tested Windows ZIP (not public release)
         uses: actions/upload-artifact@v4
         with:
@@ -136,5 +158,6 @@ jobs:
             ${{ runner.temp }}/p2w-release-verification/support-feedback-*.png
             ${{ runner.temp }}/p2w-release-verification/config-locator-*.png
             ${{ runner.temp }}/p2w-release-verification/community-share-*.png
+            ${{ runner.temp }}/p2w-release-verification/touch/*.png
           if-no-files-found: ignore
           retention-days: 14

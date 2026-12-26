@@ -1,0 +1,222 @@
+// Exercise the shipped HTML, with an isolated authenticated WSS fixture. Chromium
+// CDP supplies one real multi-touch gesture; synthetic PointerEvents exercise
+// selective releases and fault paths deterministically. No physical device/vJoy.
+const {chromium}=require('playwright');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const html=fs.readFileSync(__dirname+'/../../desktop-v1/Phone/index.html','utf8');
+const origin='https://127.0.0.1:38671/';
+async function fixture(browser,opts={}){
+  const page=await browser.newPage({locale:'zh-CN',hasTouch:true,isMobile:true,viewport:opts.viewport||{width:844,height:390}});
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await page.route(origin,r=>r.fulfill({contentType:'text/html',body:html}));
+  await page.addInitScript(cap=>{
+    window.framesSent=[];window.closes=[];window.pauseStatus=false;window.m={echo:1000,angle:23.5,gas:0,brake:0,hz:60,ping:9,ready:true,live:true,running:true,stage:4,fresh:true};
+    window.WebSocket=class{
+      constructor(){this.id=++window.socketCount||1;window.socketCount=this.id;window.sock=this;this.readyState=1;this.bufferedAmount=0;setTimeout(()=>this.onopen?.(),0)}
+      send(raw){
+        if(!this.auth){
+          this.auth=true;
+          this.onmessage({data:JSON.stringify({key:'fixture',steering:true,dashboard:cap.dashboard,touch:true,touchPedals:cap.pedals,touchButtons:cap.buttons,handheldRange:cap.pedals&&cap.buttons?180:0})});
+          return;
+        }
+        const p=JSON.parse(raw);
+        if(p.length===6&&p[1]===2)framesSent.push({p,at:performance.now(),socket:this.id});
+        if(p.length===3&&p[1]===1){m.centerId=p[2];m.centerState='accepted'}
+      }
+      close(code){this.readyState=3;closes.push(code)}
+    };
+    let motionBusy=false;
+    setInterval(()=>{
+      if(window.sock?.auth&&sock.readyState===1&&!pauseStatus){
+        m.echo++;
+        sock.onmessage({data:JSON.stringify(m)});
+      }
+    },25);
+    setInterval(()=>{
+      if(!window.sock?.auth||sock.readyState!==1||motionBusy)return;
+      motionBusy=true;
+      const e=new Event('devicemotion');
+      Object.defineProperties(e,{rotationRate:{value:{alpha:0,beta:0,gamma:0}},accelerationIncludingGravity:{value:{x:0,y:9.8,z:0}}});
+      window.dispatchEvent(e);motionBusy=false;
+    },30);
+    if(typeof DeviceMotionEvent!=='undefined'&&typeof DeviceMotionEvent.requestPermission==='function'){
+      try{DeviceMotionEvent.requestPermission=async()=> 'granted'}catch{}
+    }
+  },{dashboard:opts.dashboard??false,pedals:opts.pedals??true,buttons:opts.buttons??true});
+  await page.goto(origin+'#fixture');
+  async function connect(){
+    await page.locator('#connect').tap();
+    await page.waitForSelector('#touch-cockpit:not([hidden])');
+    await page.waitForFunction(()=>framesSent.some(x=>x.socket===window.sock?.id&&x.p[2]===1));
+  }
+  await connect();
+  const last=()=>page.evaluate(()=>framesSent.at(-1)?.p||[]);
+  async function waitValues(gas,brake,keys){
+    await page.waitForFunction(([g,b,k])=>{
+      const p=framesSent.at(-1)?.p;
+      return p?.[3]===g&&p[4]===b&&p[5]===k;
+    },[gas,brake,keys],{timeout:2000});
+  }
+  async function status(patch){
+    await page.evaluate(p=>Object.assign(m,p),patch);
+    await page.waitForTimeout(60);
+  }
+  async function point(target,relativeY=.5){
+    return page.locator(target).evaluate((el,y)=>{
+      const r=(el.querySelector('.touch-pedal-meter')||el).getBoundingClientRect();
+      return {x:Math.round((r.left+r.right)/2),y:Math.round(r.top+r.height*y)};
+    },relativeY);
+  }
+  async function pointer(id,target,type='pointerdown',relativeY=.5){
+    const p=await point(target,relativeY);
+    await page.evaluate(({target,type,id,p})=>{
+      const el=document.querySelector(target);
+      (type==='pointerdown'||type==='lostpointercapture'?el:window).dispatchEvent(new PointerEvent(type,{pointerId:id,pointerType:'touch',clientX:p.x,clientY:p.y,bubbles:true,cancelable:true,button:0}));
+    },{target,type,id,p});
+  }
+  async function assertOrder(){
+    const reports=await page.evaluate(()=>framesSent);
+    const ids=[...new Set(reports.map(x=>x.socket))];
+    for(const socket of ids){
+      const rows=reports.filter(x=>x.socket===socket);
+      assert.deepEqual(rows[0].p.slice(2),[1,0,0,0],'first snapshot zero');
+      for(let i=1;i<rows.length;i++)assert.equal(rows[i].p[2],rows[i-1].p[2]+1,'strictly increasing snapshot id');
+      for(const {p} of rows)assert.ok(Number.isInteger(p[3])&&p[3]>=0&&p[3]<=255&&Number.isInteger(p[4])&&p[4]>=0&&p[4]<=255&&(p[5]&~0x47)===0);
+    }
+  }
+  return {page,errors,connect,last,waitValues,status,point,pointer,assertOrder};
+}
+(async()=>{
+  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,headless:true,args:['--no-sandbox']});
+  try{
+    const f=await fixture(browser),p=f.page;
+    const {waitValues,pointer,status,point}=f;
+    assert.equal(await p.locator('#cockpit').isVisible(),false,'touch-only may be active without dashboard');
+    assert.equal(await p.locator('#touch-center').isEnabled(),true,'remote center in touch-only');
+    await waitValues(0,0,0);
+    assert.equal(await p.locator('#touch-range').isVisible(),true);
+    for(const [angle,left] of [[90,'100%'],[0,'50%'],[-90,'0%']]){
+      await status({angle});assert.equal(await p.locator('#touch-needle').evaluate(el=>el.style.left),left);
+    }
+    // Actual browser CDP multi-touch (two fingers). Both pedals stay down while
+    // each contact is active. Remaining release cases use precise pointer ids.
+    const cdp=await p.context().newCDPSession(p);
+    const a=await point('#touch-brake'),b=await point('#touch-gas');
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{...a,id:1},{...b,id:2}]});
+    await waitValues(255,255,0);
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    await waitValues(0,0,0);
+    // Three-finger chord; releasing one never changes another input.
+    await pointer(101,'#touch-gas');await pointer(102,'#touch-brake');await pointer(103,'#touch-shift-up');
+    await waitValues(255,255,2);
+    await pointer(101,'#touch-gas','pointerup');await waitValues(0,255,2);
+    await pointer(103,'#touch-shift-up','pointerup');await waitValues(0,255,0);
+    await pointer(102,'#touch-brake','pointerup');await waitValues(0,0,0);
+    // Hold one pedal with the opposite shift and the handbrake/Menu; no repeat.
+    await pointer(104,'#touch-gas');await pointer(105,'#touch-shift-down');await pointer(106,'#touch-handbrake');await pointer(107,'#touch-menu');
+    await waitValues(255,0,0x45);
+    await pointer(105,'#touch-shift-down','pointercancel');await waitValues(0,0,0);
+    await pointer(104,'#touch-gas','pointermove');await waitValues(0,0,0);
+    // A genuine, very short gear tap must produce a finite pulse; a fault cancels it.
+    await p.waitForTimeout(80);
+    const beforeTap=await p.evaluate(()=>framesSent.length);
+    const shift=await point('#touch-shift-up');
+    await p.evaluate(({x,y})=>{
+      const btn=document.querySelector('#touch-shift-up');
+      btn.dispatchEvent(new PointerEvent('pointerdown',{pointerId:201,pointerType:'touch',clientX:x,clientY:y,bubbles:true,cancelable:true}));
+      window.dispatchEvent(new PointerEvent('pointerup',{pointerId:201,pointerType:'touch',clientX:x,clientY:y,bubbles:true,cancelable:true}));
+    },shift);
+    await p.waitForFunction(n=>framesSent.slice(n).some(x=>x.p.slice(3).join(',')==='0,0,2'),beforeTap);await waitValues(0,0,0);
+    // Analog pedals run as independent unsigned 8-bit axes; touch pressure irrelevant.
+    await p.locator('#touch-style').tap();await p.waitForTimeout(100);
+    assert.equal(await p.locator('#touch-style').getAttribute('aria-pressed'),'true');
+    await pointer(301,'#touch-gas','pointerdown',.5);
+    await pointer(302,'#touch-brake','pointerdown',.25);
+    let prev=await f.last();
+    assert.ok(prev[3]>120&&prev[3]<136,prev.toString());
+    assert.ok(prev[4]>180&&prev[4]<200,prev.toString());
+    await pointer(301,'#touch-gas','pointermove',0);await p.waitForTimeout(40);
+    prev=await f.last();assert.ok(prev[3]>=254&&prev[4]>180&&prev[4]<200);
+    await pointer(301,'#touch-gas','pointerup');await p.waitForTimeout(40);
+    prev=await f.last();assert.equal(prev[3],0);assert.ok(prev[4]>180);
+    await pointer(302,'#touch-brake','lostpointercapture');await waitValues(0,0,0);
+    // Ready, fresh, game live and sync transitions clear held contacts and
+    // do not resurrect old pointers, while the stationary lease still ticks.
+    await p.waitForTimeout(80);await pointer(401,'#touch-gas','pointerdown',0);
+    await p.waitForTimeout(60);assert.ok((await f.last())[3]>=254);
+    await status({ready:false,stage:3});await waitValues(0,0,0);
+    assert.equal(await p.locator('#touch-gas').getAttribute('data-disabled'),'true');
+    const n=await p.evaluate(()=>framesSent.length);await p.waitForTimeout(130);
+    assert.ok(await p.evaluate(n=>framesSent.length>=n+2,n),'stationary zero lease <=50ms interval');
+    await status({ready:true,stage:4});await pointer(401,'#touch-gas','pointermove',0);await waitValues(0,0,0);
+    await pointer(402,'#touch-gas','pointerdown',0);await p.waitForTimeout(30);assert.ok((await f.last())[3]>=254);
+    await status({live:false});await waitValues(0,0,0);await pointer(402,'#touch-gas','pointermove',0);await waitValues(0,0,0);
+    await status({live:true});await pointer(403,'#touch-gas','pointerdown',0);await p.waitForTimeout(30);assert.ok((await f.last())[3]>=254);
+    await status({sync:true});await waitValues(0,0,0);
+    await status({sync:false});await pointer(403,'#touch-gas','pointermove',0);await waitValues(0,0,0);
+    // Loss of host status cuts touch output while existing motion pause protocol
+    // requests resync; no stale touch can come back after fresh report.
+    await pointer(404,'#touch-gas','pointerdown',0);await p.waitForTimeout(25);assert.ok((await f.last())[3]>=254);
+    await p.evaluate(()=>pauseStatus=true);await p.waitForTimeout(340);await waitValues(0,0,0);
+    await p.evaluate(()=>{pauseStatus=false;m.sync=true});await p.waitForTimeout(75);
+    await status({sync:false});await pointer(404,'#touch-gas','pointermove',0);await waitValues(0,0,0);
+    // Persistent backpressure forces closure; reconnect starts with new zero seq.
+    await pointer(405,'#touch-gas','pointerdown',0);await p.waitForTimeout(30);
+    await p.evaluate(()=>sock.bufferedAmount=4096);
+    await p.waitForSelector('#join:not([hidden])');
+    assert.ok(await p.evaluate(()=>closes.includes(4211)),'touch backpressure closes socket');
+    await f.connect();await waitValues(0,0,0);await f.assertOrder();
+    await pointer(501,'#touch-gas');
+    await waitValues(255,0,0);
+    await p.evaluate(()=>window.dispatchEvent(new Event('blur')));
+    await p.waitForSelector('#join:not([hidden])');
+    await waitValues(0,0,0);
+    await f.connect();await pointer(502,'#touch-gas');await waitValues(255,0,0);
+    await p.setViewportSize({width:390,height:844});await p.waitForSelector('#join:not([hidden])');
+    await waitValues(0,0,0);
+    await f.connect();assert.equal(await p.locator('#touch-rotate').isVisible(),true);
+    await p.setViewportSize({width:844,height:390});
+    await p.waitForFunction(()=>document.querySelector('#touch-cockpit').dataset.ready==='true');
+    await pointer(503,'#touch-gas');await waitValues(255,0,0);
+    await p.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+    await p.waitForSelector('#join:not([hidden])');await waitValues(0,0,0);
+    await f.assertOrder();assert.deepEqual(f.errors,[]);
+    await p.close();
+    // Real layout measurement at small and large screens, normal and analog.
+    const g=await fixture(browser,{dashboard:true}),q=g.page;
+    for(const [width,height] of [[844,390],[667,375],[568,320],[640,280],[740,320],[1024,768],[896,414],[812,375]]){
+      await g.status({ready:false,stage:3});await q.setViewportSize({width,height});
+      await g.status({ready:true,stage:4});
+      await q.waitForFunction(()=>document.querySelector('#touch-cockpit').dataset.ready==='true');
+      const errors=await q.evaluate(()=>{
+        const ids=['touch-cockpit','touch-top','touch-brake','touch-gas','touch-angle','touch-status','touch-shift-up','touch-shift-down','touch-handbrake','touch-menu','touch-center','touch-style','touch-diag'];
+        const errors=[];
+        for(const id of ids){
+          const el=document.getElementById(id),r=el.getBoundingClientRect();
+          if(r.x<0||r.y<0||r.right>innerWidth+.5||r.bottom>innerHeight+.5)errors.push(id+' clipping');
+          if(el.tagName==='BUTTON'&&(r.width<43.5||r.height<43.5))errors.push(id+' small target');
+        }
+        for(const id of ['touch-brake','touch-gas']){
+          const a=document.getElementById(id).getBoundingClientRect(),b=document.getElementById('touch-middle').getBoundingClientRect();
+          if(a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top)errors.push(id+' overlaps center');
+        }
+        if(document.documentElement.scrollWidth>innerWidth+1||document.documentElement.scrollHeight>innerHeight+1)errors.push('page scrolls');
+        return errors;
+      });
+      assert.deepEqual(errors,[],width+'x'+height+' '+errors);
+      if(process.env.PHONE_TOUCH_SHOTS)await q.screenshot({path:process.env.PHONE_TOUCH_SHOTS+'/touch-'+width+'x'+height+'.png'});
+    }
+    await g.status({race:{state:'live',kmh:184,rpm:6870,limit:8050,gear:5}});
+    assert.equal(await q.locator('#touch-diag').textContent(),'184 KM/H · 5 档');
+    await g.status({race:{state:'stale'}});
+    assert.match(await q.locator('#touch-diag').textContent(),/Hz.*ms/);
+    await q.locator('#touch-style').tap();await q.waitForTimeout(80);
+    if(process.env.PHONE_TOUCH_SHOTS)await q.screenshot({path:process.env.PHONE_TOUCH_SHOTS+'/touch-analog.png'});
+    assert.deepEqual(g.errors,[]);await q.close();
+    // Independently enabled server capability, no input on absent capabilities.
+    const h=await fixture(browser,{pedals:false,buttons:true});assert.equal(await h.page.locator('#touch-gas').isVisible(),false);assert.equal(await h.page.locator('#touch-range').isVisible(),false);
+    await h.pointer(601,'#touch-shift-down');await h.waitValues(0,0,4);await h.pointer(601,'#touch-shift-down','pointerup');await h.waitValues(0,0,0);await h.assertOrder();assert.deepEqual(h.errors,[]);await h.page.close();
+    console.log('PASS: actual CDP multitouch; per-id 3/4-finger chord & release; 8-bit analog; cancel/lost capture; finite key pulse; initial zero/strict seq/50ms lease; lost ready/live/sync/backpressure/reconnect/blur/rotate/pagehide; 8 landscape viewports, no clipping/overlap/scroll/44px minimum; independent capability');
+  }finally{await browser.close()}
+})().catch(e=>{console.error(e);process.exitCode=1});

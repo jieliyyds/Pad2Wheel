@@ -146,7 +146,7 @@ internal sealed class Engine(InputReport inputReport = null, Action preflightFix
 
             var phone = motion as PhoneInput;
             var absolute = source as AbsoluteSource;
-            var session = new DriveSession(phone != null, absolute != null);
+            var session = new DriveSession(phone != null, absolute != null, setup.UsesPhoneControls);
             using var race = Race.Run(() => State, token, mixer.GripSlot);
             var foreground = new Foreground();
             Func<string> foregroundExecutable = foreground.Executable;
@@ -180,7 +180,8 @@ internal sealed class Engine(InputReport inputReport = null, Action preflightFix
                     motion.Check();
                     checkAt = now + Stopwatch.Frequency / 5;
                 }
-                bool connected = mixer.Read(Stopwatch.GetTimestamp(), out var pad, out bool ambiguous);
+                long padAt = Stopwatch.GetTimestamp();
+                bool connected = mixer.Read(padAt, out var pad, out bool ambiguous);
                 if (mixer.SelectedPadLost)
                 {
                     inputPhase = InputPhase.InputRunning;
@@ -206,10 +207,19 @@ internal sealed class Engine(InputReport inputReport = null, Action preflightFix
                     if (phone != null) session.PhoneInterrupted();
                     else session.Lost("体感数据积压，方向盘已回中。");
                 }
+                // A touch invalidation or normal new state can race the motion drain.
+                // Re-read a changed, still-current lease before accepting a center request.
+                bool touchFrameUnstable=false;
+                if(setup.UsesPhoneControls)
+                {
+                    var lease=RefreshTouchSnapshot(phone,mixer,ref padAt,ref pad,ref connected,ref ambiguous);
+                    if(lease==PhoneInput.ControlLease.Revoked) { connected=false;pad=default; }
+                    touchFrameUnstable=lease==PhoneInput.ControlLease.Changed;
+                }
                 now = Stopwatch.GetTimestamp();
                 if (external != null && !connected && session.Stage is 1 or 2 or 4)
                     session.Lost("外设不可用，已停止输出。请检查设备后重新启动。");
-                bool fresh = session.UpdateInput(now, connected, ambiguous, pad, wasLive);
+                bool fresh = session.UpdateInput(now, connected, ambiguous, pad, wasLive) && !touchFrameUnstable;
                 if (wasLive && ended is null)
                 {
                     if (!drained) ended = phone == null ? DriveEnd.Steering : DriveEnd.Phone;
@@ -235,9 +245,21 @@ internal sealed class Engine(InputReport inputReport = null, Action preflightFix
                     }
                     else if (request == "calibrate") session.StartCalibration(now, fresh);
                     else if (request == "cancel") session.CancelCalibration();
-                    else if (request == "center") session.Center(fresh, pad);
+                    else if (request == "center")
+                    {
+                        if (!setup.UsesPhoneControls) session.Center(fresh,pad);
+                        else if (!phone.WithCurrentControlsForCenter(padAt,()=>
+                            session.Center(fresh&&session.IsFresh(Stopwatch.GetTimestamp()),pad)))
+                            session.Center(false,pad);
+                    }
                 }
-                remote.Process(session, now, fresh, pad);
+                if (!setup.UsesPhoneControls) remote.Process(session, now, fresh, pad);
+                else if (!phone.WithCurrentControlsForCenter(padAt,()=>
+                {
+                    long centerAt=Stopwatch.GetTimestamp();
+                    remote.Process(session,centerAt,fresh&&session.IsFresh(centerAt),pad);
+                }))
+                    remote.Process(session,Stopwatch.GetTimestamp(),false,default);
                 session.CheckCalibration(now);
 
                 string name = foreground.Current();
@@ -261,10 +283,59 @@ internal sealed class Engine(InputReport inputReport = null, Action preflightFix
                 // Tuning changes may be previewed immediately but must not step the
                 // virtual wheel while negotiating a turn or holding a control.
                 tuning = GameProfile.ForOutput(tuning, profile, session.Angle, pad, fresh);
-                bool live = profile is not null && (external == null || previouslySent || pad.Buttons == 0) && session.MaySend(fresh, pad);
+                // Capture the gate AFTER any foreground/center reset, BEFORE
+                // MaySend can open it with the earlier zero snapshot.
+                bool gateAlreadyOpen=session.OutputGateActive;
+                bool live = !touchFrameUnstable && profile is not null && (external == null || previouslySent || pad.Buttons == 0) && session.MaySend(fresh, pad);
                 bool wrote = false;
                 long observedAt = now;
                 if (external != null && !fresh) external.Reset();
+                if (live && output is null)
+                {
+                    inputPhase = InputPhase.VJoyAcquire;
+                    ControlTrace("acquiring vJoy device");
+                    output = DesktopVJoy.Instance.Open(true);
+                    ControlTrace("vJoy device acquired");
+                    if(setup.UsesPhoneControls)
+                    {
+                        string currentName=foreground.Current();
+                        var currentProfile=Volatile.Read(ref routing).Match(currentName,foregroundExecutable);
+                        if(Routing.TargetChanged(nextId,name,currentProfile?.Id??"",currentName))
+                        {
+                            live=false;session.ResetGate();ended??=DriveEnd.Foreground;
+                        }
+                    }
+                }
+                // vJoy.Open/foreground work can block. Never send a previously
+                // sampled nonzero touch state across a revoke/timeout or update.
+                // No PhoneInput lock is held across native driver operations.
+                if(live && setup.UsesPhoneControls)
+                {
+                    long beforeCheck=padAt;
+                    var lease=RefreshTouchSnapshot(phone,mixer,ref padAt,ref pad,ref connected,ref ambiguous);
+                    long checkedAt=Stopwatch.GetTimestamp();
+                    if(lease==PhoneInput.ControlLease.Revoked || !connected || ambiguous || !session.IsFresh(checkedAt))
+                    {
+                        session.PhoneInterrupted();
+                        fresh=false;pad=default;live=false;ended??=DriveEnd.Phone;
+                    }
+                    else if(lease==PhoneInput.ControlLease.Changed)
+                    {
+                        // Another legitimate input update won the bounded retry.
+                        // Neutralize this frame instead of forwarding an older press.
+                        // A persistent authenticated stream can recover next tick.
+                        session.RecheckGateAfterTouchChange(wasLive,gateAlreadyOpen,priorCenter);
+                        pad=default;fresh=false;live=false;
+                    }
+                    else if(padAt!=beforeCheck)
+                    {
+                        // If the gate was just opened on an old zero snapshot,
+                        // the newer pressed state must not inherit that permission.
+                        session.RecheckGateAfterTouchChange(wasLive,gateAlreadyOpen,priorCenter);
+                        fresh=session.UpdateInput(checkedAt,connected,ambiguous,pad,wasLive);
+                        live=profile is not null&&(external==null||previouslySent||pad.Buttons==0)&&session.MaySend(fresh,pad);
+                    }
+                }
                 if (!live)
                 {
                     if (output is not null)
@@ -279,14 +350,7 @@ internal sealed class Engine(InputReport inputReport = null, Action preflightFix
                 }
                 else
                 {
-                    double turn = tuning.Output(session.Angle);
-                    if (output is null)
-                    {
-                        inputPhase = InputPhase.VJoyAcquire;
-                        ControlTrace("acquiring vJoy device");
-                        output = DesktopVJoy.Instance.Open(true);
-                        ControlTrace("vJoy device acquired");
-                    }
+                    double turn = tuning.Output(session.Angle, setup.PhoneHandheld);
                     if (!previouslySent || newSample || turn != previousTurn ||
                         pad.Brake != previousPad.Brake || pad.Throttle != previousPad.Throttle || pad.Buttons != previousPad.Buttons)
                     {
@@ -365,6 +429,20 @@ internal sealed class Engine(InputReport inputReport = null, Action preflightFix
         return shutdown;
     }
 
+    // Use the exact raw touch state cached by BOTH mixer readers. Normal
+    // touch changes get one retry; a revoked session may never borrow a
+    // newly connected zero snapshot to extend the previous output lease.
+    private static PhoneInput.ControlLease RefreshTouchSnapshot(PhoneInput phone,InputMixer mixer,
+        ref long readAt,ref Pad pad,ref bool connected,ref bool ambiguous)
+    {
+        long now=Stopwatch.GetTimestamp();
+        var lease=phone.CheckControls(readAt);
+        if(lease!=PhoneInput.ControlLease.Changed)return lease;
+        readAt=Math.Max(readAt+1,now);
+        connected=mixer.Read(readAt,out pad,out ambiguous);
+        return phone.CheckControls(readAt);
+    }
+
     internal static StopReport Shutdown(Func<bool> center, Action stop, Action release, string detail = "")
     {
         bool neutral = false, service = false, released = false;
@@ -417,9 +495,11 @@ internal sealed class DriveSession
     internal string Message { get; private set; } = "手柄可用后，先做手持校准。";
     private readonly PhoneWheel phoneWheel;
     private readonly bool absolute;
+    private readonly bool strictPhoneControls;
     private double absoluteAngle;
-    internal DriveSession(bool usePhone = false, bool useAbsolute = false)
+    internal DriveSession(bool usePhone = false, bool useAbsolute = false, bool usePhoneControls = false)
     {
+        strictPhoneControls = usePhone && usePhoneControls;
         if (useAbsolute)
         {
             absolute = true;
@@ -432,7 +512,7 @@ internal sealed class DriveSession
         phoneWheel = new PhoneWheel();
         Stage = 3;
         Recenter = true;
-        Message = "等待手机。连接后请摆正停稳，松开扳机并回中。";
+        Message = strictPhoneControls ? "等待手机。连接后请摆正停稳，松开全部触控再回中。" : "等待手机。连接后请摆正停稳，松开扳机并回中。";
     }
     internal double Angle => absolute ? Stage == 4 ? absoluteAngle : 0 : phoneWheel?.Angle ?? (steering?.Centered == true ? steering.Angle : 0);
     // Presentation-only: preview the phone while the output gate still requires manual center.
@@ -512,6 +592,13 @@ internal sealed class DriveSession
         if (Latest.At == 0) return false;
         bool motion = IsFresh(now);
         double padAge = lastGoodPad == 0 ? double.PositiveInfinity : Frame.Seconds(now, lastGoodPad);
+        if (strictPhoneControls && (!connected || ambiguous))
+        {
+            // A lost touch channel must not auto-resume through the physical-pad
+            // short-pause path. All axes/keys neutral, new manual center required.
+            if (Stage == 4) Lost("手机触控数据中断，输出已归零。恢复后请松开触控并手动回中。");
+            return false;
+        }
         if (!motion)
         {
             double gap = Frame.Seconds(now, Latest.At);
@@ -558,10 +645,18 @@ internal sealed class DriveSession
     }
 
     private static bool InputsReleased(Pad pad) => pad.Throttle <= 3 && pad.Brake <= 3 && pad.Buttons == 0;
+    private static bool TouchReleased(Pad pad) => pad.Throttle == 0 && pad.Brake == 0 && pad.Buttons == 0;
 
     internal bool MaySend(bool fresh, Pad pad) => gate.Check(Stage == 4 && (absolute || (phoneWheel?.Centered ?? steering?.Centered) == true) && !ResumePending,
-        fresh, fresh ? 0 : Steering.Timeout, pad.Throttle, pad.Brake);
+        fresh && (!strictPhoneControls || gate.Active || TouchReleased(pad)), fresh ? 0 : Steering.Timeout, pad.Throttle, pad.Brake);
 
+    internal bool OutputGateActive => gate.Active;
+    internal void RecheckGateAfterTouchChange(bool wasLive,bool gateAlreadyOpen,int priorCenter)
+    {
+        // A prior live output on a different whitelisted target does not
+        // authorize this target's subsequently changed touch state.
+        if(!wasLive || !gateAlreadyOpen || priorCenter!=CenterEpoch) gate.Reset();
+    }
     internal void ResetGate() => gate.Reset();
 
     internal void StartCalibration(long now, bool fresh)
@@ -613,7 +708,7 @@ internal sealed class DriveSession
     {
         if (!fresh) return "input";
         if (Stage < 3) return "calibrate";
-        if (pad.Throttle > 3 || pad.Brake > 3 || phoneWheel != null && pad.Buttons != 0) return "release";
+        if (strictPhoneControls && !TouchReleased(pad) || pad.Throttle > 3 || pad.Brake > 3 || phoneWheel != null && pad.Buttons != 0) return "release";
         if (absolute && (Math.Abs(absoluteAngle) > 3 || !InputsReleased(pad))) return "release";
         if (phoneWheel is { Mounted: false }) return "mount";
         return phoneWheel is { Stable: false } ? "moving" : "ready";
@@ -628,7 +723,7 @@ internal sealed class DriveSession
         }
         else if (phoneWheel != null)
         {
-            if (!fresh || !InputsReleased(pad) || !phoneWheel.Center())
+            if (!fresh || !InputsReleased(pad) || strictPhoneControls && !TouchReleased(pad) || !phoneWheel.Center())
             { Message = "请将手机屏幕朝向自己，摆正静止半秒，松开扳机和按键再回中。"; return false; }
         }
         else if (!fresh || steering is null || pad.Throttle > 3 || pad.Brake > 3 || !steering.Center(Latest))

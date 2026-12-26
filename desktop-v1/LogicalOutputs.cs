@@ -26,12 +26,14 @@ internal sealed record LogicalOutput(string Id, string Label, string Origin, boo
         {
             Source.G7 => "手柄体感", Source.Phone => "手机体感", _ => External(Role.Steering, 0)
         }));
-        result.Add(new("Y", "Y", map.Pedals == Source.Pad ? "手柄 RT" : External(Role.Pedals, 1)));
-        result.Add(new("Z", "Z", map.Pedals == Source.Pad ? "手柄 LT" : External(Role.Pedals, 2)));
+        result.Add(new("Y", "Y", map.Pedals == Source.Pad ? "手柄 RT" : map.PhonePedals ? "手机触屏油门" : External(Role.Pedals, 1)));
+        result.Add(new("Z", "Z", map.Pedals == Source.Pad ? "手柄 LT" : map.PhonePedals ? "手机触屏刹车" : External(Role.Pedals, 2)));
         for (int i = 1; i <= Keys.Length; ++i)
         {
             var aux = External(Role.Auxiliary, i);
-            result.Add(new("B" + i, "键 " + i, aux ?? (map.Buttons == Source.Pad ? "手柄 " + Keys[i-1] : External(Role.Buttons,i)), aux != null));
+            string origin = map.Buttons == Source.Pad ? "手柄 " + Keys[i-1] : map.PhoneButtons ?
+                i switch {1=>"手机手刹",2=>"手机升挡",3=>"手机降挡",7=>"手机暂停",_=>null} : External(Role.Buttons,i);
+            result.Add(new("B" + i, "键 " + i, aux ?? origin, aux != null));
         }
         return result.ToArray();
     }
@@ -44,7 +46,17 @@ internal sealed record GuideRow(string Id, string Action, LogicalOutput Output)
     {
         var outputs = LogicalOutput.Table(map).ToDictionary(o => o.Id);
         List<GuideRow> rows = [new("steer","转向",outputs["X"]), new("gas","油门",outputs["Y"]), new("brake","刹车",outputs["Z"])];
-        if (forza)
+        if (map.PhoneButtons)
+        {
+            // Only advertise controls actually present in this mobile cockpit;
+            // retain all old mappings, but let the player bind these known slots.
+            rows.AddRange([new("handbrake","手刹",outputs["B1"]), new("up","升挡",outputs["B2"]),
+                new("down","降挡",outputs["B3"]), new("pause","暂停",outputs["B7"])]);
+            if (forza)
+                rows.AddRange([new("camera","切换视角",outputs["B6"]), new("radio","下一个广播",outputs["B14"]),
+                    new("rewind","倒转",outputs["B4"]), new("anna","启动 Anna",outputs["B12"])]);
+        }
+        else if (forza)
         {
             rows.AddRange([new("handbrake","手刹",outputs["B1"]), new("camera","切换视角",outputs["B6"]),
                 new("radio","下一个广播",outputs["B14"]), new("start","启动",outputs["B3"]),

@@ -57,7 +57,7 @@ internal sealed partial class MainWindow
         var pairing = Panel(cover, (canvas.Width-1335)/2, (canvas.Height-428)/2, 1335, 428, true);
         Grow(cover);
         AnchorY((FrameworkElement)pairing.Parent,.5);
-        Add(pairing, Text(phoneSteering ? Map.Dashboard == Source.Phone ? "手机转向与仪表" : "手机转向" : "手机仪表盘", 23, strong:true), 24, 20, 337);
+        Add(pairing, Text(Map.UsesPhoneControls ? "手机全控驾驶" : phoneSteering ? Map.Dashboard == Source.Phone ? "手机转向与仪表" : "手机转向" : "手机仪表盘", 23, strong:true), 24, 20, 337);
         dashValue = Text("", 17, colors.Ready, strong: true);
         Add(pairing, dashValue, 374, 24, 500, 36);
         phoneStatus = Text("", 16, colors.Muted);
@@ -145,7 +145,7 @@ internal sealed partial class MainWindow
         if (!Map.UsesPhone || selectedLan == null || phoneHost != null || changingHost || clearing) return;
         changingHost = true;
         pairingError = null;
-        var next = new PhoneHost(selectedLan, phoneSteering, () => engine.State, engine.RequestCenter, Map.Dashboard == Source.Phone, engine.Race, Map.Pedals != Source.None);
+        var next = new PhoneHost(selectedLan, phoneSteering, () => engine.State, engine.RequestCenter, Map.Dashboard == Source.Phone, engine.Race, Map.Pedals != Source.None, Map.PhonePedals, Map.PhoneButtons, Map.PhoneHandheld);
         try
         {
             if (!LanAdapter.Discover().Contains(selectedLan)) throw new InvalidOperationException("网卡已变化，请刷新后重新选择。");

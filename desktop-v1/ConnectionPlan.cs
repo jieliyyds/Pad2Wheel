@@ -3,15 +3,15 @@ namespace G7Pro;
 
 // The inventory answers “what is present”; a plan answers “which role uses it”.
 // Never infer an independent Xbox from an unidentified G7 receiver or slot.
-internal enum ConnectPlan { Saved, G7, PhoneG7, PhoneXbox, Phone, Custom, Unselected }
+internal enum ConnectPlan { Saved, G7, PhoneG7, PhoneXbox, Phone, Custom, Unselected, PhoneFull }
 internal static class ConnectionPlan
 {
-    internal static readonly ConnectPlan[] Presets = [ConnectPlan.G7, ConnectPlan.PhoneG7, ConnectPlan.PhoneXbox, ConnectPlan.Phone];
+    internal static readonly ConnectPlan[] Presets = [ConnectPlan.G7, ConnectPlan.PhoneG7, ConnectPlan.PhoneXbox, ConnectPlan.Phone, ConnectPlan.PhoneFull];
     internal static string Title(ConnectPlan p) => p switch
     {
         ConnectPlan.Saved => "使用已保存的分配", ConnectPlan.G7 => "手柄体感驾驶",
         ConnectPlan.PhoneG7 => "手机转向 + 专用手柄油刹 / 按键", ConnectPlan.PhoneXbox => "手机转向 + XInput 油刹 / 按键",
-        ConnectPlan.Phone => "仅手机转向", ConnectPlan.Unselected => "尚未选择", _ => "自定义分配"
+        ConnectPlan.PhoneFull => "手机全控驾驶", ConnectPlan.Phone => "仅手机转向", ConnectPlan.Unselected => "尚未选择", _ => "自定义分配"
     };
     internal static DeviceMap Layout(ConnectPlan plan, DeviceMap saved, bool dashboard)
     {
@@ -22,6 +22,8 @@ internal static class ConnectionPlan
             ConnectPlan.G7 => DeviceMap.Default,
             ConnectPlan.PhoneG7 or ConnectPlan.PhoneXbox => RoutingDraft.Preset(DeviceMap.Empty,Source.Phone,true),
             ConnectPlan.Phone => DeviceMap.Empty.Add(Source.Phone).Assign(Role.Steering,Source.Phone),
+            ConnectPlan.PhoneFull => DeviceMap.Empty.Add(Source.Phone).Assign(Role.Steering,Source.Phone)
+                .Assign(Role.Pedals,Source.Phone).Assign(Role.Buttons,Source.Phone),
             _ => throw new InvalidOperationException("自定义分配需要先在通道页保存。")
         };
         map=map with {PadPlan=plan switch { ConnectPlan.PhoneG7=>"g7", ConnectPlan.PhoneXbox=>"xbox", _=>null }};
@@ -34,7 +36,7 @@ internal static class ConnectionPlan
         if (scan == null || map?.CanStart != true) return null;
         if (plan == ConnectPlan.PhoneG7) return scan.G7PhonePad();
         if (plan == ConnectPlan.PhoneXbox) return scan.Xbox();
-        if (plan == ConnectPlan.Phone) return new(HomeInputKind.Phone);
+        if (plan is ConnectPlan.Phone or ConnectPlan.PhoneFull) return new(HomeInputKind.Phone);
         if (plan == ConnectPlan.G7) return scan.G7();
         if (plan != ConnectPlan.Saved) return null;
         if(map.Steering==Source.G7) return scan.G7();
@@ -48,7 +50,7 @@ internal static class ConnectionPlan
     {
         string SourceText(Source src) => src switch { Source.G7 => "手柄体感", Source.Pad => map.PadPlan switch {"g7"=>"手柄（专用通道）","xbox"=>"XInput 手柄",_=>"手柄"}, Source.Phone => "手机",
             Source.External => "外设", _ => "未分配" };
-        return "转向：" + SourceText(map.Steering) + "　油刹：" + SourceText(map.Pedals) +
-            (map.Dashboard == Source.Phone ? "　手机显示仪表" : "");
+        return "转向：" + SourceText(map.Steering) + "　油刹：" + (map.PhonePedals ? "手机触控" : SourceText(map.Pedals)) +
+            (map.PhoneButtons ? "　按键：手机触控" : "") + (map.PhoneHandheld ? "　手持 ±90°满舵" : "") + (map.Dashboard == Source.Phone ? "　手机显示仪表" : "");
     }
 }

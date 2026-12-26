@@ -166,7 +166,7 @@ internal sealed partial class MainWindow
                 {
                     Source.Pad => "扳机 · 按键",
                     Source.G7 => "2.4G 体感",
-                    Source.Phone => "转向 · 仪表",
+                    Source.Phone => "体感 · 触控 · 仪表",
                     _ => pin.Input + (pin.Axis ? " · 轴" : " · 键")
                 };
                 Add(face, Text(Short(description, 19), 13, colors.Muted), 42, 33, 190, 24);

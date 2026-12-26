@@ -41,9 +41,11 @@ internal sealed partial class MainWindow
 
     private void EditDevice(Source device, string verifiedPadClass=null)
     {
-        var dialog = Dialog("添加 " + DeviceName(device), 530, 326);
+        bool touch = device == Source.Phone;
+        int actionY = touch ? 355 : 257;
+        var dialog = Dialog("添加 " + DeviceName(device), 530, touch ? 424 : 326);
         var body = (Canvas)dialog.Content;
-        Add(body, Text("选择用途，可多选或暂不分配。勾选将替换原来源。", 15), 23, 75, 481, 44);
+        Add(body, Text(touch ? "勾选会替换原来源。选择手机触控油刹或按键时，同时使用手机转向。" : "选择用途，可多选或暂不分配。勾选将替换原来源。", 15), 23, 75, 481, 44);
         Dictionary<Role, CheckBox> choices = [];
         foreach (var role in DeviceMap.Roles.Where(r => DeviceMap.Can(device, r)))
         {
@@ -52,16 +54,18 @@ internal sealed partial class MainWindow
             Add(body, box, 27, 127 + choices.Count * 49, 470, 40);
             choices.Add(role, box);
         }
-        Add(body, Action("取消", dialog.Close), 243, 257, 105, 43);
+        Add(body, Action("取消", dialog.Close), 243, actionY, 105, 43);
         Add(body, Action("加入草稿", () =>
         {
             var next = Work.Has(device) ? Work : Work.Add(device);
             if(device==Source.Pad && verifiedPadClass is "g7" or "xbox") next=next with {PadPlan=verifiedPadClass};
+            if(touch && (choices[Role.Pedals].IsChecked==true || choices[Role.Buttons].IsChecked==true))
+                next=next.Assign(Role.Steering,Source.Phone);
             foreach (var (role, box) in choices)
                 if (box.IsChecked == true) next = next.Assign(role, device);
             Stage(next);
             dialog.Close();
-        }, true), 361, 257, 142, 43);
+        }, true), 361, actionY, 142, 43);
         dialog.ShowDialog();
     }
 

@@ -364,7 +364,7 @@ internal sealed partial class MainWindow : Window
         Canvas tuning = Panel(canvas, 42, 217, 849, 585);
         StretchPanel(tuning);
         Add(tuning, Text("转向手感", 22, strong: true), 23, 22, 180);
-        Add(tuning, Text("驾驶中改手感，摆正并松开输入后生效", 13, colors.Muted, align: TextAlignment.Right), 416, 69, 407);
+        Add(tuning, Text(Map.PhoneHandheld ? "手机手持 ±90°满舵，保存的游戏行程不变" : "驾驶中改手感，摆正并松开输入后生效", 13, colors.Muted, align: TextAlignment.Right), 416, 69, 407);
         AddGripOverride(tuning, game);
         Add(tuning, Action("自检", CheckEnvironment), 497, 18, 71, 38);
         Add(tuning, Action(game.Allowed ? "白名单已开" : "加入白名单",
@@ -372,7 +372,7 @@ internal sealed partial class MainWindow : Window
             tip: "允许此游戏作为前台时输出 vJoy；不能替代游戏内方向盘绑定，也不代表兼容已实测。"), 579, 18, 113, 38);
         Add(tuning, Option(selected == game.Id ? "已选为手动配置" : "设为手动配置",
             () => SelectGame(game.Id), selected == game.Id), 703, 18, 120, 38);
-        Add(tuning, Text("满舵角度", 16, colors.Muted, strong: true), 24, 68, 210);
+        Add(tuning, Text(Map.PhoneHandheld ? "保存行程 · 实体轮" : "满舵角度", 16, colors.Muted, strong: true), 24, 68, 210);
         int[] ranges = [360, 540, 720, 900];
         for (int i = 0; i < ranges.Length; i++)
         {
@@ -404,17 +404,18 @@ internal sealed partial class MainWindow : Window
         Add(area, Text("输入转角", 12, colors.Muted, align: TextAlignment.Right), 657, 12, 125);
         Add(area, Text("+100%", 12, colors.Muted, digits: true), 12, 39, 48);
         Add(area, Text("−100%", 12, colors.Muted, digits: true), 12, 156, 48);
-        var plot = new Plot(colors, true) { Profile = game };
+        int inputRange=Map.PhoneHandheld?GameProfile.PhoneHandheldRange:game.Range;
+        var plot = new Plot(colors, true) { Profile = game with { Range=inputRange } };
         Add(area, plot, 58, 39, 710, 128);
-        Add(area, Text($"−{game.Range / 2}°", 12, colors.Muted, digits: true), 42, 179, 70);
+        Add(area, Text($"−{inputRange / 2}°", 12, colors.Muted, digits: true), 42, 179, 70);
         Add(area, Text("0°", 12, colors.Muted, digits: true), 404, 179, 40);
-        Add(area, Text($"+{game.Range / 2}°", 12, colors.Muted, digits: true, align: TextAlignment.Right), 708, 179, 73);
+        Add(area, Text($"+{inputRange / 2}°", 12, colors.Muted, digits: true, align: TextAlignment.Right), 708, 179, 73);
         Grow(plot);
         Lower(area,156);
         slider.ValueChanged += (_, eventArgs) =>
         {
             deadzone.Text = $"±{eventArgs.NewValue:F1}°";
-            plot.Profile = game with { Deadzone = eventArgs.NewValue };
+            plot.Profile = game with { Range=inputRange, Deadzone = eventArgs.NewValue };
             plot.InvalidateVisual();
             SaveGame(Find(game.Id) with { Deadzone = eventArgs.NewValue }, redraw: false);
         };
@@ -889,10 +890,12 @@ internal sealed partial class MainWindow : Window
         }
 
         var displayed = store.Games.FirstOrDefault(item => item.Id == s.Game) ?? Current;
-        Set(rangeInfo, $"{displayed.Range}° 满舵");
+        int inputRange=Map.PhoneHandheld?GameProfile.PhoneHandheldRange:displayed.Range;
+        Set(rangeInfo, Map.PhoneHandheld ? $"手机手持 {inputRange}°" : $"{inputRange}° 满舵");
         Set(deadzoneInfo, $"死区 ±{displayed.Deadzone:F1}°");
-        Set(limitsInfo, $"输出目标   vJoy 设备 1    /    左右各 {displayed.Range / 2}°");
-        gauge.Range = displayed.Range;
+        Set(limitsInfo, Map.PhoneHandheld ? $"vJoy 设备 1   /   手持左右各 {inputRange / 2}°   ·   游戏保存 {displayed.Range}° 不变" :
+            $"输出目标   vJoy 设备 1    /    左右各 {inputRange / 2}°");
+        gauge.Range = inputRange;
         if (!renderAttached) DrawPose(s);
         if (detailsOpen) Timing(s);
         Set(inputRate, s.InputRate > 0 ? $"{s.InputRate:F1} Hz" : "—");
