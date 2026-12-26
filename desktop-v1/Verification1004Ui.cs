@@ -147,13 +147,16 @@ internal static partial class Verification
                 catch(Exception error){fullError=error;fullTimer.Stop();d.Close();}
             };
             fullTimer.Start();
-            window.VerifyHomeConnections(_=>noHardware,selected=>fullTicket=selected);
+            window.VerifyHomeConnections(_=>noHardware,selected=>fullTicket=selected,useRuntimeMap:true);
             fullTimer.Stop();
             if(fullError!=null)throw fullError;
-            Require(fullClicked&&fullTicket?.Kind==HomeInputKind.Phone&&
-                window.LastConnectionMapForTest is {PhonePedals:true,PhoneButtons:true,UsesPad:false,Steering:Source.Phone,Dashboard:Source.Phone}&&
-                store.Devices==DeviceMap.Default&&!File.Exists(Path.Combine(store.Root,"devices.json")),
-                "actual no-device picker opens full-phone pairing without replacing saved mapping");
+            Require(fullClicked&&fullTicket?.Kind==HomeInputKind.Phone,"no-device picker confirms a phone-only ticket");
+            Require(window.LastConnectionMapForTest is {PhonePedals:true,PhoneButtons:true,PhoneHandheld:true,UsesPad:false,Steering:Source.Phone,Dashboard:Source.Phone},
+                "actual selected runtime map includes the independent handheld touch scheme");
+            Require(All(window.VerifyDraftCanvas).OfType<Button>().Any(b=>AutomationProperties.GetAutomationId(b)=="phone-pair-start"),
+                "no-device full-phone plan opens the actual QR pairing surface");
+            Require(store.Devices==DeviceMap.Default&&!File.Exists(Path.Combine(store.Root,"devices.json")),
+                "one-run phone full mode leaves saved mapping unchanged");
 
 
             // Actual WPF capture dialog with synthetic samples. No native reads,

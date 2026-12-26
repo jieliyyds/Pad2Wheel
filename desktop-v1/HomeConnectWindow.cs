@@ -18,9 +18,13 @@ internal sealed partial class MainWindow
     internal DeviceMap LastConnectionMapForTest {get; private set;}
     private bool? homePhoneSteeringFixture;
     internal void VerifyHomeConnections(Func<CancellationToken, HomeInputScan> probe, Action<HomeInputTicket> selected,
-        bool? pairedPhone = null, HomeInputTicket resume = null)
+        bool? pairedPhone = null, HomeInputTicket resume = null, bool useRuntimeMap = false)
     {
         if (!verifying) throw new InvalidOperationException("Isolated home fixture only.");
+        // Static screenshots inject sampleMap; an actual connection-route
+        // fixture instead observes the real in-memory plan selected by the picker.
+        var previewMap=sampleMap;
+        if(useRuntimeMap)sampleMap=null;
         homeScanFixture = probe;
         homeSelectedFixture = selected;
         homePhoneSteeringFixture = pairedPhone;
@@ -32,6 +36,7 @@ internal sealed partial class MainWindow
             homeSelectedFixture = null;
             homePhoneSteeringFixture = null;
             resumeAfterPhonePair = null;
+            if(useRuntimeMap)sampleMap=previewMap;
         }
     }
 
