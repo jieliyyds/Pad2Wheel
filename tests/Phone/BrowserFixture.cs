@@ -10,7 +10,7 @@ internal static partial class Verification
 {
     // Only for the browser integration test. The private pipe carries a fresh loopback
     // URL; no hardware, game profile, desktop controls or vJoy device is opened.
-    private static async Task BrowserFixture(bool dashboard = true, bool touch = false, bool haptics = false)
+    private static async Task BrowserFixture(bool dashboard = true, bool touch = false, bool haptics = false, bool experimentalPhoneHaptics = false, bool steering = true)
     {
         var drive = new DriveSession(true);
         var mailbox = new CenterMailbox();
@@ -24,9 +24,11 @@ internal static partial class Verification
         int gear = 3;
         var bytes = new byte[324];
         long packetAt = 0;
-        var host = new PhoneHost(new("test", IPAddress.Loopback, 8), true,
+        var host = new PhoneHost(new("test", IPAddress.Loopback, 8), steering,
             () => Volatile.Read(ref snapshot), mailbox.Submit, dashboard: dashboard, pedalsMapped: true,
-            touchPedals: touch, touchButtons: touch, handheld: touch, raceHub: raceHub);
+            touchPedals: touch, touchButtons: touch, handheld: touch, raceHub: raceHub,
+            experimentalPhoneHaptics:haptics && experimentalPhoneHaptics);
+        host.RaceEnabled = dashboard && haptics;
         await host.StartAsync();
         try
         {

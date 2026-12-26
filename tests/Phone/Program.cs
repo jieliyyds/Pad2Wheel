@@ -82,8 +82,10 @@ namespace G7Pro
                 await BrowserFixture(dashboard: args[0] == "--browser-fixture", touch: args[0] == "--browser-fixture-theme-touch");
                 return;
             }
-            if (args is ["--browser-fixture-haptics"]) { await BrowserFixture(dashboard:false,touch:true,haptics:true); return; }
-            if (args is ["--phone-haptics"]) { await TestPhoneHaptics(); return; }
+            if (args is ["--browser-fixture-haptics"]) { await BrowserFixture(dashboard:false,touch:true,haptics:true,experimentalPhoneHaptics:true); return; }
+            if (args is ["--browser-fixture-phone-haptics-off-full"]) { await BrowserFixture(dashboard:true,touch:true,haptics:true,experimentalPhoneHaptics:false); return; }
+            if (args is ["--browser-fixture-phone-haptics-off-dashboard"]) { await BrowserFixture(dashboard:true,touch:false,haptics:true,experimentalPhoneHaptics:false,steering:false); return; }
+            if (args is ["--phone-haptics"]) { await TestPhoneHapticsOff(); await TestPhoneHaptics(); return; }
             if (args is ["--phone-wss-race"]) { await TestWssRace(); return; }
             if (args is ["--phone-full-controls"]) { TestPhoneControls([]); await TestFullPhoneWss(); return; }
             if (args is ["--phone-steering-only"])

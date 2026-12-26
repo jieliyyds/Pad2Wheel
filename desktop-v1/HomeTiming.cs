@@ -57,9 +57,8 @@ internal sealed partial class MainWindow
             if (!movingDisplay) effects.Clear();
             else effects.Show(EffectInput.From(s, Map.Pedals != Source.None));
         }
-        // A missing pose is not a zero-degree reading. The artwork alone may
-        // present a low-bright illustrative wheel; no measured transform or
-        // number is reset to fabricate a valid center.
+        // A missing pose is not a zero-degree reading. Hide the entire body
+        // and its shadow; only the normal fixed instrument remains.
         gauge.Signal(s.Running && visible && s.Fresh, s.Live);
         if (finite&&!unavailable&&gauge.Angle!=degrees)gauge.Angle=degrees;
         long now=Stopwatch.GetTimestamp();
@@ -73,9 +72,9 @@ internal sealed partial class MainWindow
             mayQueue=canReveal=true;
         gauge.ShowWheel(s,OnboardingProgress.CenterReadyNow(s,RoutingCleanupUnconfirmed),canReveal,mayQueue,now);
         PositionWheelReadout(gauge.WheelPresented);
-        double opacity = unavailable ? 0.35 : 1;
+        double opacity = unavailable ? 0.72 : 1;
         if (gauge.Opacity != opacity) gauge.Opacity = opacity;
-        Set(angleCaption, !s.Running ? "等待连接 · 示意轮" : unavailable ? "角度不可用 · 不输出" : preview ? "输入预览  /  尚未回中" : visible && !s.Live ? "输入预览  /  未输出" : "当前角度");
+        Set(angleCaption, !s.Running ? "等待连接" : unavailable ? "角度不可用 · 不输出" : preview ? "输入预览  /  尚未回中" : visible && !s.Live ? "输入预览  /  未输出" : "当前角度");
         Set(angle, visible ? degrees.ToString("+0.0;-0.0;0.0", CultureInfo.InvariantCulture) + "°" : "—");
     }
 

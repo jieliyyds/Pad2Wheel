@@ -16,24 +16,17 @@ internal static partial class Verification
                 double center=PitMetrics.DialCenter(extension);
                 double outer=size*PitMetrics.DialOuterRadius/PitMetrics.DialNative;
                 double wheel=PitMetrics.WheelInkRadius(size);
-                Require(zoom>0&&outer-wheel>=18.88&&
+                Require(zoom>0&&outer-wheel>=28&&
                     center-outer-(PitMetrics.DialReadoutTop(extension)+PitMetrics.DialReadoutHeight)>=5&&
                     PitMetrics.DialReadoutTop(extension)-PitMetrics.DialCaptionHeight>=63&&
-                    PitMetrics.DialStatusTop+extension-center-wheel>=30,
+                    PitMetrics.DialStatusTop+extension-center-wheel>=11,
                     "actual wheel ink, fixed scale, angle and status clear with all-angle margin");
                 if(scale==1&&height==900&&width is 1440 or 1600)
-                {
-                    double scaleDiameter=2*size*PitMetrics.DialScaleRadius/PitMetrics.DialNative*zoom;
-                    // Known exact adaptive geometry of the selected 4250d55
-                    // source, with the newer measured numeric-line guard.
-                    double expectedScale=width==1600?385.1842105:425.5907895;
-                    double expectedWheel=width==1600?342.21:378.1085;
-                    Require(Math.Abs(scaleDiameter-expectedScale)<.05&&
-                        Math.Abs(PitMetrics.WheelInkWidth(size)*zoom-expectedWheel)<.05&&
-                        (PitMetrics.DialStatusTop+extension-center-wheel)*zoom>=30&&
+                    Require(2*outer*zoom is >=420 and <=440&&
+                        PitMetrics.WheelInkWidth(size)*zoom is >=358 and <=365&&
+                        (PitMetrics.DialStatusTop+extension-center-wheel)*zoom>=14&&
                         (center-outer-PitMetrics.DialReadoutTop(extension)-PitMetrics.DialReadoutHeight)*zoom>=8,
-                        "original mechanical proportions with real numeric/status clearance");
-                }
+                        "wide and narrow same-height dials preserve the 360px legacy wheel and clear scale");
                 if(scale==1&&width==900&&height==570)
                     Require((center-outer-PitMetrics.DialReadoutTop(extension)-PitMetrics.DialReadoutHeight)*zoom>=5,
                         "minimum window keeps the numeric line visibly clear");

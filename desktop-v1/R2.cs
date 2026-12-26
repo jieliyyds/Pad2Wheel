@@ -121,7 +121,6 @@ internal sealed class Gauge : FrameworkElement
         new FrameworkPropertyMetadata(1d,FrameworkPropertyMetadataOptions.AffectsRender));
     internal double RevealPhase=>Math.Clamp((double)GetValue(RevealPhaseProperty),0,1);
     internal bool WheelPresented=>wheelPresented;
-    internal bool IllustrativeWheel=>!wheelPresented;
     internal bool WheelRevealInFlight=>wheelPresented&&RevealPhase<1;
     internal int WheelRevealStarts=>revealStarts;
     internal double EntityAngle=>entityPose.Angle;
@@ -129,7 +128,9 @@ internal sealed class Gauge : FrameworkElement
     private readonly RotateTransform markerPose=new(0,304,304);
     private readonly DrawingGroup telemetryArc=new(),movementDetail=new();
     private readonly GeometryDrawing arcBroad,arcCore,motionTrail,motionGlow,motionEcho,motionDiffusion;
-    private DrawingGroup dial;
+    private DrawingGroup dial,standbyMark;
+    private readonly DrawingGroup contactShadow=new();
+    private double standbyMarkDpi;
     private bool dialHighContrast,arcAvailable,arcLive;
     private int arcStep;
     private double degrees;
@@ -174,6 +175,14 @@ internal sealed class Gauge : FrameworkElement
         entityTransform.Children.Add(bodySize);entityTransform.Children.Add(entityPose);
         entityDrawing.Transform=entityTransform;
         entityDrawing.Children.Add(WheelArtwork.For(colors.Palette));
+        // The contact shadow is a separate, fixed drawing only presented with
+        // an accepted physical wheel. No empty-state silhouette remains.
+        using(var shadowDrawing=contactShadow.Open())
+        {
+            var shadow=new RadialGradientBrush(Color.FromArgb(colors.Light?(byte)73:(byte)111,0,0,0),Colors.Transparent);
+            shadowDrawing.DrawEllipse(shadow,null,new Point(304,511),207*PitMetrics.WheelVisualScale,19);
+        }
+        contactShadow.Freeze();
         Unloaded+=(_,_)=>{pendingRevealEpoch=null;FinishWheelReveal();};
         var accent=((SolidColorBrush)colors.Accent).Color;
         var ink=((SolidColorBrush)colors.Ink).Color;
@@ -194,7 +203,7 @@ internal sealed class Gauge : FrameworkElement
         optical.GradientStops.Insert(1,new GradientStop(Color.FromArgb(80,accent.R,accent.G,accent.B),.38));
         optical.Freeze();
         var cursorGlow=new DrawingGroup{Transform=markerPose};
-        var disc=new EllipseGeometry(PointAt(273,0),19,19);disc.Freeze();
+        var disc=new EllipseGeometry(PointAt(273,0),13,13);disc.Freeze();
         cursorGlow.Children.Add(new GeometryDrawing(optical,null,disc));
         movementDetail.Children.Add(motionDiffusion);movementDetail.Children.Add(motionEcho);
         movementDetail.Children.Add(motionGlow);movementDetail.Children.Add(motionTrail);movementDetail.Children.Add(cursorGlow);
@@ -277,7 +286,7 @@ internal sealed class Gauge : FrameworkElement
     {
         int step=arcAvailable&&double.IsFinite(markerPose.Angle)?(int)Math.Round(markerPose.Angle*2):0;
         if(step==arcStep)return;
-        arcStep=step;arcBroad.Geometry=arcCore.Geometry=step==0?Geometry.Empty:Arc(286,0,step/2d);
+        arcStep=step;arcBroad.Geometry=arcCore.Geometry=step==0?Geometry.Empty:Arc(281.5,0,step/2d);
     }
     internal void ClearMotionDetail()
     {
@@ -319,7 +328,7 @@ internal sealed class Gauge : FrameworkElement
         if(h!=lastHead||t!=lastTail)
         {
             lastHead=h;lastTail=t;
-            motionTrail.Geometry=motionGlow.Geometry=Arc(283,t/4d,h/4d);
+            motionTrail.Geometry=motionGlow.Geometry=Arc(278.5,t/4d,h/4d);
             // Both optical layers span that same proven measured interval.
             motionEcho.Geometry=Arc(253,t/4d,h/4d);
             motionDiffusion.Geometry=Arc(264,t/4d,h/4d);
@@ -349,7 +358,7 @@ internal sealed class Gauge : FrameworkElement
     private static readonly Geometry PointerBlade = CreatePointerBlade();
     private static Geometry CreatePointerBlade()
     {
-        var blade = Geometry.Parse("M304,13 L311,23 L307,36 L304,43 L301,36 L297,23 Z");
+        var blade = Geometry.Parse("M304,18 L311,28 L307,41 L304,48 L301,41 L297,28 Z");
         blade.Freeze();
         return blade;
     }
@@ -376,22 +385,17 @@ internal sealed class Gauge : FrameworkElement
         {
             if (!highContrast)
             {
-                // A soft contact shadow, not a solid black oval under the wheel.
-                var shadow = new RadialGradientBrush(Color.FromArgb(colors.Light ? (byte)73 : (byte)111, 0, 0, 0),
-                    Colors.Transparent);
-                d.DrawEllipse(shadow, null, new Point(304, 511), 207, 19);
-
                 // Machined recess carries the scale; the thin outer groove stays
                 // neutral so the crimson (or selected livery) only tracks steering.
                 // Two fine machined faces inside the existing 608x608 dial.
                 // Discrete bevels and engraved index marks remain cached.
-                d.DrawGeometry(null, new Pen(CockpitPolish.Tint(colors.Recess, 242), 27), ScaleArc(273));
-                d.DrawGeometry(null, new Pen(CockpitPolish.Finish(colors.Edge), 2.8), ScaleArc(284.5));
-                d.DrawGeometry(null, new Pen(CockpitPolish.Tint(colors.Ink, 65), 1), ScaleArc(287));
+                d.DrawGeometry(null, new Pen(CockpitPolish.Tint(colors.Recess, 242), 27), ScaleArc(272.5));
+                d.DrawGeometry(null, new Pen(CockpitPolish.Finish(colors.Edge), 2.8), ScaleArc(284));
+                d.DrawGeometry(null, new Pen(CockpitPolish.Tint(colors.Ink, 65), 1), ScaleArc(285.5));
                 d.DrawGeometry(null, new Pen(CockpitPolish.Tint(colors.Muted, 54), 1.6), ScaleArc(257.5));
                 foreach(int index in new[]{-100,-60,-20,20,60,100})
                     d.DrawLine(new Pen(CockpitPolish.Tint(colors.Ready,77),1.4),
-                        PointAt(286,index),PointAt(289,index));
+                        PointAt(282.5,index),PointAt(285,index));
             }
             var minor = new Pen(highContrast ? colors.Muted : CockpitPolish.Tint(colors.Muted, 138), 1.25);
             var major = new Pen(colors.Muted, 2.0);
@@ -430,29 +434,27 @@ internal sealed class Gauge : FrameworkElement
         if(wheelPresented)
         {
             double phase=RevealPhase;
-            // The existing 880ms accepted-center formation grows directly
-            // from the dim reference. Exactly one body at its true rotation.
-            double alpha=phase>=1?1:.38+.62*Math.Clamp((phase-.17)/.68,0,1);
-            d.PushOpacity(alpha);d.DrawDrawing(entityDrawing);d.Pop();
+            // Only a successful calibration authorizes this one entity. Its
+            // existing 880ms contour formation starts with zero body opacity.
+            // The original PNG reaches full opacity without interpolating pose.
+            double alpha=phase>=1?1:Math.Clamp((phase-.17)/.68,0,1);
+            if(alpha>0)
+            {
+                d.PushOpacity(alpha);
+                if(!hc)d.DrawDrawing(contactShadow);
+                d.DrawDrawing(entityDrawing);d.Pop();
+            }
             if(phase<1&&!hc)
             {
                 d.PushTransform(entityTransform);WheelArtwork.Reveal(d,colors.Palette,phase);d.Pop();
             }
         }
-        else
-        {
-            // Static zero-orientation illustration only, NOT the current
-            // measured angle or a calibrated wheel. No pose transform is
-            // changed/reused during waiting, incomplete calibration or loss.
-            // The existing unavailable gauge opacity already dims the image.
-            d.PushOpacity(Opacity<.99?1:.38);
-            d.DrawDrawing(WheelArtwork.For(colors.Palette));d.Pop();
-        }
+        else d.DrawDrawing(StandbyMark()); // No bitmap, ghost rim, or shadow.
         if(arcAvailable)
         {
             d.PushTransform(markerPose);
             d.DrawGeometry(colors.Accent,null,PointerBlade);
-            if(!hc)d.DrawLine(new Pen(colors.Ink,1.6),new Point(304,22),new Point(304,37));
+            if(!hc)d.DrawLine(new Pen(colors.Ink,1.6),new Point(304,27),new Point(304,42));
             d.Pop();
         }
         // On loss the fixed engraved zero datum remains but there is no
@@ -460,6 +462,17 @@ internal sealed class Gauge : FrameworkElement
         foreach(int factor in new[]{-5,-3,3,5})
             TextAt(d,(Range*factor/10).ToString("+0;-0")+"°",15,colors.Muted,PointAt(301,factor*24),"Bahnschrift");
         d.Pop();
+    }
+    private DrawingGroup StandbyMark()
+    {
+        // The existing centered real numeric readout and caption are WPF
+        // TextBlocks, not replicated here. This fixed instrument wordmark is
+        // independent of angle, connectivity, animation mode and output.
+        double dpi=VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        if(standbyMark!=null&&standbyMarkDpi==dpi)return standbyMark;
+        var mark=new DrawingGroup();
+        using(var d=mark.Open())TextAt(d,"P2W   /   STEERING",15,colors.Muted,new Point(304,200),"Segoe UI");
+        mark.Freeze();standbyMarkDpi=dpi;return standbyMark=mark;
     }
     private void TextAt(DrawingContext d,string value,double size,Brush ink,Point at,string family)
     {

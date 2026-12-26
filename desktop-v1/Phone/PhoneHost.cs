@@ -14,8 +14,16 @@ using G7Probe;
 
 namespace G7Pro;
 
-internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetry> snapshot, Action<RemoteCenter> dashboardCenter, bool dashboard = true, RaceHub raceHub = null, bool pedalsMapped = false, bool touchPedals = false, bool touchButtons = false, bool handheld = false)
+internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetry> snapshot, Action<RemoteCenter> dashboardCenter, bool dashboard = true, RaceHub raceHub = null, bool pedalsMapped = false, bool touchPedals = false, bool touchButtons = false, bool handheld = false, bool experimentalPhoneHaptics = false)
 {
+    // Physical phone vibration could not be proven on the supported user device.
+    // Keep the experiment only in the isolated test build; no runtime option,
+    // settings migration, old client packet or production constructor can opt in.
+#if P2W_INTERNAL_PHONE_HAPTICS_TEST
+    internal bool PhoneHapticsEnabled => experimentalPhoneHaptics && steering && raceHub != null;
+#else
+    internal bool PhoneHapticsEnabled { get { _ = experimentalPhoneHaptics; return false; } }
+#endif
     internal const int Port = 38671;
     private volatile bool raceEnabled;
     // Presentation only: a fixed palette key, published by the desktop UI.
@@ -307,8 +315,8 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
                 // selected mapping sets these extra capabilities.
                 string theme = Theme;
                 var auth = TouchControls
-                    ? JsonSerializer.SerializeToUtf8Bytes(new { key, steering, dashboard, touch = true, touchPedals = TouchPedals, touchButtons = TouchButtons, handheldRange = HandheldRange, haptics = steering && raceHub != null, theme })
-                    : JsonSerializer.SerializeToUtf8Bytes(new { key, steering, dashboard, haptics = steering && raceHub != null, theme });
+                    ? JsonSerializer.SerializeToUtf8Bytes(new { key, steering, dashboard, touch = true, touchPedals = TouchPedals, touchButtons = TouchButtons, handheldRange = HandheldRange, haptics = PhoneHapticsEnabled, theme })
+                    : JsonSerializer.SerializeToUtf8Bytes(new { key, steering, dashboard, haptics = PhoneHapticsEnabled, theme });
                 await socket.SendAsync(auth, WebSocketMessageType.Text, true, authDeadline.Token);
             }
 
@@ -361,6 +369,7 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
                 // An 11-field IMU packet may legitimately have sequence 3.
                 if (packet[1] == 3 && packet.Length != 11)
                 {
+                    if (!PhoneHapticsEnabled) continue; // no demand, diagnostics or input lease
                     // Optional bounded diagnostic totals, never an input or
                     // keepalive. Invalid diagnostics do not change haptics.
                     if (packet.Length >= 4 && packet[3] == 2)
@@ -593,10 +602,10 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
             var center = latestCenter();
             var haptic = feedback.Haptic;
             long hold = feedback.Hold;
-            bool wantsHaptic = steering && haptic.Enabled && hold == 0;
+            bool wantsHaptic = PhoneHapticsEnabled && haptic.Enabled && hold == 0;
             var race = demand?.Read(RaceEnabled, wantsHaptic, haptic.Id);
             long now = Stopwatch.GetTimestamp();
-            var phoneMotion = steering && raceHub != null ? Input.Diagnostic : null;
+            var phoneMotion = PhoneHapticsEnabled ? Input.Diagnostic : null;
             bool phoneMotionFresh = phoneMotion is { } current && current.At >= feedback.Gate &&
                 Frame.Seconds(now, current.At) is >= 0 and < .20;
             bool phoneEligible = hold == 0 && phoneMotionFresh && RaceHub.PhoneHapticSafe(view, now);
@@ -610,7 +619,7 @@ internal sealed class PhoneHost(LanAdapter adapter, bool steering, Func<Telemetr
                 view.Throttle == 0 && view.Brake == 0 && view.Buttons == 0;
             Volatile.Write(ref feedback.HapticReportScope, wantsHaptic ? demand?.HapticReport : null);
             var phoneEffect = wantsHaptic && phoneMotionFresh ? demand?.Haptics(view, now) ?? default : default;
-            var haptics = steering && raceHub != null ? new
+            var haptics = PhoneHapticsEnabled ? new
             {
                 request = haptic.Id, enabled = wantsHaptic, eligible = phoneEligible, testAllowed, source = demand?.HapticSource ?? "off",
                 ready = phoneEligible && wantsHaptic && phoneEffect.Ready, revoked = phoneEffect.Revoked, resumable = phoneEffect.Resumable,

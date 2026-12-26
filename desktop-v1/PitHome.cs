@@ -93,13 +93,21 @@ internal sealed partial class MainWindow
     {
         if(angle is null||angleCaption is null||gauge is null||angleForWheel==shown)return;
         angleForWheel=shown;
-        // Historical mechanical region always places the real number above
-        // the wheel, including the dim illustrative uncalibrated preview.
-        // Preserve the latest measured WPF font line and clearance.
-        double top=PitMetrics.DialReadoutTop(homeAngleExtra);
-        angle.FontSize=39;angle.Height=PitMetrics.DialReadoutHeight;
-        Canvas.SetTop(angle,top);
-        angleCaption.Height=PitMetrics.DialCaptionHeight;Canvas.SetTop(angleCaption,top-PitMetrics.DialCaptionHeight);
+        if(shown)
+        {
+            // Fixed numerical HUD above the rotating wheel, not a rotated hub
+            // value. Existing angle TextBlock and every real datum are retained.
+            double top=PitMetrics.DialReadoutTop(homeAngleExtra);
+            angle.FontSize=39;angle.Height=PitMetrics.DialReadoutHeight;
+            Canvas.SetTop(angle,top);
+            angleCaption.Height=PitMetrics.DialCaptionHeight;Canvas.SetTop(angleCaption,top-PitMetrics.DialCaptionHeight);
+        }
+        else
+        {
+            angle.FontSize=64;angle.Height=79;
+            Canvas.SetTop(angle,PitMetrics.DialCenter(homeAngleExtra)-45);
+            angleCaption.Height=32;Canvas.SetTop(angleCaption,PitMetrics.DialCenter(homeAngleExtra)+35);
+        }
     }
 
     private void Home()

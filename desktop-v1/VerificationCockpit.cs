@@ -107,18 +107,16 @@ internal static partial class Verification
                     string geometry=$"{width}x{height} @{label}: dial {dial}, digits {digits}, caption {hint}, status {card}; " +
                         $"numberGap={numberGap:F3}, captionGap={captionGap:F3}, statusGap={statusGap:F3}, rimGap={rimGap:F3}";
                     File.AppendAllText(Path.Combine(folder,"cockpit-room-layout.txt"),geometry+Environment.NewLine);
-                    Require(numberGap>=4.99&&captionGap>=-.01&&hint.Top>=62.99&&statusGap>=29.99&&rimGap>=18.87,
+                    Require(numberGap>=4.99&&captionGap>=-.01&&hint.Top>=62.99&&statusGap>=10.99&&rimGap>=27.99,
                         "visible scale, wheel, fixed readout and status have measured clearances: "+geometry);
                     var realBounds=Bounds(g,view);
                     if(width>900)
                     {
-                        double scaleDiameter=realBounds.Width*2*PitMetrics.DialScaleRadius/PitMetrics.DialNative;
-                        double expectedScale=width==1600?385.1842105:425.5907895;
-                        double expectedWheel=width==1600?342.21:378.1085;
-                        Require(Math.Abs(scaleDiameter-expectedScale)<.65&&
-                            Math.Abs(PitMetrics.WheelInkWidth(realBounds.Width)-expectedWheel)<.65&&
-                            statusGap*realBounds.Width/dial.Width>=30&&numberGap*realBounds.Width/dial.Width>=8,
-                            "actual original mechanical size at this viewport, with clear number/status: "+geometry+ $" actual dial {realBounds}");
+                        double scaleDiameter=realBounds.Width*2*PitMetrics.DialOuterRadius/PitMetrics.DialNative;
+                        Require(scaleDiameter>=420&&scaleDiameter<=440&&
+                            PitMetrics.WheelInkWidth(realBounds.Width) is >=358 and <=365&&
+                            statusGap*realBounds.Width/dial.Width>=14&&numberGap*realBounds.Width/dial.Width>=8,
+                            "same-height client windows preserve the approx. 360px wheel, 430px scale and clear status: "+geometry+ $" actual dial {realBounds}");
                     }
                     else Require(numberGap*realBounds.Width/dial.Width>=5,"minimum actual client window keeps the readout clear: "+geometry);
                 }
@@ -128,6 +126,14 @@ internal static partial class Verification
             // driver test. The current wheel gate remains authoritative.
             static Canvas MechanicalStage(Canvas page)=>page.Children.OfType<CutPanel>().Select(p=>(Canvas)p.Child)
                 .Single(p=>p.Children.OfType<Gauge>().Any());
+            static IEnumerable<double> BitmapOpacities(Drawing drawing,double opacity=1)
+            {
+                if(drawing is ImageDrawing)yield return opacity;
+                if(drawing is DrawingGroup group)
+                    foreach(var child in group.Children)
+                        foreach(double alpha in BitmapOpacities(child,opacity*group.Opacity))yield return alpha;
+            }
+            Gauge stageGauge=null;
             void MechanicalShot(string key,int width,int height)
             {
                 var v=(FrameworkElement)win.Content;
@@ -136,22 +142,43 @@ internal static partial class Verification
                 var bitmap=new RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);bitmap.Render(v);
                 var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));
                 using var f=File.Create(Path.Combine(folder,$"game-entry-cockpit-mechanical-{width}x{height}-{key}-synthetic.png"));encoder.Save(f);
+                // Inspect the actual generated WPF drawing after rendering, not
+                // just the logical WheelPresented flag. A translucent bitmap is
+                // forbidden before centering or after loss, even if a flag says hidden.
+                var g=stageGauge ?? throw new InvalidOperationException("missing mechanical fixture gauge");
+                var drawing=VisualTreeHelper.GetDrawing(g);
+                Require(drawing!=null,"actual gauge drawing generated");
+                var opacities=BitmapOpacities(drawing).ToArray();
+                if(!g.WheelPresented)Require(opacities.Length==0,"no bitmap whatsoever in uncalibrated/lost WPF frame "+key);
+                else if(g.RevealPhase>=1)Require(opacities.Length==1&&Math.Abs(opacities[0]-1)<.001,"exactly one opaque actual wheel after assembly "+key);
+                else if(g.RevealPhase>.17)Require(opacities.Length==1&&opacities[0]>0&&opacities[0]<=1,"one accepted-center forming native bitmap "+key);
+                else Require(opacities.Length==0,"zero wheel bitmap at the start of formation "+key);
             }
             foreach(var (width,height) in new[]{(1600,900),(1440,900)})
             {
                 var stage=MechanicalStage((Canvas)win.VerifyPage("home",stopped));
+                stageGauge=stage.Children.OfType<Gauge>().Single();
                 var idleMechanical=win.VerifyCockpitFrame(stopped);
-                Require(idleMechanical.Wheel.IllustrativeWheel&&!idleMechanical.Wheel.WheelPresented&&!idleMechanical.Wheel.SignalAvailable&&
-                    idleMechanical.Angle=="—"&&idleMechanical.Caption=="等待连接 · 示意轮","unpowered reference wheel cannot claim a measured pose");
+                Require(!idleMechanical.Wheel.WheelPresented&&!idleMechanical.Wheel.SignalAvailable&&
+                    idleMechanical.Angle=="—"&&idleMechanical.Caption=="等待连接","unpowered state has no measured wheel");
                 MechanicalShot("00-standby",width,height);
                 var link=ready with{Stage=0,Angle=0,CenterEpoch=0};
                 var linked=win.VerifyCockpitFrame(link);
-                Require(linked.Wheel.IllustrativeWheel&&!linked.Wheel.WheelPresented&&!linked.Wheel.SignalAvailable&&
-                    linked.Angle=="—","actual link still has only the low-bright illustration");
+                Require(!linked.Wheel.WheelPresented&&!linked.Wheel.SignalAvailable&&
+                    linked.Angle=="—","actual link shows no wheel before calibration");
                 var wings=stage.Children.OfType<PitRoad>().Single();
                 var ceremony=stage.Children.OfType<MotionInk>().Single();
                 Brush steel=new Colorset(store.Settings).Ready;
                 long stamp=Stopwatch.GetTimestamp(),hz=Stopwatch.Frequency;
+                var waitingLink=win.VerifyCockpitFrame(link with{Fresh=false,MotionReady=false,PadReady=false});
+                Require(!waitingLink.Wheel.WheelPresented&&!waitingLink.Wheel.SignalAvailable,"waiting scan is not a measured pose");
+                ceremony.VerificationFrame(MotionInk.Scene.Scan,steel,.54);
+                MechanicalShot("00a-waiting-scan",width,height);
+                var scan=VisualTreeHelper.GetDrawing(ceremony);
+                Require(scan!=null&&!scan.Bounds.IsEmpty&&scan.Bounds.Width>0&&scan.Bounds.Height>0&&
+                    scan.Bounds.Bottom<=ceremony.ActualHeight*.5+1,
+                    "actual waiting fingers occupy the visible upper instrument, never below the status card");
+                ceremony.Clear();win.VerifyCockpitFrame(link);
                 wings.PlayCue(MotionInk.Scene.Link,false,stamp);
                 Require(!wings.CueActive&&wings.CueStarts==0,"no unverified link flow");
                 wings.PlayCue(MotionInk.Scene.Link,true,stamp);
@@ -163,16 +190,18 @@ internal static partial class Verification
                 wings.ClearMotion();ceremony.Clear();
                 var turn=ready with{Stage=3,Preview=18.5,Recenter=true,CenterEpoch=0};
                 var uncentered=win.VerifyCockpitFrame(turn);
-                Require(uncentered.Wheel.IllustrativeWheel&&!uncentered.Wheel.WheelPresented&&
+                Require(!uncentered.Wheel.WheelPresented&&
                     uncentered.Wheel.SignalAvailable&&uncentered.Wheel.EntityAngle==0&&uncentered.Angle=="+18.5°",
-                    "true preview readout remains independent of the uncalibrated fixed illustration");
+                    "true preview readout without any wheel before accepted center");
                 MechanicalShot("02-preview",width,height);
                 var accepted=ready with{Angle=0,CenterEpoch=1};
                 var recentered=win.VerifyCockpitFrame(accepted).Wheel;
-                Require(recentered.WheelPresented&&!recentered.IllustrativeWheel&&recentered.EntityAngle==0,
-                    "accepted center, not illustration, authorizes real rotation");
+                Require(recentered.WheelPresented&&recentered.EntityAngle==0,
+                    "accepted center authorizes real rotation");
                 // The old steel alignment fingers remain the actual ceremony;
-                // the newer 880ms particle sequence grows from dim to real.
+                // the 880ms particle sequence starts with no bitmap.
+                recentered.VerificationWheelPhase(.02);
+                MechanicalShot("03-formation-start-no-bitmap",width,height);
                 recentered.VerificationWheelPhase(.55);
                 ceremony.VerificationFrame(MotionInk.Scene.Center,steel,.56);
                 MechanicalShot("03a-center-formation",width,height);
@@ -195,14 +224,43 @@ internal static partial class Verification
                 Require(!wings.CueActive&&!wings.TrailActive,"finite event and measured stationary flow settle");
                 var staleMechanical=actual with{Fresh=false,Live=false,MotionReady=false,PadReady=false,ResumePending=true};
                 var lost=win.VerifyCockpitFrame(staleMechanical);
-                Require(lost.Wheel.IllustrativeWheel&&!lost.Wheel.WheelPresented&&!lost.Wheel.SignalAvailable&&
+                Require(!lost.Wheel.WheelPresented&&!lost.Wheel.SignalAvailable&&
                     lost.Wheel.EntityAngle==-83.25&&lost.Angle=="—"&&lost.Caption=="角度不可用 · 不输出"&&
-                    !wings.CueActive&&!wings.TrailActive,"loss shows neutral illustration rather than the stale actual pose");
+                    !wings.CueActive&&!wings.TrailActive,"loss removes the entire wheel rather than showing a stale pose");
                 ceremony.Clear();MechanicalShot("05-protection",width,height);
                 wings.PlayCue(MotionInk.Scene.Link,true,stamp+3*hz);
                 wings.Sample(null,false,false,true,stamp+3*hz+(long)(hz*.1));
                 Require(!wings.CueActive&&!wings.TrailActive,"reduced/off suppress extra flow even with valid link");
             }
+            // Reproduce the user's actual mobile full-control range instead of
+            // merely showing the 900-degree hand-controller fixture. Only the
+            // isolated temporary profile is changed; all phone code is untouched.
+            store.SaveDevices(ConnectionPlan.Layout(ConnectPlan.PhoneFull,DeviceMap.Default,true));
+            foreach(var (width,height) in new[]{(1600,900),(1440,900),(900,570)})
+            {
+                var stage=MechanicalStage((Canvas)win.VerifyPage("home",stopped));
+                stageGauge=stage.Children.OfType<Gauge>().Single();
+                Require(stageGauge.Range==GameProfile.PhoneHandheldRange&&stageGauge.Range==180,
+                    "actual full phone map displays handheld 180-degree fixed scale");
+                MechanicalShot("06-phone-standby",width,height);
+                foreach(double raw in new[]{0d,15.7})
+                {
+                    var exact=ready with{Angle=raw,CenterEpoch=1};
+                    var frame=win.VerifyCockpitFrame(exact);
+                    Require(frame.Wheel.WheelPresented&&frame.Wheel.EntityAngle==raw&&frame.Wheel.Angle==raw&&
+                        frame.Angle==raw.ToString("+0.0;-0.0;0.0",System.Globalization.CultureInfo.InvariantCulture)+"°"&&
+                        frame.Wheel.SignalArcStep==(int)Math.Round(raw/90*120*2),
+                        "actual phone 180-degree scale follows exact raw pose");
+                    frame.Wheel.FinishWheelReveal();
+                    MechanicalShot("07-phone-"+raw.ToString("0.0",System.Globalization.CultureInfo.InvariantCulture),width,height);
+                    var v=(FrameworkElement)win.Content;
+                    var bounds=frame.Wheel.TransformToAncestor(v).TransformBounds(new Rect(frame.Wheel.RenderSize));
+                    double scale=2*bounds.Width*PitMetrics.DialOuterRadius/PitMetrics.DialNative;
+                    if(width>900)Require(scale>=420&&scale<=440&&PitMetrics.WheelInkWidth(bounds.Width) is >=358 and <=365,
+                        "phone full-control has the same exact measured generous instrument size");
+                }
+            }
+            store.SaveDevices(DeviceMap.Default);
             // Full application shell, all existing six palettes, no mockup renderer.
             foreach (var p in PitPalette.Choices)
             {
@@ -225,7 +283,7 @@ internal static partial class Verification
             CheckLive(centered, "0.0°");
             CheckLive(negative, "-219.9°");
 
-            // Last wheel pose intentionally remains dim, but NOT an active arc or a zero reading.
+            // Last raw transform is retained internally; no wheel drawing or active arc remains.
             var stale = negative with {Live=false, Fresh=false, MotionReady=false, PadReady=false, ResumePending=true};
             var pause = win.VerifyCockpitFrame(stale);
             Require(ReferenceEquals(wheel,pause.Wheel) && !wheel.SignalAvailable && !wheel.SignalLive &&

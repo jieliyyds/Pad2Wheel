@@ -29,6 +29,13 @@ internal static partial class Verification
         store.SaveDevices(DeviceMap.Default);
         var win = new MainWindow(store,true);
         var stopped = new Telemetry("主题联动验收");
+        var experiment = new PhoneHost(new("policy-fixture",IPAddress.Loopback,8),true,()=>stopped,_=>{},
+            dashboard:true,raceHub:new RaceHub(0),touchPedals:true,touchButtons:true,handheld:true,experimentalPhoneHaptics:true);
+        // This path is executed in the extracted shipping application, not
+        // the PhoneTests assembly. Even an explicit experimental argument
+        // cannot enable phone vibration inside production builds.
+        try { Require(!experiment.PhoneHapticsEnabled,"shipping phone vibration hard-disabled, even with explicit experimental argument"); }
+        finally { experiment.StopAsync().GetAwaiter().GetResult(); }
         var host = new PhoneHost(new("theme-fixture",IPAddress.Loopback,8),false,()=>stopped,_=>{},dashboard:true);
         using var peer = new ClientWebSocket();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
@@ -97,7 +104,7 @@ internal static partial class Verification
             host.SetTheme("https://example.invalid/color");
             Require(host.Theme=="apex-dark","arbitrary theme rejected without changing the current palette");
             Require(host.Input.Diagnostic==null,"theme selection does not synthesize motion");
-            File.WriteAllText(Path.Combine(folder,"phone-theme-wpf.txt"),"PASS: six real WPF palette selections on one authenticated loopback WSS connection; input untouched.\n"+string.Join("\n",report));
+            File.WriteAllText(Path.Combine(folder,"phone-theme-wpf.txt"),"PASS: shipping phone vibration hard-disabled even with explicit experimental argument; six real WPF palette selections on one authenticated loopback WSS connection; input untouched.\n"+string.Join("\n",report));
         }
         finally
         {

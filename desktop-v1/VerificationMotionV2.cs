@@ -221,8 +221,8 @@ internal static partial class Verification
             var lost=live with{Fresh=false,Live=false,MotionReady=false,PadReady=false,ResumePending=true};
             var afterLoss=win.VerifyCockpitFrame(lost);
             Require(first.Ceremony.CurrentScene==MotionInk.Scene.None&&afterLoss.Angle=="—"&&afterLoss.Gas.Value==0
-                &&afterLoss.Brake.Value==0&&!afterLoss.Wheel.SignalLive&&afterLoss.Wheel.IllustrativeWheel&&
-                !firstRoad.CueActive&&!firstRoad.TrailActive,"loss cancels events, clears actual wheel and uses only dim illustration");
+                &&afterLoss.Brake.Value==0&&!afterLoss.Wheel.SignalLive&&!afterLoss.Wheel.WheelPresented&&
+                !firstRoad.CueActive&&!firstRoad.TrailActive,"loss cancels events, clears the actual wheel with no reference illustration");
             Shot("09-disconnected");
             win.VerifyPage("home",live);
             Require(win.VerifyMotionElements().Ceremony.CurrentScene==MotionInk.Scene.None,
@@ -276,7 +276,7 @@ internal static partial class Verification
             ChooseMode(MotionLook.Full);
             win.VerifyPage("home",stopped);win.UpdateLayout();
             var unready=win.VerifyCockpitFrame(recenter).Wheel;
-            Require(!unready.WheelPresented&&unready.IllustrativeWheel,"uncalibrated pose stays illustrative only");
+            Require(!unready.WheelPresented,"uncalibrated pose presents no wheel");
             var formed=win.VerifyCockpitFrame(centered).Wheel;
             Require(formed.WheelPresented&&formed.WheelRevealStarts==1,
                 "observed new successful center produces one entity reveal");

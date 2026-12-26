@@ -193,14 +193,19 @@ public sealed class MotionInk : FrameworkElement
         double unit=Math.Clamp(radius/206, .46, 1.6);
         if(scene==Scene.Scan)
         {
-            // Two finite opposing search fingers, no radar/progress fiction.
-            double extent=.44+ease*.96;
+            // Same two finite search fingers and 900ms travel. Follow the
+            // visible upper engraved scale so the enlarged dial never hides
+            // its waiting animation behind the bottom status card. No radar
+            // progress, phantom pose, or change to the actual Link/Center/Live.
+            double extent=.44+ease*.96, theta=.18+extent;
+            double scanRadius=DialDiameter>0?Math.Min(radius,DialDiameter*PitMetrics.DialOuterRadius/PitMetrics.DialNative):radius;
             foreach(double side in new[]{-1.0,1.0})
             {
-                double a=side>0 ? .18 + extent : Math.PI-.18-extent;
-                Arc(dc,center,radius-5*unit,a,.29,Pen(2.7*unit,.77*alpha));
-                dc.DrawLine(Pen(1.4*unit,.48*alpha),Polar(center,radius-15*unit,a),
-                    Polar(center,radius-1*unit,a));
+                double head=side>0?-theta:Math.PI+theta;
+                double a=side>0?head:head-.29;
+                Arc(dc,center,scanRadius-5*unit,a,.29,Pen(2.7*unit,.77*alpha));
+                dc.DrawLine(Pen(1.4*unit,.48*alpha),Polar(center,scanRadius-15*unit,head),
+                    Polar(center,scanRadius-1*unit,head));
             }
             return;
         }

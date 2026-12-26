@@ -65,7 +65,7 @@ internal static partial class Verification
         Telemetry ReadView()=>Volatile.Read(ref current) with { FrameAt=Now() };
         using var worker=hub.Run(ReadView,default,-1);
         var host=new PhoneHost(new("haptic-test",IPAddress.Loopback,8),true,ReadView,_=>{},false,hub,
-            true,true,true,true);
+            true,true,true,true,experimentalPhoneHaptics:true);
         string key=host.Link.Split('#')[1];
         using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var ct=deadline.Token;
