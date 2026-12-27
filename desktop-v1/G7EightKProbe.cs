@@ -5,6 +5,8 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Automation;
+using System.Windows.Threading;
 using G7Probe;
 using G7Pro.Extensions;
 using Microsoft.Win32.SafeHandles;
@@ -205,12 +207,18 @@ internal static class G7EightKProbe
             token.ThrowIfCancellationRequested();
             stage.Report(phase.Instruction);
             long end=watch.ElapsedTicks+(long)(phase.DurationMs*(Stopwatch.Frequency/1000d));
-            var samples=new List<Capture>(2048);int invalid=0,heartbeats=0;
+            var samples=new List<Capture>(2048);int invalid=0,heartbeats=0,lastSeconds=-1;
             try
             {
                 while(watch.ElapsedTicks<end)
                 {
                     token.ThrowIfCancellationRequested();
+                    int seconds=Math.Max(1,(int)Math.Ceiling(Ms(end-watch.ElapsedTicks)/1000));
+                    if(seconds!=lastSeconds)
+                    {
+                        lastSeconds=seconds;
+                        stage.Report(phase.Instruction+"  剩余 "+seconds+" 秒");
+                    }
                     using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);timeout.CancelAfter(500);
                     try
                     {
@@ -341,8 +349,93 @@ internal static class G7EightKProbe
             var normal=new HomeInputScan([new(0x1004,"OLD")],[0],true,null,false);
             var alternate=new HomeInputScan([new(0x109C,"ALT")],[],true,"ALT",false);
             if(normal.G7()?.Product!=0x1004||alternate.G7()?.Product!=0x109C||new HomeInputScan([],[],true,null,false).DetectedRows(false,false).Any(row=>row.Row.Kind==HomeInputKind.G7EightK))throw new InvalidDataException("legacy/empty detection");
-            File.WriteAllText(output,"PASS: 10FC exact root/unique descriptor gate; candidate ranges, both endians, privacy-minimal aggregate report, ordering/coverage/duplicates, no-device zero writes, distinct home row, no implicit driving, legacy 1004/109C unchanged. Synthetic only.");return 0;
+            VerifyMenu(folder);
+            File.WriteAllText(output,"PASS: 10FC exact root/unique descriptor gate; candidate ranges, both endians, privacy-minimal aggregate report, ordering/coverage/duplicates, no-device zero writes, actual WPF picker-to-probe, distinct home row, no implicit driving, legacy 1004/109C unchanged. Synthetic only.");return 0;
         }catch(Exception e){File.WriteAllText(output,e.ToString());return 1;}
+    }
+    // Exercise the actual shipped WPF picker and diagnostic dialog using an
+    // impossible synthetic receiver fingerprint. A real 10FC must never be
+    // opened by this fixture. Verify no implicit driving ticket or mapping.
+    private static void VerifyMenu(string folder)
+    {
+        Application.Current.ShutdownMode=ShutdownMode.OnExplicitShutdown;
+        string scratch=Path.Combine(folder,"g7-eightk-menu-fixture-"+Guid.NewGuid().ToString("N"));
+        MainWindow window=null;
+        try
+        {
+            var profiles=new Profiles(scratch);
+            window=new MainWindow(profiles,true);
+            window.VerifyPage("home",new Telemetry("未启动"));
+            const string fakeRoot="__NO_REAL_DEVICE_8K_VERIFY__";
+            var scan=new HomeInputScan([new(0x10FC,fakeRoot)],[0],true,null,false);
+            HomeInputTicket ticket=null;Exception failure=null;
+            int state=0,ticks=0;
+            static IEnumerable<DependencyObject> All(DependencyObject node)
+            {
+                yield return node;
+                foreach(var child in LogicalTreeHelper.GetChildren(node).OfType<DependencyObject>())
+                    foreach(var item in All(child))yield return item;
+            }
+            var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(30)};
+            timer.Tick+=(_,_) =>
+            {
+                var picker=Application.Current.Windows.OfType<Window>().FirstOrDefault(w=>w.IsVisible&&w.Title=="连接设备");
+                var diag=Application.Current.Windows.OfType<Window>().FirstOrDefault(w=>w.IsVisible&&w.Title=="天王星 8K 兼容验证");
+                try
+                {
+                    if(++ticks>300)throw new InvalidOperationException("8K menu fixture timed out.");
+                    if(state==0&&picker!=null)
+                    {
+                        var buttons=All(picker).OfType<Button>().ToArray();
+                        Button Find(string id)=>buttons.SingleOrDefault(b=>AutomationProperties.GetAutomationId(b)==id);
+                        var row=Find("device-found-G7EightK-0");
+                        if(row==null||Find("home-connect-refresh")?.IsEnabled!=true)return;
+                        if(!row.IsEnabled||Find("home-connect-start")?.IsEnabled!=false)
+                            throw new InvalidDataException("8K row must not implicitly route game");
+                        state=1;
+                        // Open the nested modal from a queued callback so the
+                        // timer can inspect the dialog during its dispatcher loop.
+                        picker.Dispatcher.BeginInvoke(new Action(()=>row.RaiseEvent(new RoutedEventArgs(Button.ClickEvent))));
+                    }
+                    else if(state==1&&diag!=null)
+                    {
+                        var controls=All(diag).OfType<Button>().ToArray();
+                        var start=controls.Single(b=>AutomationProperties.GetAutomationId(b)=="g7-eightk-start");
+                        var copy=controls.Single(b=>AutomationProperties.GetAutomationId(b)=="g7-eightk-copy");
+                        if(!start.IsEnabled||copy.IsEnabled)throw new InvalidDataException("initial 8K dialog controls");
+                        state=2;
+                        diag.Dispatcher.BeginInvoke(new Action(()=>start.RaiseEvent(new RoutedEventArgs(Button.ClickEvent))));
+                    }
+                    else if(state==2&&diag!=null)
+                    {
+                        var copy=All(diag).OfType<Button>().Single(b=>AutomationProperties.GetAutomationId(b)=="g7-eightk-copy");
+                        if(!copy.IsEnabled)return;
+                        var result=All(diag).OfType<TextBox>().Single(t=>AutomationProperties.GetAutomationId(t)=="g7-eightk-report");
+                        if(!result.IsReadOnly||!result.Text.Contains("未打开")||result.Text.Contains("HID 1")||result.Text.Contains("阶段"))
+                            throw new InvalidDataException("actual 8K no-device report");
+                        state=3;diag.Close();
+                    }
+                    else if(state==3&&picker!=null&&diag==null)
+                    {
+                        var start=All(picker).OfType<Button>().Single(b=>AutomationProperties.GetAutomationId(b)=="home-connect-start");
+                        if(start.IsEnabled)throw new InvalidDataException("diagnostic changed driving selection");
+                        state=4;timer.Stop();picker.Close();
+                    }
+                }
+                catch(Exception error)
+                {
+                    failure=error;timer.Stop();
+                    diag?.Close();picker?.Close();
+                }
+            };
+            timer.Start();
+            window.VerifyHomeConnections(_=>scan,t=>ticket=t);
+            timer.Stop();
+            if(failure!=null)throw failure;
+            if(state!=4||ticket!=null||profiles.Devices!=DeviceMap.Default||File.Exists(Path.Combine(profiles.Root,"devices.json")))
+                throw new InvalidDataException("8K menu fixture must not drive or persist a map");
+        }
+        finally{window?.Close();if(Directory.Exists(scratch))Directory.Delete(scratch,true);}
     }
     internal static void Show(Window owner,string root)
     {
@@ -351,6 +444,9 @@ internal static class G7EightKProbe
         var status=new TextBlock{Text="只保留本次的天王星 8K 接收器并退出游戏、官方手柄软件。点开始后按 10 条提示操作，每一步停住等待下一条；约 50 秒。只发送临时心跳，不改设置、配对、驱动或固件，不输出游戏；报告只包含匿名候选统计。",TextWrapping=TextWrapping.Wrap};panel.Children.Add(status);
         var result=new TextBox{IsReadOnly=true,AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Height=250,Margin=new Thickness(0,12,0,12)};panel.Children.Add(result);
         var start=new Button{Content="开始检测",Height=36};var copy=new Button{Content="复制报告",IsEnabled=false,Height=36};panel.Children.Add(start);panel.Children.Add(copy);
+        AutomationProperties.SetAutomationId(start,"g7-eightk-start");
+        AutomationProperties.SetAutomationId(copy,"g7-eightk-copy");
+        AutomationProperties.SetAutomationId(result,"g7-eightk-report");
         using var cancel=new CancellationTokenSource();
         CancellationToken token=cancel.Token;bool running=false,closePending=false;
         dialog.Closing+=(_,e)=>
