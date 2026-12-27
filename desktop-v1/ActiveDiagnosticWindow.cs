@@ -81,7 +81,7 @@ internal sealed partial class MainWindow
             return CollectPhases(prompt,token,"当前体感服务快照（仅观察，未启动或改变服务）",()=>{
                 var t=engine.State;
                 if(t.Live||!engine.Busy)throw new InvalidOperationException();
-                return (t.MotionReady&&t.FrameAt>0&&G7Probe.Frame.Seconds(Stopwatch.GetTimestamp(),t.FrameAt)<.5?(double?)t.DisplayAngle:null,t.PadReady&&!t.Ambiguous?new Pad{Throttle=t.Throttle,Brake=t.Brake,Buttons=t.Buttons}:null,null,0u);
+                return (!t.MappedSteering&&t.MotionReady&&t.FrameAt>0&&G7Probe.Frame.Seconds(Stopwatch.GetTimestamp(),t.FrameAt)<.5?(double?)t.DisplayAngle:null,t.PadReady&&!t.Ambiguous?new Pad{Throttle=t.Throttle,Brake=t.Brake,Buttons=t.Buttons}:null,null,0u);
             });
         }
         using var lockout=new Mutex(false,@"Global\OpenBot.G7ProWheelM1.Control");

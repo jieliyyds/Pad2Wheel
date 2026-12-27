@@ -41,6 +41,17 @@ internal sealed partial class MainWindow
     // Lightweight render path: no interpolation, no per-frame WPF chart or static dial rebuild.
     private void DrawPose(Telemetry s)
     {
+        if(Map.IsKp40Trial||s.MappedSteering&&s.Running)
+        {
+            double? ratio=s.Running&&s.Fresh?s.MappedPosition:null;
+            gauge.ShowMapped(ratio,s.Live);gauge.ClearMotionDetail();
+            road?.Sample(null,false,false);effects?.Clear();
+            PositionWheelReadout(false);gauge.Opacity=ratio.HasValue?1:.65;
+            Set(angleCaption,s.Live?"官方映射比例  /  虚拟三轴输出":"官方映射比例  /  非真实角度");
+            Set(angle,ratio is double p&&double.IsFinite(p)?p.ToString("+0.0%;-0.0%;0.0%",CultureInfo.InvariantCulture):"—");
+            return;
+        }
+        gauge.ClearMappedScale();
         bool preview = s.Preview.HasValue;
         double degrees = s.DisplayAngle;
         bool finite=double.IsFinite(degrees);
@@ -81,6 +92,7 @@ internal sealed partial class MainWindow
     private static string Ms(double value) => value < 0 ? "—" : $"{value:F1} ms";
     private void ShowDrivingReport(Telemetry view)
     {
+        if(Map.IsKp40Trial){Set(driveStamp,"北通映射实验 · 非物理角度");Set(driveRates,"本次结束后在输入诊断中查看真实写入统计");Set(driveNote,"不记录原始帧/路径；实际游戏响应需由玩家确认。");return;}
         var report = view.PreviousDrive;
         string stamp = report is null ? "仅本次打开软件有效" :
             $"{report.Game}  ·  {report.Source}  ·  {report.EndedAt.LocalDateTime:MM-dd HH:mm:ss}";

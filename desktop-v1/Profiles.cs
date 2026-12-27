@@ -14,6 +14,14 @@ internal sealed record GameProfile(string Id, string Name, string Process, bool 
         return fresh && Math.Abs(angle) <= 1 && pad.Throttle <= 3 && pad.Brake <= 3 && pad.Buttons == 0 ? next : previous;
     }
 
+    internal double OutputMapped(double ratio)
+    {
+        if(!double.IsFinite(ratio)||Math.Abs(ratio)>1)throw new ArgumentOutOfRangeException(nameof(ratio));
+        double magnitude=Math.Abs(ratio);
+        double value=Curve switch {"soft"=>Math.Pow(magnitude,1.35),"quick"=>Math.Pow(magnitude,.75),_=>magnitude};
+        return Math.CopySign(value,ratio);
+    }
+
     // Pure handheld mode uses an independent physical travel; the persisted
     // game/physical-wheel range is unchanged and the same deadzone/curve apply.
     internal const int PhoneHandheldRange = 180;
@@ -230,7 +238,7 @@ internal sealed class Profiles
             if (Directory.Exists(root)) RequireSafeDirectory();
             text = Read(Path.Combine(root, "devices.json"));
             var saved = JsonSerializer.Deserialize<DeviceMap>(text);
-            if (saved is not { Valid: true }) throw new JsonException();
+            if (saved is not { Valid: true } || saved.ContainsKp40Trial) throw new JsonException();
             return (saved, "valid:" + DeviceJson(saved), false, true);
         }
         catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
@@ -263,7 +271,7 @@ internal sealed class Profiles
 
     internal void SaveDevices(DeviceMap value, DeviceMap expected = null)
     {
-        if (value is not { Valid: true }) throw new InvalidOperationException("设备或通道分配无效。");
+        if (value is not { Valid: true } || value.ContainsKp40Trial) throw new InvalidOperationException("设备或通道分配无效；实验方案仅本次使用，不写入已保存分配。");
         using var guard = new Mutex(false, @"Local\OpenBot.Pad2Wheel.DeviceMappingWrite");
         bool held;
         try { held = guard.WaitOne(500); }

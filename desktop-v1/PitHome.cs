@@ -186,10 +186,12 @@ internal sealed partial class MainWindow
         else if (Map.UsesPhone) phoneLink = PitAction(inputs, "手机连接", OpenPhonePanel, 26, 548, 191);
         else PitAction(inputs, "＋ 添加设备", () => Navigate("devices"), 26, 548, 191);
         if (Map.Hardware.Ports.Length > 0) PitAction(inputs, "外设连接与校准", ProbePorts, 229, 548, 198);
-        if (Map.Steering == Source.G7)
+        if(Map.IsKp40Trial)
+            homeCalibrate=PitAction(inputs,"校准方向盘",Calibrate,229,548,198);
+        else if (Map.Steering == Source.G7)
             homeCalibrate = PitAction(inputs, "60° 手持快速校准", Calibrate, 229, Map.Hardware.Ports.Length > 0 ? 606 : 548, 198);
         if (Map.UsesPad)
-            Add(inputs, Text("驾驶油门 / 按键可用同一只手柄", 14, colors.Muted), 26, 620, 386, 32);
+            Add(inputs, Text(Map.IsKp40Trial?"仅虚拟油刹 / 原物理按键不复制":"驾驶油门 / 按键可用同一只手柄", 14, colors.Muted), 26, 620, 386, 32);
 
         StretchPanel(inputs);
         Lower(inputs, 420);
@@ -284,9 +286,14 @@ internal sealed partial class MainWindow
         AnchorY((FrameworkElement)panel.Parent, .5);
         Add(panel, Text("实时链路   /   最近 150 次采样", 23, strong: true), 26, 24, 555);
         PitAction(panel, "返回底座", () => { detailsOpen = false; Rebuild(); }, 839, 18, 151);
-        Add(panel, Text("转向角度", 15, colors.Accent), 28, 115, 108);
-        Add(panel, Text("输入心跳", 15, colors.Good), 28, 201, 108);
-        Add(panel, trace, 124, 81, 864, 164);
+        if(Map.IsKp40Trial)
+            Add(panel,Text("北通官方映射来源只有比例，不测物理角度波形。实际普通输入、前台、三轴成功写入及停止分类已纳入原有输入诊断。",18,colors.Muted),30,102,940,129);
+        else
+        {
+            Add(panel, Text("转向角度", 15, colors.Accent), 28, 115, 108);
+            Add(panel, Text("输入心跳", 15, colors.Good), 28, 201, 108);
+            Add(panel, trace, 124, 81, 864, 164);
+        }
         Add(panel, Text("输入处理频率", 15, colors.Muted), 27, 270, 180);
         Add(panel, Text("方向盘实际输出", 15, colors.Muted), 252, 270, 200);
         Add(panel, inputRate, 27, 300, 194, 40);
@@ -333,7 +340,8 @@ internal sealed partial class MainWindow
             CockpitPolish.Pulse(homeStatusGlow,changed && s.Running && s.Fresh && CanAnimateCockpit(),480,.62);
         }
         var guidance = OnboardingProgress.Read(s,inputReport.Current,Current,false,RoutingCleanupUnconfirmed);
-        if ((string)homeGuide.Content != guidance.HomeLabel) homeGuide.Content=guidance.HomeLabel;
+        string guideLabel=Map.IsKp40Trial&&guidance.CenterReady&&!s.MappedArmed?"启用方向盘 · 使用指引":guidance.HomeLabel;
+        if ((string)homeGuide.Content != guideLabel) homeGuide.Content=guideLabel;
         string guideHint=guidance.Detail(guidance.NextStep);
         if (homeGuide.ToolTip as string != guideHint) homeGuide.ToolTip=guideHint;
         bool prompt = homeCenter.IsEnabled && s.Recenter;

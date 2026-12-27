@@ -12,11 +12,13 @@ internal sealed record ChannelSetup(
     string Steering = ChannelSetup.G7ProMotion,
     string Pedals = ChannelSetup.XInputTriggers,
     string Buttons = ChannelSetup.XInputButtons,
-    bool Dashboard = false, PhoneInput Phone = null, Rack Rig = null, HomeInputTicket HomeInput = null, bool CheckedSavedRoles=false)
+    bool Dashboard = false, PhoneInput Phone = null, Rack Rig = null, HomeInputTicket HomeInput = null, bool CheckedSavedRoles=false,long MappedEventEpoch=0)
 {
     internal const string Off = "off";
     internal const string PhoneMotion = "phone-imu";
     internal const string G7ProMotion = "g7pro-imu";
+    // Engine owns this separate normalized lane; never pass it to IMotionSource/Frame.
+    internal const string Kp40MappedMotion = "kp40-official-mapped-trial";
     internal const string XInputTriggers = "xinput-triggers";
     internal const string XInputButtons = "xinput-buttons";
     internal const string PhoneTouchPedals = "phone-touch-pedals";

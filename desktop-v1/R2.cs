@@ -131,7 +131,7 @@ internal sealed class Gauge : FrameworkElement
     private DrawingGroup dial,standbyMark;
     private readonly DrawingGroup contactShadow=new();
     private double standbyMarkDpi;
-    private bool dialHighContrast,arcAvailable,arcLive;
+    private bool dialHighContrast,arcAvailable,arcLive,mappedScale;
     private int arcStep;
     private double degrees;
     private int range=900;
@@ -273,6 +273,18 @@ internal sealed class Gauge : FrameworkElement
         FinishWheelReveal();
         if(wheelPresented)SetValue(RevealPhaseProperty,Math.Clamp(p,0,1));
     }
+    // Official mapped steering is a unitless proportion. It has a separate
+    // fixed percent scale and never supplies entityPose or a physical degree.
+    internal void ShowMapped(double? ratio,bool live)
+    {
+        if(!mappedScale){mappedScale=true;InvalidateVisual();}
+        pendingRevealEpoch=null;FinishWheelReveal();if(wheelPresented){wheelPresented=false;InvalidateVisual();}
+        double? value=ratio is double p&&double.IsFinite(p)&&Math.Abs(p)<=1?p:null;
+        markerPose.Angle=value.GetValueOrDefault()*120;
+        Signal(value.HasValue,live);UpdateArc();
+    }
+    internal bool MappedScale=>mappedScale;
+    internal void ClearMappedScale(){if(mappedScale){mappedScale=false;Signal(false,false);Angle=degrees;InvalidateVisual();}}
     internal void Signal(bool available,bool live)
     {
         bool actual=available&&live;
@@ -449,6 +461,7 @@ internal sealed class Gauge : FrameworkElement
                 d.PushTransform(entityTransform);WheelArtwork.Reveal(d,colors.Palette,phase);d.Pop();
             }
         }
+        else if(mappedScale)TextAt(d,"P2W   /   MAPPED INPUT",15,colors.Muted,new Point(304,200),"Segoe UI");
         else d.DrawDrawing(StandbyMark()); // No bitmap, ghost rim, or shadow.
         if(arcAvailable)
         {
@@ -460,7 +473,7 @@ internal sealed class Gauge : FrameworkElement
         // On loss the fixed engraved zero datum remains but there is no
         // moving red cursor, stale pose, or fabricated measured value.
         foreach(int factor in new[]{-5,-3,3,5})
-            TextAt(d,(Range*factor/10).ToString("+0;-0")+"°",15,colors.Muted,PointAt(301,factor*24),"Bahnschrift");
+            TextAt(d,mappedScale?(factor*20).ToString("+0;-0")+"%":(Range*factor/10).ToString("+0;-0")+"°",15,colors.Muted,PointAt(301,factor*24),"Bahnschrift");
         d.Pop();
     }
     private DrawingGroup StandbyMark()
@@ -522,6 +535,8 @@ internal sealed class Plot(Colorset colors, bool curve) : FrameworkElement
     }
     private readonly Queue<(double Angle, double Pulse)> samples = new();
     internal GameProfile Profile { get; set; } = Profiles.Forza;
+    internal bool MappedCurve {get;set;}
+    internal double MappedDeadzone {get;set;}
 
     internal void Add(double angle, double pulse)
     {
@@ -539,11 +554,18 @@ internal sealed class Plot(Colorset colors, bool curve) : FrameworkElement
         for (int y = 1; y < 4; y++) GridLine(dc, 0, y * area.Height / 4, area.Width, y * area.Height / 4);
         if (curve)
         {
-            double width = area.Width * (2 * Profile.Deadzone / Profile.Range);
+            double mappedCenter=Math.Clamp(MappedDeadzone,0,.12);
+            double width = area.Width * (MappedCurve?mappedCenter:2 * Profile.Deadzone / Profile.Range);
             dc.PushOpacity(0.18);
             dc.DrawRectangle(colors.Accent, null, new Rect((area.Width - width) / 2, 0, width, area.Height));
             dc.Pop();
-            Curve(dc, 100, i => area.Height * (1 - Profile.Output((i / 99.0 - 0.5) * Profile.Range)) / 2, colors.Accent);
+            if(MappedCurve)Curve(dc,100,i=>
+            {
+                double raw=i/99.0*2-1;
+                double mapped=Math.CopySign(Math.Clamp((Math.Abs(raw)-mappedCenter)/(1-mappedCenter),0,1),raw);
+                return area.Height*(1-Profile.OutputMapped(mapped))/2;
+            },colors.Accent);
+            else Curve(dc, 100, i => area.Height * (1 - Profile.Output((i / 99.0 - 0.5) * Profile.Range)) / 2, colors.Accent);
             return;
         }
         var values = samples.ToArray();
