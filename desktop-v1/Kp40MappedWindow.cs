@@ -49,9 +49,29 @@ internal sealed partial class MainWindow
         var prompt=Text("先摆正，松开全部输入。",17,colors.Ink,strong:true);Add(body,prompt,24,148,568,99);
         var position=Text("映射比例 —",15,colors.Muted);Add(body,position,24,252,568,27);
         var gameHint=Text("",13,colors.Muted);Add(body,gameHint,24,286,568,42);
-        var cancel=Action("返回",dialog.Close);Add(body,cancel,24,342,98,38);
+        bool armPending=false;
+        long oldRequests=0,oldAccepted=0,oldFound=0,submittedAt=0;
+        // A closed/abandoned pending request may not become a delayed output authorization.
+        // Revocation is immediate and read-only; the ordinary Engine owns cleanup.
+        void AbortPending()
+        {
+            if(!armPending)return;
+            armPending=false;
+            if(!fixture)engine.InvalidateMapped(Kp40InputFault.Cancelled);
+        }
+        var cancel=Action("返回",()=>{AbortPending();dialog.Close();});Add(body,cancel,24,342,98,38);
         var start=Action("开始校准",()=>Send("mapped-calibrate"),true);Add(body,start,135,342,176,38);Identify(start,"kp40-mapped-calibrate");
-        var arm=Action("完成校准并启用方向盘",()=>{Send("mapped-arm:"+Current.Id);dialog.Close();},true);Add(body,arm,323,342,271,38);Identify(arm,"kp40-mapped-arm");
+        Button arm=null;
+        arm=Action("完成校准并启用方向盘",()=>
+        {
+            var view=Read();if(armPending||!view.MappedCanArm||!Current.Allowed)return;
+            oldRequests=view.MappedProgress?.ArmRequests??0;oldAccepted=view.MappedProgress?.ArmsAccepted??0;oldFound=view.MappedProgress?.UniqueTargetFinds??0;
+            armPending=true;submittedAt=System.Diagnostics.Stopwatch.GetTimestamp();arm.IsEnabled=false;
+            // Keep the actual modal in the foreground until the Engine acknowledges
+            // this specific click and retains the unique selected game lifetime.
+            Send("mapped-arm:"+Current.Id);
+        },true);Add(body,arm,323,342,271,38);Identify(arm,"kp40-mapped-arm");
+        dialog.Closing+=(_,_)=>AbortPending();
         bool alive=true;int shownCue=0;EventHandler rendering=null;
         void Unhook(){if(rendering!=null){CompositionTarget.Rendering-=rendering;rendering=null;}}
         var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(50)};
@@ -62,8 +82,28 @@ internal sealed partial class MainWindow
             prompt.Text=s.Message;
             position.Text=s.Fresh&&s.MappedPosition is double p?$"映射比例 {(p>.02?"右 →":p<-.02?"← 左":"居中")} {p:+0.0%;-0.0%;0.0%}  ·  当前{(s.Live?"正在输出":"未输出")}":"映射比例 —  ·  未输出";
             gameHint.Text=Current.Allowed?$"所选游戏：{Current.Name} · 请先运行；完成校准启用后切回游戏。物理按键保留。":$"所选游戏：{Current.Name} · 未加白名单。可先返回游戏页启用；中心验证不会丢失。";
-            start.IsEnabled=s.Running&&s.Fresh&&!s.Live&&!s.MappedArmed&&s.Stage==0;
-            arm.IsEnabled=s.Running&&s.MappedCanArm&&Current.Allowed;
+            if(armPending)
+            {
+                var receipt=MappedRunUi.ArmReceipt(s,oldRequests,oldAccepted,oldFound);
+                if(receipt==MappedArmReceipt.Accepted)
+                {
+                    armPending=false;dialog.Close();return;
+                }
+                if(receipt==MappedArmReceipt.Denied)
+                    armPending=false; // No extra calibration or automatic retry.
+                else if(!s.Running||!s.Fresh||((s.MappedProgress?.ArmRequests??0)<=oldRequests&&
+                    (System.Diagnostics.Stopwatch.GetTimestamp()-submittedAt)/(double)System.Diagnostics.Stopwatch.Frequency>5))
+                {
+                    AbortPending();prompt.Text="未及时确认本轮启用，已安全撤销。请查看状态，不会自动输出。";
+                }
+                else if((s.MappedProgress?.ArmsAccepted??0)<=oldAccepted)
+                    prompt.Text="正在确认本次启用请求，请保持摆正并松开输入。";
+                else prompt.Text="已接受启用请求，正在核对所选游戏；尚未输出。";
+            }
+            cancel.Content=armPending?"取消本轮":"返回";
+            start.IsEnabled=!armPending&&s.Running&&s.Fresh&&!s.Live&&!s.MappedArmed&&s.Stage==0;
+            arm.Content=armPending?"正在确认所选游戏…":"完成校准并启用方向盘";
+            arm.IsEnabled=!armPending&&s.Running&&s.MappedCanArm&&Current.Allowed;
             if(s.MappedCue==shownCue)return;
             shownCue=s.MappedCue;Unhook();if(shownCue==0)return;
             int cue=shownCue;

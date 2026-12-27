@@ -169,6 +169,53 @@ internal static class Kp40MappedOutputPolicy
         => !opened?MappedFinalPhase.Starting:live?MappedFinalPhase.Writing:acquired?MappedFinalPhase.WaitingFreshNeutral:authorized?MappedFinalPhase.PendingGame:stage switch
         {1=>MappedFinalPhase.Center,2=>MappedFinalPhase.Direction,4=>MappedFinalPhase.Ready,_=>MappedFinalPhase.AwaitCalibration};
 }
+// A click is correlated with monotonically increasing run counters. Neither
+// a previous successful authorization nor a mere queued request may close
+// the normal calibration dialog before the new target has actually been found.
+internal enum MappedArmReceipt { Waiting, Accepted, Denied }
+internal static class MappedRunUi
+{
+    internal static MappedArmReceipt ArmReceipt(Telemetry view,long previousRequests,long previousAccepted,long previousFound)
+    {
+        var r=view.MappedProgress;
+        if(r==null||r.ArmRequests<=previousRequests)return MappedArmReceipt.Waiting;
+        if(r.ArmsAccepted<=previousAccepted||!view.MappedArmed)return MappedArmReceipt.Denied;
+        return r.UniqueTargetFinds>previousFound?MappedArmReceipt.Accepted:MappedArmReceipt.Waiting;
+    }
+    internal static string Caption(Telemetry view)
+    {
+        var r=view.MappedProgress;
+        if(view.Live)return $"所选游戏已匹配 · vJoy 正在实际输出（{r?.Writes??0}次）";
+        if(r?.Writes>0)return $"本轮已成功写入 vJoy {r.Writes} 次 · 当前暂停输出";
+        if(!view.Running)return "官方映射实验 · 当前未输出";
+        if(!view.Fresh)return "等待有效映射输入 · 当前未输出";
+        if(view.Stage!=4)return "官方映射已读取 · 请完成校准";
+        if(r?.Pending==MappedPendingCode.TargetNotFound)return "未检测到所选游戏 · 先打开游戏，再启用";
+        if(r?.Authorization==MappedAuthCode.TargetRevoked||r?.Pending==MappedPendingCode.TargetUnavailable)
+            return "所选游戏身份未确认 · 当前未输出";
+        if(r?.Pending==MappedPendingCode.AuthorizationDenied)return "启用未确认 · 回正松开输入并核对白名单";
+        if(r?.Pending==MappedPendingCode.SwitchTimeout)return "未及时切入所选游戏 · 可直接再次启用";
+        if(r?.Pending==MappedPendingCode.OtherWindow)return "启用已撤销 · 可直接再次启用";
+        if(!view.MappedArmed)return "映射已确认 · 请选择白名单游戏并启用方向盘";
+        if(r?.Pending is MappedPendingCode.ReleaseOrCenter or MappedPendingCode.NewNeutralAfterAcquire or MappedPendingCode.FreshSampleChanged)
+            return "已匹配所选游戏 · 回正并松开全部输入";
+        if(r?.Pending==MappedPendingCode.SelectingGame)return "已启用 · 正在核对所选游戏";
+        if(r?.Pending==MappedPendingCode.WaitingForegroundLease)return "已找到所选游戏窗口 · 等待真实前台确认";
+        if(r?.Pending==MappedPendingCode.ForegroundUnavailable)return "已启用 · 等待真实前台窗口";
+        return "已启用 · 请切回已选游戏（尚未输出）";
+    }
+    internal static string Status(Telemetry view)
+    {
+        if(view.Live)return "官方映射 · 三轴输出";
+        if(view.MappedProgress?.Writes>0)return "本轮已输出 · 当前暂停";
+        if(!view.Fresh)return "映射保护暂停";
+        if(view.Stage!=4)return "映射待确认";
+        if(view.MappedProgress?.Pending==MappedPendingCode.TargetNotFound)return "未找到所选游戏";
+        if(!view.MappedArmed)return "映射已确认 · 未启用";
+        return view.MappedProgress?.Pending is MappedPendingCode.ReleaseOrCenter or MappedPendingCode.NewNeutralAfterAcquire or MappedPendingCode.FreshSampleChanged?
+            "已匹配 · 等待回中":"已启用 · 等待游戏";
+    }
+}
 internal readonly record struct Kp40MappedDemand(double Turn,G7Probe.Pad Controls)
 {
     internal static Kp40MappedDemand From(GameProfile profile,double ratio,Snapshot sample) => new(profile.OutputMapped(ratio),

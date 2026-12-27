@@ -44,21 +44,26 @@ internal sealed partial class Engine
         Task retiringGame=Task.CompletedTask;
         VJoy output=null;
         Snapshot? lastObserved=null;
-        long armedAt=0,unrelatedAt=-1,acquiredSample=-1,lastWritten=-1,acquires=0,writes=0,nonzero=0,steerWrites=0,pedalWrites=0,releases=0;
+        long armedAt=0,acquiredSample=-1,lastWritten=-1,acquires=0,writes=0,nonzero=0,steerWrites=0,pedalWrites=0,releases=0;
         string note="正在核对唯一北通原装接收器及同一逻辑槽；只读，尚未获取 vJoy。",result="";
         bool live=false,authorized=false,allowGate=false,reported=false,neutralConfirmed=true,releasedConfirmed=true,sourceOpened=false,openingFailed=false;
         var gate=new LiveGate();
         long samples=0,maxHostGap=0,previousInputAt=-1,startBefore=0,backBefore=0,startDuring=0,backDuring=0;
         bool mappingConfirmed=false;MappedAuthCode authorization=MappedAuthCode.None;
         MappedPendingCode pending=MappedPendingCode.None;
-        long armRequests=0,armsAccepted=0,targetMatches=0,acquireAttempts=0,throttleWrites=0,brakeWrites=0;
+        long armRequests=0,armsAccepted=0,targetMatches=0,acquireAttempts=0,throttleWrites=0,brakeWrites=0,uniqueTargetFinds=0,acquirePermissions=0;
+        var switchWindow=new Kp40PendingSwitch();
+        MappedTargetCode targetCode=MappedTargetCode.NotArmed;
+        bool targetSeen=false;
+        long progressAt=-1;
+        MappedAttemptSummary progress=null;
         var inputHz=new Rate();var outputHz=new Rate();
         var phase=InputPhase.ChannelBinding;InputFault fault=InputFault.None;
         GameProfile tuning=null;
         double sent=0;
         void RetireGame()
         {
-            var old=game;game=null;authorized=false;allowGate=false;gate.Reset();tuning=null;reported=false;sent=0;unrelatedAt=-1;
+            var old=game;game=null;authorized=false;allowGate=false;gate.Reset();tuning=null;reported=false;sent=0;switchWindow.Reset();targetSeen=false;
             if(old!=null)retiringGame=old.Stop();
         }
         void ReleaseOutput()
@@ -81,8 +86,28 @@ internal sealed partial class Engine
             {MappedAuthCode.TargetRevoked=>MappedPendingCode.TargetUnavailable,MappedAuthCode.Timeout=>MappedPendingCode.SwitchTimeout,
              MappedAuthCode.OtherWindow=>MappedPendingCode.OtherWindow,MappedAuthCode.ForegroundLost=>MappedPendingCode.ForegroundLost,
              MappedAuthCode.SelectionDenied=>MappedPendingCode.AuthorizationDenied,_=>MappedPendingCode.ExplicitEnableRequired}; }
+        MappedAttemptSummary SnapshotProgress(bool running,MappedFinalPhase currentPhase,bool cleanup=false,MappedStopCode stop=MappedStopCode.Unknown)
+            =>new(acquires,writes,nonzero,steerWrites,pedalWrites,releases,cleanup,watch.Blocked,stop,
+                samples,maxHostGap,startBefore,backBefore,startDuring,backDuring,mappingConfirmed,input.Fault,authorization,currentPhase,pending,
+                sourceOpened?mapped.Receipt:null,armRequests,armsAccepted,targetMatches,acquireAttempts,throttleWrites,brakeWrites,
+                uniqueTargetFinds,acquirePermissions,targetCode,running);
+        void ObserveProgress(long now,bool force=false)
+        {
+            var currentPhase=Kp40MappedOutputPolicy.Phase(sourceOpened,mapped.Failed?mapped.StageBeforeFailure:mapped.Stage,authorized,output!=null,live);
+            // Always publish decisions and stop/arm transitions immediately,
+            // otherwise at most 10Hz. No disk I/O, no raw frames or paths.
+            if(!force&&progress!=null&&now>=progressAt&&now-progressAt<100&&progress.FinalPhase==currentPhase&&
+                progress.Pending==pending&&progress.Authorization==authorization&&progress.TargetCode==targetCode&&
+                progress.ArmRequests==armRequests&&progress.ArmsAccepted==armsAccepted&&progress.Acquires==acquires&&
+                progress.UniqueTargetFinds==uniqueTargetFinds&&progress.AcquirePermissions==acquirePermissions&&
+                progress.AcquireAttempts==acquireAttempts&&progress.Blocked==watch.Blocked&&
+                (progress.Writes!=0||writes==0))return;
+            progress=SnapshotProgress(true,currentPhase);progressAt=now;
+            inputReport?.ObserveMappedResult(progress);
+        }
         void Show(long now,GameProfile profile=null)
         {
+            ObserveProgress(now);
             bool fresh=lastObserved.HasValue&&mapped.Fresh(now)&&!input.Revoked&&!watch.Blocked;
             var sample=lastObserved.GetValueOrDefault();
             Publish(new Telemetry(note,mapped.Stage,true,live&&fresh,fresh,double.NaN,
@@ -92,7 +117,7 @@ internal sealed partial class Engine
                 MotionReady:fresh,PadReady:fresh,CenterEpoch:mapped.CenterEpoch,SentTurn:live&&fresh?sent:0,
                 MappedSteering:true,MappedPosition:fresh?mapped.Position(now):null,MappedDeadzone:mapped.Deadzone,
                 MappedCue:mapped.Cue,MappedCanArm:mapped.CanArm(now)&&!authorized&&retiringGame.IsCompletedSuccessfully,
-                MappedArmed:authorized));
+                MappedArmed:authorized,MappedProgress:progress));
         }
         try
         {
@@ -168,7 +193,8 @@ internal sealed partial class Engine
                             !Volatile.Read(ref routing).Games.Any(p=>p.Id==selected&&p.Allowed))
                             {note="请在主程序窗口回正并全松输入，选择已启用的白名单游戏；上次关闭必须确认。";authorization=MappedAuthCode.SelectionDenied;pending=MappedPendingCode.AuthorizationDenied;continue;}
                         game=new Kp40MappedForeground(selected,()=>Volatile.Read(ref routing));game.Open(token);
-                        ++armsAccepted;armedAt=now;unrelatedAt=-1;authorized=true;authorization=MappedAuthCode.Pending;pending=MappedPendingCode.SelectingGame;allowGate=false;gate.Reset();reported=false;note="方向盘已明确启用：30秒内切回已选游戏，保持正中、松开所有输入；当前未输出。";
+                        ++armsAccepted;armedAt=now;switchWindow.Reset();targetSeen=false;targetCode=MappedTargetCode.Searching;authorized=true;authorization=MappedAuthCode.Pending;pending=MappedPendingCode.SelectingGame;allowGate=false;gate.Reset();reported=false;note="正在核对已选游戏，确认进程后30秒内切回游戏，保持正中、松开所有输入；当前未输出。";
+                        ObserveProgress(now,true);
                     }
                 }
                 int beforeCalibration=mapped.Stage;
@@ -182,29 +208,31 @@ internal sealed partial class Engine
                 if(authorized&&game!=null)
                 {
                     var rules=Volatile.Read(ref routing);var fg=game.Current(rules);now=WindowsReadOnly.Now;
-                    if(fg.Revoked){Disarm(fg.Failure,MappedAuthCode.TargetRevoked);}
+                    targetCode=fg.WindowMissing&&!fg.Revoked?MappedTargetCode.ForegroundUnavailable:fg.Code;
+                    if(fg.Target!=null&&!targetSeen){targetSeen=true;++uniqueTargetFinds;}
+                    if(fg.Revoked){Disarm(fg.Failure,MappedAuthCode.TargetRevoked);if(fg.Code==MappedTargetCode.NoCandidate)pending=MappedPendingCode.TargetNotFound;}
                     else if(!live&&now-armedAt>30000){Disarm("切换游戏或获取后正中确认超时；已中性释放，可直接点「启用方向盘」，无需重新校准。",MappedAuthCode.Timeout);}
                     else if(!fg.Matched)
                     {
                         if(output==null)
                         {
-                            pending=fg.Selecting?MappedPendingCode.SelectingGame:fg.TargetForeground?MappedPendingCode.WaitingForegroundLease:MappedPendingCode.SwitchToSelectedGame;
+                            pending=fg.WindowMissing?MappedPendingCode.ForegroundUnavailable:fg.Selecting?MappedPendingCode.SelectingGame:fg.TargetForeground?MappedPendingCode.WaitingForegroundLease:MappedPendingCode.SwitchToSelectedGame;
                             long remaining=Math.Max(0,(30000-(now-armedAt)+999)/1000);
                             note=pending switch
                             {
                                 MappedPendingCode.SelectingGame=>"正在核对已选游戏是否正在运行；未获取vJoy。",
                                 MappedPendingCode.WaitingForegroundLease=>"等待已选游戏的当前前台身份确认；未获取vJoy。",
+                                MappedPendingCode.ForegroundUnavailable=>"Windows 正在交接前台窗口，等待真实所选游戏；当前未输出。",
                                 _=>$"方向盘已启用，切回已选游戏（剩余{remaining}秒），摆正并松开全部输入；尚未输出。"
                             };
                         }
                         if(output!=null)Disarm("已离开所选游戏。输出中性并释放，回到主程序后才能再次启用。");
-                        else if(fg.OwnWindow||fg.ShellTransition||fg.TargetForeground||fg.Selecting&&now-armedAt<2000)unrelatedAt=-1;
-                        else if(unrelatedAt<0)unrelatedAt=now;
-                        else if(now-unrelatedAt>100)Disarm("切入无关窗口；已取消尚未输出的方向盘授权；可直接重新启用，无需校准。",MappedAuthCode.OtherWindow);
+                        else if(!switchWindow.Keep(fg,now,fg.Selecting&&now-armedAt<2000))
+                            Disarm(fg.WindowMissing?"前台窗口交接未确认；已取消授权，可直接重新启用。":"切入无关窗口；已取消尚未输出的方向盘授权；可直接重新启用，无需校准。",MappedAuthCode.OtherWindow);
                     }
                     else if(fg.Profile!=null)
                     {
-                        matched=fg.Profile;unrelatedAt=-1;++targetMatches;
+                        matched=fg.Profile;switchWindow.Reset();++targetMatches;
                         if(output==null&&!mapped.CanArm(now))
                         {pending=MappedPendingCode.ReleaseOrCenter;note="已匹配所选游戏；"+mapped.ArmGuide(now)+" 尚未获取vJoy。";}
                         if(output==null&&mapped.CanArm(now))
@@ -213,7 +241,9 @@ internal sealed partial class Engine
                             pending=MappedPendingCode.FreshSampleChanged;note="已匹配游戏，等待同一输入的新鲜稳定样本；尚未获取vJoy。";
                             if(Kp40MappedOutputPolicy.CanAcquire(authorized,game.Current(Volatile.Read(ref routing)).Matched,token.IsCancellationRequested,mapped,now,input.Validate(start,now)))
                             {
+                                ++acquirePermissions;
                                 phase=InputPhase.VJoyAcquire;inputReport?.MatchedGame(matched.Id,matched.Platform);
+                                ObserveProgress(WindowsReadOnly.Now,true);
                                 bool entering=false;
                                 try
                                 {
@@ -221,7 +251,11 @@ internal sealed partial class Engine
                                     {
                                         if(token.IsCancellationRequested||watch.Blocked||!game.Current(Volatile.Read(ref routing)).Matched||
                                             input.Validate(start,WindowsReadOnly.Now)!=Kp40Validation.Current)return null;
-                                        entering=true;++acquireAttempts;return DesktopVJoy.Instance.Open(true);
+                                        entering=true;++acquireAttempts;
+                                        // Publish actual entry before the native open can block.
+                                        // Immutable reference only: no file or window IO here.
+                                        if(progress!=null){progress=progress with{AcquireAttempts=acquireAttempts};inputReport?.ObserveMappedResult(progress);}
+                                        return DesktopVJoy.Instance.Open(true);
                                     });
                                 }
                                 catch{if(entering){openingFailed=true;watch.Uncertain();}throw;}
@@ -305,15 +339,15 @@ internal sealed partial class Engine
             watch.Dispose();input.Dispose();
             neutralConfirmed&=!watch.Unconfirmed;releasedConfirmed&=!watch.Unconfirmed;
             if(!closed||!neutralConfirmed||!releasedConfirmed||watch.Blocked)Interlocked.Exchange(ref mappedCleanupUnconfirmed,1);
-            if(fault!=InputFault.None)inputReport?.Finish(phase,fault);
-            else inputReport?.Finish(InputPhase.Shutdown,closed&&neutralConfirmed&&releasedConfirmed&&!watch.Blocked?InputFault.None:InputFault.Cleanup);
             MappedStopCode why=!closed||!neutralConfirmed||!releasedConfirmed?MappedStopCode.Cleanup:watch.Blocked||phase is InputPhase.VJoyAcquire or InputPhase.VJoyOutput or InputPhase.VJoyPreflight&&fault!=InputFault.None?MappedStopCode.Driver:
                 token.IsCancellationRequested&&fault==InputFault.None?MappedStopCode.UserStop:
                 input.Fault is not (Kp40InputFault.None or Kp40InputFault.Cancelled)?MappedStopCode.DeviceOrTiming:
                 mapped.Failed&&fault==InputFault.MotionPaused?MappedStopCode.CenterOrDirection:MappedStopCode.Unknown;
-            inputReport?.CaptureMappedResult(acquires,writes,nonzero,steerWrites,pedalWrites,releases,closed&&neutralConfirmed&&releasedConfirmed,watch.Blocked,why,samples,maxHostGap,startBefore,backBefore,startDuring,backDuring,mappingConfirmed,input.Fault,authorization,finalPhase,pending,calibration,armRequests,armsAccepted,targetMatches,acquireAttempts,throttleWrites,brakeWrites);
+            var terminal=SnapshotProgress(false,finalPhase,closed&&neutralConfirmed&&releasedConfirmed&&!watch.Blocked,why) with{Calibration=calibration};
+            inputReport?.FinishMapped(fault==InputFault.None?InputPhase.Shutdown:phase,
+                fault!=InputFault.None?fault:closed&&neutralConfirmed&&releasedConfirmed&&!watch.Blocked?InputFault.None:InputFault.Cleanup,terminal);
             string summary=$"北通官方映射实验结束：vJoy获取 {acquires}，成功写入 {writes}，非零转向 {steerWrites}，油门 {throttleWrites}，刹车 {brakeWrites}，确认释放 {releases}。"+(writes==0?"本轮未有vJoy实际写入；无需重复校准诊断，详见输入报告。":"不是实测游戏响应结论。");
-            Publish(new(result.Length==0?summary:result+"\n"+summary,MappedSteering:true));
+            Publish(new(result.Length==0?summary:result+"\n"+summary,MappedSteering:true,MappedProgress:terminal));
             Volatile.Write(ref mappedInput,null);Volatile.Write(ref mappedWatch,null);
         }
         return new(neutralConfirmed,!ReleasingExternal&&input.ClosingConfirmed,releasedConfirmed&&!watch.Blocked,result);

@@ -27,12 +27,14 @@ internal enum InputFault
 internal enum MappedStopCode { UserStop, DeviceOrTiming, CenterOrDirection, Driver, Foreground, Cleanup, Unknown }
 internal enum MappedAuthCode { None, Pending, Acquired, Live, SelectionDenied, TargetRevoked, Timeout, OtherWindow, ForegroundLost, Recentred, Recalibration }
 internal enum MappedFinalPhase { Starting, AwaitCalibration, Center, Direction, Ready, PendingGame, WaitingFreshNeutral, Writing }
-internal enum MappedPendingCode { None, ExplicitEnableRequired, SelectingGame, SwitchToSelectedGame, WaitingForegroundLease, ReleaseOrCenter, FreshSampleChanged, NewNeutralAfterAcquire, Sending, AuthorizationDenied, TargetUnavailable, SwitchTimeout, OtherWindow, ForegroundLost, Stopped }
+internal enum MappedPendingCode { None, ExplicitEnableRequired, SelectingGame, SwitchToSelectedGame, WaitingForegroundLease, ReleaseOrCenter, FreshSampleChanged, NewNeutralAfterAcquire, Sending, AuthorizationDenied, TargetUnavailable, SwitchTimeout, OtherWindow, ForegroundLost, Stopped, TargetNotFound, ForegroundUnavailable }
+internal enum MappedTargetCode { NotArmed, Searching, NoCandidate, UnreadableIdentity, Ambiguous, RuleMismatch, Found, OwnForeground, ShellTransition, ForegroundUnavailable, OtherForeground, AwaitLease, Matched, ProcessEnded, Retired, ReadFailed }
 internal sealed record MappedAttemptSummary(long Acquires,long Writes,long Nonzero,long Steering,long Pedals,long Releases,bool Confirmed,bool Blocked,MappedStopCode StopCode=MappedStopCode.Unknown,long Samples=0,long MaxHostGapMs=0,long StartBefore=0,long BackBefore=0,long StartDuring=0,long BackDuring=0,bool MappingConfirmed=false,
-    Kp40Mapped.Kp40InputFault InputFault=Kp40Mapped.Kp40InputFault.None,MappedAuthCode Authorization=MappedAuthCode.None,MappedFinalPhase FinalPhase=MappedFinalPhase.Starting,MappedPendingCode Pending=MappedPendingCode.None,MappedCalibrationReceipt Calibration=null,long ArmRequests=0,long ArmsAccepted=0,long TargetMatches=0,long AcquireAttempts=0,long ThrottleWrites=0,long BrakeWrites=0)
+    Kp40Mapped.Kp40InputFault InputFault=Kp40Mapped.Kp40InputFault.None,MappedAuthCode Authorization=MappedAuthCode.None,MappedFinalPhase FinalPhase=MappedFinalPhase.Starting,MappedPendingCode Pending=MappedPendingCode.None,MappedCalibrationReceipt Calibration=null,long ArmRequests=0,long ArmsAccepted=0,long TargetMatches=0,long AcquireAttempts=0,long ThrottleWrites=0,long BrakeWrites=0,
+    long UniqueTargetFinds=0,long AcquirePermissions=0,MappedTargetCode TargetCode=MappedTargetCode.NotArmed,bool InProgress=false)
 {
-    internal bool Valid=>Enum.IsDefined(StopCode)&&Enum.IsDefined(InputFault)&&Enum.IsDefined(Authorization)&&Enum.IsDefined(FinalPhase)&&Enum.IsDefined(Pending)&&(Calibration==null||Calibration.Valid)&&ArmRequests>=ArmsAccepted&&ArmsAccepted>=0&&TargetMatches>=0&&AcquireAttempts>=0&&ThrottleWrites>=0&&BrakeWrites>=0&&ThrottleWrites<=Pedals&&BrakeWrites<=Pedals&&Samples>=0&&MaxHostGapMs>=0&&StartBefore>=0&&BackBefore>=0&&StartDuring>=0&&BackDuring>=0&&Acquires>=0&&Writes>=0&&Nonzero>=0&&Steering>=0&&Pedals>=0&&Releases>=0&&Nonzero<=Writes&&Steering<=Nonzero&&Pedals<=Nonzero&&Releases<=Acquires;
-    internal string Label=>$"北通官方映射实验（匿名）：获取/中性={Acquires}；真实成功写入={Writes}；非零三轴={Nonzero}；非零转向={Steering}；非零油刹={Pedals}；确认释放={Releases}；清理确认={Confirmed}；驱动超时={Blocked}；停止分类={StopCode}；映射验证={MappingConfirmed}；已接受普通输入={Samples}；最长观察间隔={MaxHostGapMs}ms；START/BACK观察数（未输出）={StartBefore}/{BackBefore}，实际输出期间={StartDuring}/{BackDuring}；输入终止码={InputFault}；最近授权事件={Authorization}；停止前阶段={FinalPhase}；最后等待原因={Pending}；收到启用请求={ArmRequests}；接受授权={ArmsAccepted}；所选游戏匹配观察={TargetMatches}；实际获取尝试={AcquireAttempts}；有效油门写入={ThrottleWrites}；有效刹车写入={BrakeWrites}。{Calibration?.Label}。{(Writes==0?"本轮没有vJoy实际写入；不能判断游戏兼容。":"已确认API写入，不证明游戏实际响应。")}";
+    internal bool Valid=>Enum.IsDefined(StopCode)&&Enum.IsDefined(InputFault)&&Enum.IsDefined(Authorization)&&Enum.IsDefined(FinalPhase)&&Enum.IsDefined(Pending)&&Enum.IsDefined(TargetCode)&&UniqueTargetFinds>=0&&AcquirePermissions>=0&&(!InProgress||!Confirmed&&UniqueTargetFinds<=ArmsAccepted&&AcquireAttempts<=AcquirePermissions&&Acquires<=AcquireAttempts)&&(Calibration==null||Calibration.Valid)&&ArmRequests>=ArmsAccepted&&ArmsAccepted>=0&&TargetMatches>=0&&AcquireAttempts>=0&&ThrottleWrites>=0&&BrakeWrites>=0&&ThrottleWrites<=Pedals&&BrakeWrites<=Pedals&&Samples>=0&&MaxHostGapMs>=0&&StartBefore>=0&&BackBefore>=0&&StartDuring>=0&&BackDuring>=0&&Acquires>=0&&Writes>=0&&Nonzero>=0&&Steering>=0&&Pedals>=0&&Releases>=0&&Nonzero<=Writes&&Steering<=Nonzero&&Pedals<=Nonzero&&Releases<=Acquires;
+    internal string Label=>$"北通官方映射实验（匿名）：获取/中性={Acquires}；真实成功写入={Writes}；非零三轴={Nonzero}；非零转向={Steering}；非零油刹={Pedals}；确认释放={Releases}；清理确认={(InProgress?"尚未结束":Confirmed.ToString())}；驱动超时={Blocked}；停止分类={(InProgress?"运行中":StopCode.ToString())}；映射验证={MappingConfirmed}；已接受普通输入={Samples}；最长观察间隔={MaxHostGapMs}ms；START/BACK观察数（未输出）={StartBefore}/{BackBefore}，实际输出期间={StartDuring}/{BackDuring}；输入终止码={InputFault}；最近授权事件={Authorization}；{(InProgress?"当前阶段":"停止前阶段")}={FinalPhase}；最后等待原因={Pending}；收到启用请求={ArmRequests}；接受授权={ArmsAccepted}；唯一所选游戏身份发现={UniqueTargetFinds}；所选游戏匹配观察={TargetMatches}；最近前台/识别结果={TargetCode}；允许获取决策={AcquirePermissions}；实际获取尝试={AcquireAttempts}；有效油门写入={ThrottleWrites}；有效刹车写入={BrakeWrites}。{Calibration?.Label}。{(Writes==0?(InProgress?"截至此报告，本轮没有vJoy实际写入；不能判断游戏兼容。":"本轮没有vJoy实际写入；不能判断游戏兼容。"):"已确认API写入，不证明游戏实际响应。")}";
 }
 internal sealed record InputAttempt(int Schema, string Build, InputRunRoute Route, InputPhase Phase,
     InputResult Result, InputFault Fault = InputFault.None, bool VJoyChecked = false,
@@ -49,6 +51,7 @@ internal sealed class InputReport(Profiles profiles)
     private readonly object sync = new();
     private readonly InputAttempt earlier = profiles?.ReadInputAttempt();
     private InputAttempt current;
+    private MappedAttemptSummary currentMappedProgress;
     // New diagnostic context records only a bounded, public catalog label and result; never the selected file.
     private readonly ConfigReceipt earlierConfig = profiles?.ReadConfigReceipt();
     private ConfigReceipt currentConfig;
@@ -87,6 +90,26 @@ internal sealed class InputReport(Profiles profiles)
         var summary=new MappedAttemptSummary(acquisitions,writes,nonzero,steering,pedals,releases,confirmed,blocked,reason,samples,maxHostGap,startBefore,backBefore,startDuring,backDuring,mappingConfirmed,inputFault,authorization,finalPhase,pending,calibration,armRequests,armsAccepted,targetMatches,acquireAttempts,throttleWrites,brakeWrites);
         if(!summary.Valid)return;
         lock(sync)if(current is {Route:InputRunRoute.Kp40MappedExperiment}){current=current with {MappedResult=summary};Persist();}
+    }
+    // Live progress is only a bounded immutable in-memory snapshot. Never write
+    // the disk or perform game/device IO from this path; terminal receipt owns
+    // the single durable commit with the final cleanup result.
+    internal void ObserveMappedResult(MappedAttemptSummary summary)
+    {
+        if(summary is not {Valid:true,InProgress:true})return;
+        // There is one Engine worker, retired before another run can Begin.
+        // A single reference publication does not contend with persisted report IO.
+        Volatile.Write(ref currentMappedProgress,summary);
+    }
+    internal void FinishMapped(InputPhase phase,InputFault fault,MappedAttemptSummary summary)
+    {
+        lock(sync)if(current is {Route:InputRunRoute.Kp40MappedExperiment})
+        {
+            current=current with{Phase=phase,Result=fault==InputFault.None?InputResult.Stopped:InputResult.Failed,Fault=fault,
+                MappedResult=summary is {Valid:true,InProgress:false}?summary:null};
+            Volatile.Write(ref currentMappedProgress,null);
+            Persist();
+        }
     }
     internal void CapturePreflightFailure()
     { lock (sync) latestPreflight = ["本次首页检测未完成；未确认输入或输出。"]; }
@@ -153,6 +176,7 @@ internal sealed class InputReport(Profiles profiles)
     {
         lock (sync)
         {
+            Volatile.Write(ref currentMappedProgress,null);
             current = new(Schema, Build, route, InputPhase.ControlLock, InputResult.Pending, SelectedInput:InputSelection(ticket));
             Persist();
         }
@@ -162,6 +186,7 @@ internal sealed class InputReport(Profiles profiles)
     {
         lock (sync)
         {
+            Volatile.Write(ref currentMappedProgress,null);
             current = new(Schema, Build, route, InputPhase.StartGate, InputResult.Blocked, reason);
             Persist();
         }
@@ -331,7 +356,14 @@ internal sealed class InputReport(Profiles profiles)
 
     internal string Preview(InputRunRoute assigned, Telemetry t, string[] liveEvidence = null, SupportAnswer answer = null)
     {
-        InputAttempt now = Current;
+        InputAttempt now;
+        lock(sync)
+        {
+            now=current;
+            if(now is {Route:InputRunRoute.Kp40MappedExperiment,Result:InputResult.Running}&&
+                Volatile.Read(ref currentMappedProgress) is {Valid:true,InProgress:true} running)
+                now=now with{MappedResult=running};
+        }
         InputAttempt attempt = now ?? (Valid(earlier) ? earlier : null);
         var lines = new List<string> {
             "Pad2Wheel · 输入诊断（仅本地预览）",
@@ -374,7 +406,7 @@ internal sealed class InputReport(Profiles profiles)
                 SupportSource.Assigned => "已保存外设分配；不能仅凭分配断定品牌或传输",
                 _ => "未知（未记录设备选择）"
             }));
-            lines.Add("最近一次白名单游戏匹配：" + (attempt.LastMatchedGame == ReportGame.None ? "未记录" : attempt.LastMatchedGame.ToString()));
+            lines.Add((attempt.Route==InputRunRoute.Kp40MappedExperiment?"最近一次允许获取时的白名单游戏匹配（纯前台观察见上）：" : "最近一次白名单游戏匹配：") + (attempt.LastMatchedGame == ReportGame.None ? "未记录" : attempt.LastMatchedGame.ToString()));
             if(attempt.LastMatchedGame!=ReportGame.None)
             {
                 string safe=attempt.CatalogGame ?? (attempt.LastMatchedGame switch {ReportGame.FH4=>"fh4",ReportGame.FH5=>"fh5",ReportGame.Motorsport2023=>"fm2023",_=>null});

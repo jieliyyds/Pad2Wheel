@@ -647,13 +647,22 @@ internal sealed partial class MainWindow : Window
         dialog.ShowDialog();
     }
 
+    private bool mappedHomeArmPending;
+    private long mappedHomeRequests,mappedHomeSubmittedAt;
     private void Calibrate()
     {
         if(Map.IsKp40Trial)
         {
             var view=Snapshot;
+            if(mappedHomeArmPending||view.MappedArmed)return;
             if(view is {Running:true,Stage:4,MappedCanArm:true,MappedArmed:false}&&Current.Allowed)
+            {
+                mappedHomeArmPending=true;
+                mappedHomeRequests=view.MappedProgress?.ArmRequests??0;
+                mappedHomeSubmittedAt=Stopwatch.GetTimestamp();
+                if(homeCalibrate!=null)homeCalibrate.IsEnabled=false;
                 engine.Request("mapped-arm:"+Current.Id);
+            }
             else OpenMappedCalibration();
             return;
         }
@@ -898,12 +907,27 @@ internal sealed partial class MainWindow : Window
             homeStart.Content = s.Running ? "安全停止" : "连接设备";
             homeStart.IsEnabled = !changingHost && !clearing;
             homeCenter.IsEnabled = s.Fresh && s.Stage >= 3;
-            if(Map.IsKp40Trial&&homeCalibrate!=null)homeCalibrate.Content=s.MappedSteering&&s.Stage==4?"启用方向盘":"校准方向盘";
+            if(Map.IsKp40Trial&&homeCalibrate!=null)
+            {
+                if(mappedHomeArmPending)
+                {
+                    if((s.MappedProgress?.ArmRequests??0)>mappedHomeRequests)
+                        mappedHomeArmPending=false;
+                    else if(!s.Running||!s.Fresh||(Stopwatch.GetTimestamp()-mappedHomeSubmittedAt)/(double)Stopwatch.Frequency>5)
+                    {
+                        mappedHomeArmPending=false;
+                        if(s.Running&&!verifying)engine.InvalidateMapped(Kp40Mapped.Kp40InputFault.Cancelled);
+                    }
+                }
+                homeCalibrate.Content=mappedHomeArmPending?"正在确认启用…":s.MappedArmed?"已启用 · 切回游戏":s.MappedSteering&&s.Stage==4?"启用方向盘":"校准方向盘";
+                homeCalibrate.IsEnabled=!mappedHomeArmPending&&!s.MappedArmed;
+            }
+            else mappedHomeArmPending=false;
         }
         var (wheelState, wheelColor) = WheelStatus(s);
         Set(outputState, "● " + wheelState, wheelColor);
         RefreshCockpitHeader(wheelState,wheelColor,s.Running && s.Fresh);
-        if (page=="home") Set(serviceNote, s.Running ? s.Fresh ? "● 体感服务运行中" : "● 等待数据" : "● 服务已停止", s.Fresh ? colors.Good : colors.Muted);
+        if (page=="home") Set(serviceNote, Map.IsKp40Trial||s.MappedSteering&&s.Running?s.Running?s.Fresh?"● 官方映射链路就绪":"● 等待映射输入":"● 映射已停止":s.Running ? s.Fresh ? "● 体感服务运行中" : "● 等待数据" : "● 服务已停止", s.Fresh ? colors.Good : colors.Muted);
         if (page=="home") RefreshPit(s, wheelState, wheelColor);
         if (matchLabel is not null && page != "home" && page != "settings")
             Set(matchLabel, s.Game == page ? "● 已命中前台" : Find(page).Allowed ? "已列入名单" : "未加入",
@@ -981,7 +1005,7 @@ internal sealed partial class MainWindow : Window
     private (string, Brush) WheelStatus(Telemetry s)
     {
         if (!s.Running) return ("未启动", colors.Muted);
-        if(s.MappedSteering)return s.Live?("官方映射 · 三轴输出",colors.Good):!s.Fresh?("映射保护暂停",colors.Warm):s.Stage==4?("映射确认 · 未输出",colors.Ready):( "映射待确认",colors.Muted);
+        if(s.MappedSteering)return (MappedRunUi.Status(s),s.Live?colors.Good:!s.Fresh?colors.Warm:s.Stage==4?colors.Ready:colors.Muted);
         if (s.Ambiguous) return ("手柄冲突 · 已暂停", colors.Warm);
         if (s.Recenter && !s.Fresh) return ("等待设备 · 暂停输出", colors.Warm);
         if (s.Recenter) return ("等待手动回中", colors.Warm);

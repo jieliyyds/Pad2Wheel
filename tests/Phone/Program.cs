@@ -68,6 +68,101 @@ namespace G7Pro
             }
         }
 
+        // Windows-only real process fixture, entirely own isolated children.
+        // No controller, vJoy, real game, window activation or external process action.
+        private static async Task TestMappedActualHiddenProcess()
+        {
+            if(!OperatingSystem.IsWindows())return;
+            string exe=Environment.ProcessPath!;
+            Require(Path.GetFileNameWithoutExtension(exe).Equals("PhoneTests",StringComparison.OrdinalIgnoreCase),
+                "native hidden fixture requires the dedicated PhoneTests apphost");
+            async Task<System.Diagnostics.Process> StartOwn()
+            {
+                var settings=new System.Diagnostics.ProcessStartInfo(exe){
+                    UseShellExecute=false,CreateNoWindow=true,WindowStyle=System.Diagnostics.ProcessWindowStyle.Hidden,
+                    RedirectStandardInput=true,RedirectStandardOutput=true};
+                settings.ArgumentList.Add("--kp40-foreground-fixture-child");
+                var child=System.Diagnostics.Process.Start(settings)??throw new InvalidOperationException("own hidden child not started");
+                try
+                {
+                    Require(await child.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5))=="READY","own child ready");
+                    child.Refresh();Require(child.MainWindowHandle==0,"actual Windows child has no MainWindowHandle");
+                    return child;
+                }
+                catch{await CloseOwn(child);throw;}
+            }
+            static async Task CloseOwn(System.Diagnostics.Process child)
+            {
+                try
+                {
+                    if(!child.HasExited)
+                    {
+                        await child.StandardInput.WriteLineAsync("stop");
+                        try{await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(3));}catch{if(!child.HasExited)child.Kill();}
+                    }
+                }
+                finally{child.Dispose();}
+            }
+            var game=Profiles.Forza with{Id="custom-kp40-fixture",Process=Path.GetFileName(exe),Executable=exe,Allowed=true,Platform=GamePlatform.Other};
+            var routing=new Routing([game],false,game.Id);
+            var one=await StartOwn();System.Diagnostics.Process two=null;
+            try
+            {
+                using(var observer=new Kp40MappedForeground(game.Id,()=>routing))
+                {
+                    observer.Open(CancellationToken.None);
+                    var until=System.Diagnostics.Stopwatch.StartNew();
+                    Kp40ForegroundView view;
+                    do
+                    {
+                        view=observer.Current(routing);if(view.Target!=null||view.Revoked)break;
+                        await Task.Delay(20);
+                    }while(until.ElapsedMilliseconds<3000);
+                    Require(!view.Revoked&&view.Target?.Pid==one.Id&&!view.Matched&&!view.TargetForeground,
+                        "actual unique exact hidden process is discoverable but no actual foreground HWND never authorizes");
+                    await observer.Stop().WaitAsync(TimeSpan.FromSeconds(3));
+                }
+                // An exact executable name does not waive the explicitly selected file.
+                var wrong=game with{Executable=Path.Combine(Path.GetDirectoryName(exe)!,"wrong-fixture-directory",game.Process)};
+                var wrongRules=new Routing([wrong],false,wrong.Id);
+                using(var mismatch=new Kp40MappedForeground(wrong.Id,()=>wrongRules))
+                {
+                    mismatch.Open(CancellationToken.None);
+                    var until=System.Diagnostics.Stopwatch.StartNew();
+                    Kp40ForegroundView view;
+                    do
+                    {
+                        view=mismatch.Current(wrongRules);if(view.Revoked)break;
+                        await Task.Delay(20);
+                    }while(until.ElapsedMilliseconds<3000);
+                    Require(view.Revoked&&view.Code==MappedTargetCode.RuleMismatch&&!view.Matched,
+                        "actual same-name process does not waive a different selected executable path");
+                    await mismatch.Stop().WaitAsync(TimeSpan.FromSeconds(3));
+                }
+                two=await StartOwn();
+                using(var ambiguous=new Kp40MappedForeground(game.Id,()=>routing))
+                {
+                    ambiguous.Open(CancellationToken.None);
+                    var until=System.Diagnostics.Stopwatch.StartNew();
+                    Kp40ForegroundView view;
+                    do
+                    {
+                        view=ambiguous.Current(routing);if(view.Revoked)break;
+                        await Task.Delay(20);
+                    }while(until.ElapsedMilliseconds<3000);
+                    Require(view.Revoked&&view.Code==MappedTargetCode.Ambiguous&&!view.Matched,
+                        "two real own same-name processes with exact path still fail closed, not a foreground selection");
+                    await ambiguous.Stop().WaitAsync(TimeSpan.FromSeconds(3));
+                }
+            }
+            finally
+            {
+                if(two!=null)await CloseOwn(two);
+                await CloseOwn(one);
+            }
+            Console.WriteLine("PASS: actual Windows hidden no-main-window exact process discovery, no foreground lease, ambiguity denied; only own child processes, no controller, vJoy or game.");
+        }
+
         static void TestGameShare()
         {
             string root=Path.Combine(Path.GetTempPath(),"p2w-game-share-"+Guid.NewGuid().ToString("N"));
@@ -87,7 +182,13 @@ namespace G7Pro
             if (args is ["--browser-fixture-phone-haptics-off-dashboard"]) { await BrowserFixture(dashboard:true,touch:false,haptics:true,experimentalPhoneHaptics:false,steering:false); return; }
             if (args is ["--phone-haptics"]) { await TestPhoneHapticsOff(); await TestPhoneHaptics(); return; }
             if(args is ["--kp40-driver-watch"]){TestMappedDriverWatch();return;}
-            if(args is ["--kp40-mapped-core"]){List<string> checks=[];TestKp40MappedCore(checks);foreach(string item in checks)Console.WriteLine("PASS: "+item);return;}
+            if(args is ["--kp40-foreground-fixture-child"])
+            {
+                Console.WriteLine("READY");Console.Out.Flush();
+                await Console.In.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(20));
+                return;
+            }
+            if(args is ["--kp40-mapped-core"]){List<string> checks=[];TestKp40MappedCore(checks);await TestMappedActualHiddenProcess();foreach(string item in checks)Console.WriteLine("PASS: "+item);return;}
             if (args is ["--phone-wss-race"]) { await TestWssRace(); return; }
             if (args is ["--phone-full-controls"]) { TestPhoneControls([]); await TestFullPhoneWss(); return; }
             if (args is ["--phone-steering-only"])

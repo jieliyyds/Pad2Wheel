@@ -347,8 +347,9 @@ internal sealed partial class MainWindow
         bool prompt = homeCenter.IsEnabled && s.Recenter;
         homeCenter.Background = prompt ? colors.Solid : colors.Panel;
         homeCenter.Foreground = prompt ? colors.SelectedInk : colors.Ink;
-        Set(pitState, status + (s.Live ? "" : "   ·   未输出"), color);
-        Set(sessionCaption, s.Game.Length > 0 ? "前台游戏  /  " + (store.Games.FirstOrDefault(g => g.Id == s.Game)?.Name ?? s.Game)
+        bool mapped=Map.IsKp40Trial||s.MappedSteering&&s.Running;
+        Set(pitState, status + (s.Live||mapped ? "" : "   ·   未输出"), color);
+        Set(sessionCaption, mapped?MappedRunUi.Caption(s):s.Game.Length > 0 ? "前台游戏  /  " + (store.Games.FirstOrDefault(g => g.Id == s.Game)?.Name ?? s.Game)
             : "当前没有白名单游戏在前台");
         if (homeStart.Tag is not bool running || running != s.Running)
         {

@@ -118,6 +118,15 @@ internal static partial class Verification
                 var frame=window.VerifyCockpitFrame(mapped);
                 Require(frame.Wheel.MappedScale&&!frame.Wheel.WheelPresented&&frame.Angle.Contains("42.5%")&&frame.Caption.Contains("非真实角度"),"actual main HUD displays only ratio, no physical wheel or degree value");
                 Render((FrameworkElement)window.Content,folder,"game-entry-kp40-mapped-ratio.png");
+                Require(Walk(window.Content as FrameworkElement).OfType<TextBlock>().Any(x=>x.Text.Contains("请完成校准"))&&
+                    !Walk(window.Content as FrameworkElement).OfType<TextBlock>().Any(x=>x.Text=="当前没有白名单游戏在前台"),
+                    "actual mapped HUD no longer falsely describes unarmed preview as absent foreground game");
+                var historic=new MappedAttemptSummary(1,6,4,3,2,1,false,false,MappingConfirmed:true,
+                    FinalPhase:MappedFinalPhase.Ready,Pending:MappedPendingCode.ForegroundLost,ThrottleWrites:1,BrakeWrites:1,ArmRequests:1,ArmsAccepted:1,UniqueTargetFinds:1,AcquirePermissions:1,AcquireAttempts:1,InProgress:true);
+                window.VerifyCockpitFrame(mapped with{Stage=4,MappedProgress=historic,MappedCanArm=true});
+                Require(Walk(window.Content as FrameworkElement).OfType<TextBlock>().Any(x=>x.Text.Contains("本轮已成功写入 vJoy 6 次")&&x.Text.Contains("当前暂停输出")),
+                    "actual returned-to-window HUD retains proven prior writes and current pause");
+                Render((FrameworkElement)window.Content,folder,"game-entry-kp40-mapped-output-history.png");
                 var stopped=window.VerifyCockpitFrame(mapped with{Fresh=false,MappedPosition=null,ResumePending=true});
                 Require(!stopped.Wheel.WheelPresented&&!stopped.Wheel.SignalAvailable&&stopped.Angle=="—"&&stopped.Gas.Value==0&&stopped.Brake.Value==0,"stale ratio hides signal and neutral display");
                 var gauge=window.VerifyCockpitFrame(mapped with{Stage=4,MappedCanArm=true}).Wheel;
@@ -129,7 +138,9 @@ internal static partial class Verification
                 Require(ReferenceEquals(gauge,restored.Wheel)&&!gauge.MappedScale&&gauge.WheelPresented&&gauge.EntityAngle==450&&restored.Angle.Contains("450.0°"),"same Gauge switches from official-ratio to exact physical D wheel without stale marker/label");
 
                 Mark("ratio HUD / stale / physical transition verified");
-                var view=mapped with{MappedPosition=0};window.VerifyPage("home-kp40-mapped",view);
+                var readyProgress=new MappedAttemptSummary(0,0,0,0,0,0,false,false,MappingConfirmed:true,
+                    FinalPhase:MappedFinalPhase.Ready,Pending:MappedPendingCode.ExplicitEnableRequired,InProgress:true);
+                var view=mapped with{MappedPosition=0,MappedProgress=readyProgress};window.VerifyPage("home-kp40-mapped",view);
                 window.VerifyMappedProfilePage();
                 Require(Walk(window.Content as FrameworkElement).OfType<TextBlock>().Any(t=>t.Text=="映射输入比例")&&
                     Walk(window.Content as FrameworkElement).OfType<Slider>().Any(t=>AutomationProperties.GetName(t)=="中心死区"&&!t.IsEnabled),
@@ -166,7 +177,25 @@ internal static partial class Verification
                             Require(store.Games.Single(g=>g.Id=="fh4").Allowed,"only explicit whitelist permits Arm");
                             Mark("actual arm enabled only after whitelist consent");
                             Render((FrameworkElement)popup.Content,folder,"game-entry-kp40-mapped-calibration.png");
-                            stage=4;arm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));timer.Stop();
+                            stage=4;arm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        }
+                        else if(stage==4)
+                        {
+                            Require(popup.IsVisible&&!arm.IsEnabled&&commands.Count(c=>c=="mapped-arm:fh4")==1,
+                                "single click keeps actual foreground modal open while Engine response not received");
+                            Mark("queued arm awaiting explicit Engine receipt");
+                            view=view with{MappedArmed=true,MappedCanArm=false,MappedProgress=readyProgress with{
+                                ArmRequests=1,ArmsAccepted=1,FinalPhase=MappedFinalPhase.PendingGame,
+                                Pending=MappedPendingCode.SelectingGame,TargetCode=MappedTargetCode.Searching}};
+                            stage=5;
+                        }
+                        else if(stage==5)
+                        {
+                            Require(popup.IsVisible&&!arm.IsEnabled,"accepted click without proven game still cannot close dialog");
+                            Mark("accepted arm waits for unique target identity");
+                            view=view with{MappedProgress=view.MappedProgress with{UniqueTargetFinds=1,
+                                Pending=MappedPendingCode.SwitchToSelectedGame,TargetCode=MappedTargetCode.OwnForeground}};
+                            stage=6;
                         }
                     }
                     catch(Exception ex){dialogError=ex;timer.Stop();popup.Close();}
@@ -175,7 +204,47 @@ internal static partial class Verification
                 timer.Start();window.VerifyMappedDialog(()=>view,cmd=>
                 {commands.Add(cmd);if(cmd=="mapped-calibrate")view=view with{Stage=1,MappedCue=1,Message="保持正中并松开输入。"};});timer.Stop();
                 Mark("calibration dialog returned stage="+stage);
-                Require(dialogError==null&&stage==4&&commands.SequenceEqual(["mapped-calibrate","mapped-ack:1","mapped-arm:fh4"]),dialogError?.Message??"actual displayed cue, whitelist gate and one explicit arm route only");
+                Require(dialogError==null&&stage==6&&commands.SequenceEqual(["mapped-calibrate","mapped-ack:1","mapped-arm:fh4"]),dialogError?.Message??"actual displayed cue, whitelist gate and one explicit arm route only");
+                // A denied request must not close the actual modal, or ask the
+                // player to repeat completed calibration. One ordinary retry is
+                // available after the user corrects the indicated condition.
+                view=view with{MappedArmed=false,MappedCanArm=true,Stage=4,MappedProgress=readyProgress with{
+                    ArmRequests=1,ArmsAccepted=1,UniqueTargetFinds=1}};
+                var deniedCommands=new List<string>();int deniedStage=0,deniedTicks=0;Exception deniedError=null;
+                var denyTimer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(40)};
+                denyTimer.Tick+=(_,_)=>
+                {
+                    popup=Application.Current.Windows.OfType<Window>().FirstOrDefault(w=>w.IsVisible&&w.Title=="北通映射确认 · 仅本次");
+                    if(popup==null)return;
+                    try
+                    {
+                        if(++deniedTicks>120)throw new InvalidOperationException("denied arm modal timed out");
+                        var confirm=ButtonAt(popup,"kp40-mapped-arm");
+                        if(deniedStage==0&&confirm.IsEnabled)
+                        {
+                            deniedStage=1;confirm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        }
+                        else if(deniedStage==1)
+                        {
+                            Require(popup.IsVisible&&!confirm.IsEnabled&&deniedCommands.SequenceEqual(["mapped-arm:fh4"]),
+                                "retry click still waits for new receipt, not previous accepted count");
+                            view=view with{MappedProgress=view.MappedProgress with{ArmRequests=2,
+                                Authorization=MappedAuthCode.SelectionDenied,Pending=MappedPendingCode.AuthorizationDenied},Message="启用未确认，当前未输出。"};
+                            deniedStage=2;
+                        }
+                        else if(deniedStage==2&&confirm.IsEnabled)
+                        {
+                            Require(popup.IsVisible&&!ButtonAt(popup,"kp40-mapped-calibrate").IsEnabled,
+                                "actual rejected request stays open and preserves calibration");
+                            deniedStage=3;denyTimer.Stop();popup.Close();
+                        }
+                    }
+                    catch(Exception ex){deniedError=ex;denyTimer.Stop();popup.Close();}
+                };
+                denyTimer.Start();window.VerifyMappedDialog(()=>view,cmd=>deniedCommands.Add(cmd));denyTimer.Stop();
+                Require(deniedError==null&&deniedStage==3&&deniedCommands.SequenceEqual(["mapped-arm:fh4"]),
+                    deniedError?.Message??"denied arm remains open with exactly one request and no extra calibration");
+                Mark("actual denied receipt stays open; calibration preserved");
             }
             finally{if(popup?.IsVisible==true)popup.Close();window.Close();}
             var check=new List<string>();TestKp40MappedCore(check);File.WriteAllLines(file,["PASS: real WPF chooser and explicit consent; no-device/cancel/changed-root denied; temporary plan doesn't save; actual ratio HUD, stale blank, same-gauge physical restoration; real WPF cue/whitelist/arm UI in isolated synthetic fixture. No real controller, driver or game.",..check]);return 0;

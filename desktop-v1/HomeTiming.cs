@@ -92,7 +92,14 @@ internal sealed partial class MainWindow
     private static string Ms(double value) => value < 0 ? "—" : $"{value:F1} ms";
     private void ShowDrivingReport(Telemetry view)
     {
-        if(Map.IsKp40Trial){Set(driveStamp,"北通映射实验 · 非物理角度");Set(driveRates,"本次结束后在输入诊断中查看真实写入统计");Set(driveNote,"不记录原始帧/路径；实际游戏响应需由玩家确认。");return;}
+        if(Map.IsKp40Trial)
+        {
+            Set(driveStamp,"北通映射实验 · 非物理角度");
+            var r=view.MappedProgress;
+            Set(driveRates,r==null?"尚无本轮写入记录":$"本轮实际成功写入 {r.Writes}  ·  转向 {r.Steering}  ·  油门 {r.ThrottleWrites}  ·  刹车 {r.BrakeWrites}");
+            Set(driveNote,"切回本软件会安全暂停；运行中或停止后均可导出匿名统计。");
+            return;
+        }
         var report = view.PreviousDrive;
         string stamp = report is null ? "仅本次打开软件有效" :
             $"{report.Game}  ·  {report.Source}  ·  {report.EndedAt.LocalDateTime:MM-dd HH:mm:ss}";

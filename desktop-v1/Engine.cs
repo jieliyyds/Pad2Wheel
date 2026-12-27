@@ -14,7 +14,7 @@ internal sealed record Telemetry(string Message, int Stage = 0, bool Running = f
     bool MotionReady = false, bool PadReady = false, bool Ambiguous = false,
     double? Preview = null, double OutputMs = -1, string CenterHint = null, int CenterEpoch = 0, string ExternalIssue = null,
     bool GripEnabled = false, double SentTurn = 0, DrivingReport PreviousDrive = null,
-    bool MappedSteering=false,double? MappedPosition=null,double MappedDeadzone=0,int MappedCue=0,bool MappedCanArm=false,bool MappedArmed=false)
+    bool MappedSteering=false,double? MappedPosition=null,double MappedDeadzone=0,int MappedCue=0,bool MappedCanArm=false,bool MappedArmed=false,MappedAttemptSummary MappedProgress=null)
 {
     internal double DisplayAngle => Preview ?? Angle;
 }
