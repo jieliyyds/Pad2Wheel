@@ -51,13 +51,12 @@ internal sealed class TrialWindow : Form
     private readonly CheckBox versions=new(){Text="已启用官方体感→左摇杆，原装2.4G，版本未改变（手柄1.2.2 / 接收器1.1.8）",AutoSize=true};
     private readonly CheckBox reverse=new(){Text="反转映射方向（官方方向相反时才选）",AutoSize=true};
     private readonly Button start=new(){Text="1  摆正后开始",AutoSize=true};
-    private readonly Button center=new(){Text="确认回中",AutoSize=true,Enabled=false};
     private readonly Button play=new(){Text="2  启动试玩",AutoSize=true,Enabled=false};
     private readonly Button stop=new(){Text="停止并保存报告",AutoSize=true,Enabled=false};
     private readonly Button open=new(){Text="打开报告",AutoSize=true,Enabled=false};
     private readonly Button copy=new(){Text="复制报告",AutoSize=true,Enabled=false};
     private readonly Label stage=new(){AutoSize=false,Height=45,Dock=DockStyle.Fill,Font=new Font("Microsoft YaHei UI",17,FontStyle.Bold)};
-    private readonly Label status=new(){AutoSize=false,Height=70,Dock=DockStyle.Fill,ForeColor=TextLight,Font=new Font("Microsoft YaHei UI",12)};
+    private readonly Label status=new(){AutoSize=false,Height=91,Dock=DockStyle.Fill,ForeColor=TextLight,Font=new Font("Microsoft YaHei UI",12)};
     private readonly Label axis=new(){AutoSize=false,Height=39,Dock=DockStyle.Fill,ForeColor=Blue,Font=new Font("Microsoft YaHei UI",15)};
     private readonly Label counts=new(){AutoSize=false,Height=34,Dock=DockStyle.Fill,ForeColor=TextLight};
     private readonly Label reportStatus=new(){AutoSize=false,Height=40,Dock=DockStyle.Fill,ForeColor=TextLight};
@@ -78,8 +77,8 @@ internal sealed class TrialWindow : Form
     }
     internal TrialWindow()
     {
-        Text="北通鲲鹏40 · 官方映射试玩 V2（三轴实验）";
-        StartPosition=FormStartPosition.CenterScreen;MinimumSize=new(780,690);Size=new(880,750);
+        Text="北通鲲鹏40 · 官方映射试玩 V3（三轴实验）";
+        StartPosition=FormStartPosition.CenterScreen;MinimumSize=new(780,690);Size=new(880,770);
         Font=new Font("Microsoft YaHei UI",10);BackColor=Background;ForeColor=TextLight;
         var layout=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(18),ColumnCount=1,RowCount=14,AutoScroll=true};
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
@@ -89,7 +88,7 @@ internal sealed class TrialWindow : Form
         Style(refresh);select.Controls.Add(games);select.Controls.Add(refresh);layout.Controls.Add(select);
         versions.ForeColor=reverse.ForeColor=TextLight;layout.Controls.Add(versions);layout.Controls.Add(reverse);
         FlowLayoutPanel buttons=new(){AutoSize=true,Dock=DockStyle.Fill,WrapContents=false};
-        foreach(var b in new[]{start,center,play,stop}){Style(b);buttons.Controls.Add(b);}
+        foreach(var b in new[]{start,play,stop}){Style(b);buttons.Controls.Add(b);}
         layout.Controls.Add(buttons);layout.Controls.Add(stage);layout.Controls.Add(status);layout.Controls.Add(axis);layout.Controls.Add(counts);
         layout.Controls.Add(PedalRow("左扳机 / 刹车",left));layout.Controls.Add(PedalRow("右扳机 / 油门",right));
         FlowLayoutPanel reportButtons=new(){AutoSize=true,Dock=DockStyle.Fill};
@@ -100,7 +99,7 @@ internal sealed class TrialWindow : Form
         status.Text="先打开游戏，再刷新并选中游戏。保持原有映射，退出北通客户端及旧Pad2Wheel；自然摆正，全松输入后点击「1 摆正后开始」。";
         reportStatus.Text="停止后会在EXE同目录自动保存匿名TXT报告；可以一键打开或复制。";
         counts.Text="实际vJoy写入：0";
-        refresh.Click+=(_,_)=>RefreshGames();start.Click+=(_,_)=>Begin();center.Click+=(_,_)=>service?.Center();play.Click+=(_,_)=>service?.Play();
+        refresh.Click+=(_,_)=>RefreshGames();start.Click+=(_,_)=>Begin();play.Click+=(_,_)=>service?.Play();
         stop.Click+=(_,_)=>service?.Stop();copy.Click+=(_,_)=>CopyReport();open.Click+=(_,_)=>OpenReport();
         timer.Tick+=(_,_)=>Render();timer.Start();Shown+=(_,_)=>RefreshGames();
     }
@@ -113,7 +112,7 @@ internal sealed class TrialWindow : Form
     internal bool VerifyIdleNoDevice()
     {
         games.SelectedIndex=-1;versions.Checked=false;Begin();
-        return service==null&&!play.Enabled&&!center.Enabled&&!open.Enabled&&!copy.Enabled&&stage.Text.Contains("未开始")&&
+        return service==null&&!play.Enabled&&!open.Enabled&&!copy.Enabled&&stage.Text.Contains("未开始")&&
             start.ForeColor!=start.BackColor&&games.ForeColor!=games.BackColor;
     }
     private void RefreshGames()
@@ -130,7 +129,7 @@ internal sealed class TrialWindow : Form
         if(notification==0||!sessionNotification){status.Text="Windows设备或会话事件订阅失败，拒绝开始。";return;}
         if(games.SelectedItem is not GameTarget game||!game.Whitelisted||!versions.Checked)
         {status.Text="请选择正在运行的白名单游戏，并确认原有映射及版本。";return;}
-        if(MessageBox.Show(this,"现在请把手柄自然摆正，同时松开两个扳机及全部按键。点击「是」即明确确认本轮回中；工具会等待真实静稳后自动推进。\n本次实验仅映射转向、油门、刹车；物理按键由游戏自己读取。只有明确启动并进入选中游戏前台才会使用空闲vJoy 1号。继续吗？","确认摆正并同意本次实验",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
+        if(MessageBox.Show(this,"现在请把手柄自然摆正，同时松开两个扳机及全部按键。点击「是」即明确确认本轮回中；工具会等待最多60秒，真实静稳后自动推进。请等待「可以转动」再按方向提示操作，每步最多15秒。\n本次实验仅映射转向、油门、刹车；物理按键由游戏自己读取。只有明确启动并进入选中游戏前台才会使用空闲vJoy 1号。继续吗？","确认摆正并同意本次实验",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
         displayedCue=0;reportHandled=reportCloseWarned=false;savedReport=reportText=null;open.Enabled=copy.Enabled=false;
         reportStatus.Text="停止后自动保存本次匿名报告。";
         service=new(game,Handle,reverse.Checked);service.Start();Render();
@@ -154,10 +153,10 @@ internal sealed class TrialWindow : Form
             v.Output&&!fresh?"输入已过期 · 正在安全停机":v.Stage;
         stage.ForeColor=blocked||uncertain||v.Output&&!fresh?Red:live?Green:Amber;
         status.Text=blocked&&active?"已撤销进一步输出，等待Windows返回并确认中性释放；不要强关或再次启动。":v.Text;
-        axis.Text=fresh?$"物理映射转向 {v.Axis*100:+0.0;-0.0;0.0}%   ·   {(live?"当前vJoy会话":"仅物理预览 / 未输出")}":"物理映射转向 ―   ·   输入未验证或失效";
+        axis.Text=fresh?$"物理映射转向 {(v.Axis>.02?"右 →":v.Axis<-.02?"← 左":"居中")} {v.Axis*100:+0.0;-0.0;0.0}%   ·   {(live?"当前vJoy会话":"仅物理预览 / 未输出")}":"物理映射转向 ―   ·   输入未验证或失效";
         counts.Text=$"本次累计 vJoy：获取/中性确认 {v.Acquires} | 实际写入 {v.Writes} | 非零三轴 {v.NonNeutralWrites} | 中性确认后释放 {v.Releases}";
         left.Value=fresh?v.LT:0;right.Value=fresh?v.RT:0;
-        center.Enabled=active&&fresh&&!closing&&v.CanCenter;play.Enabled=active&&fresh&&!closing&&v.CanPlay;
+        play.Enabled=active&&fresh&&!closing&&v.CanPlay;
         stop.Enabled=active;start.Enabled=!active&&!closing&&!blocked&&!uncertain;
     }
     private void Render()
@@ -166,7 +165,7 @@ internal sealed class TrialWindow : Form
         bool active=current is {Finished:false};
         refresh.Enabled=games.Enabled=versions.Enabled=reverse.Enabled=start.Enabled=!active&&!closing&&
             !(current?.DriverBlocked==true||current?.CleanupUnconfirmed==true);
-        stop.Enabled=active;center.Enabled=play.Enabled=false;
+        stop.Enabled=active;play.Enabled=false;
         if(current==null)return;
         var v=current.View;
         long now=WindowsReadOnly.Now;
@@ -205,11 +204,13 @@ internal sealed class TrialWindow : Form
         var samples=new (string,TrialView,bool,bool)[]
         {
             ("01-idle",new("先启动游戏，选中后摆正手柄再开始。",0,0,0,false,false,false,0,false,false,-1,"未开始 · 没有vJoy输出",0,0,0,0),false,false),
-            ("02-real-center",new("保持正中，稳定 330/500ms；达到500ms自动推进。",.02,0,0,true,false,false,1,true,false,10,"步骤 1/2：回正并全松 · 物理手柄预览，未输出",0,0,0,0),true,true),
-            ("03-direction",new("现在缓慢向右转，看到下一提示再回正。",.45,0,0,true,false,false,2,true,false,10,"步骤 2/2：按提示转向 · 未输出",0,0,0,0),true,true),
+            ("02-real-center",new("保持正中不动：8/8份；稳定330/500ms。剩余49秒；自动推进。",.02,0,0,true,false,false,1,true,false,10,"步骤 1/2：回正并全松 · 物理手柄预览，未输出",0,0,0,0),true,true),
+            ("03-direction",new("可以转动 → 缓慢向右转，保持直到下一提示。剩余12秒；尚未输出。",.45,0,0,true,false,false,2,true,false,10,"步骤 2/2：按提示转向 · 未输出",0,0,0,0),true,true),
             ("04-ready",new("映射已验证。点击启动试玩，30秒切回游戏。",0,0,0,true,false,true,0,true,false,10,"验证完成 · 当前未输出",0,0,0,0),true,true),
             ("05-waiting-game",new("等待所选游戏前台，回正并松开全部输入。",0,0,0,true,false,false,0,true,false,10,"等待所选游戏前台 · 未输出",0,0,0,0),true,true),
             ("06-writing-axes",new("当前仅三轴输出；按键由物理手柄自己处理。",-.43,180,125,true,false,false,0,true,true,10,"已输出到vJoy · 仅转向、油门、刹车",35,19,1,0),true,true),
+            ("08-center-blocked",new("检测到右扳机未松开，请松开油门。剩余48秒；稳定后自动推进。尚未输出。",.01,0,155,true,false,false,1,true,false,10,"步骤 1/2：回正并全松 · 物理手柄预览，未输出",0,0,0,0),true,true),
+            ("09-direction-wait",new("下一步向左：先保持正中，等待「可以转动」提示。",0,0,0,true,false,false,3,true,false,10,"步骤 2/2：按提示转向 · 未输出",0,0,0,0),true,true),
             ("07-stopped",new("用户停止：中性受理后释放；匿名报告已保存。",0,0,0,false,false,false,0,false,false,-1,"已停止 · 未输出",35,19,1,1),false,false)
         };
         foreach(var (name,v,active,fresh) in samples)

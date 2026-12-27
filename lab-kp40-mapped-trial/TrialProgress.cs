@@ -5,26 +5,31 @@ namespace Kp40Mapped.Trial;
 // The user explicitly confirms they are holding the natural center when
 // clicking the initial start and consent dialog. A bounded real stable window
 // can fulfill that confirmation without a second click. If it expires,
-// a new manual click is required; no unattended repeated center attempts.
+// the session stops; retry requires a fresh explicit start and prompt.
 internal sealed class CenterIntent
 {
+    internal const int WindowMs=60000;
     private long until=-1;
-    internal void Begin(long now,bool explicitCenteredConsent){until=explicitCenteredConsent&&now>=0?now+5000:-1;}
-    internal bool Waiting(long now)=>until>=0&&now>=until-5000&&now<=until;
+    internal void Begin(long now,bool explicitCenteredConsent){until=explicitCenteredConsent&&now>=0&&now<=long.MaxValue-WindowMs?now+WindowMs:-1;}
+    internal bool Waiting(long now)=>until>=0&&now>=until-WindowMs&&now<=until;
+    internal long Remaining(long now)=>Waiting(now)?until-now:0;
     internal bool TryComplete(PreviewSession session,long now,bool manualClick)
     {
-        if(!manualClick&&!Waiting(now))return false;
+        if(!Waiting(now))return false;
         if(!session.CanRecenter(now))return false;
         if(!session.Recenter(now,true)){until=-1;return false;}
         until=-1;return true;
     }
 }
+internal enum Phase { Starting, Center, Challenge, Ready, PendingGame, Playing, Ended }
+internal enum CalibrationOutcome { Stopped, CenterCueTimeout, CenterTimeout, DirectionCueRejected, DirectionTimeout, DirectionCueTimeout, MappingConfirmed, OppositeDirection, DirectionEvidenceRejected }
+internal sealed record CalibrationSummary(Phase PhaseBeforeStop, bool CenterAccepted, CenterEvidence Center, int[] CenterBlockCounts, long MaxCenterHold, ChallengeStage? DirectionStage, ChallengeBlock DirectionBlock, int DirectionSteps, bool Reverse, CalibrationOutcome Outcome);
 internal sealed record TrialSummary(string Game,string StopReason,int Samples,long MaxGap,bool MappingConfirmed,
     double Deadzone,long Acquires,long Writes,long NonNeutralWrites,long SteeringWrites,long PedalWrites,long Releases,bool CleanupUnconfirmed,bool DriverBlocked,
-    int PhysicalMenuBefore,int PhysicalMenuDuring,int PhysicalViewBefore,int PhysicalViewDuring);
+    int PhysicalMenuBefore,int PhysicalMenuDuring,int PhysicalViewBefore,int PhysicalViewDuring,CalibrationSummary? Calibration=null);
 internal static class TrialReport
 {
-    internal const string Version="KP40 官方映射试玩 V2（仅三轴，不是原生六轴）";
+    internal const string Version="KP40 官方映射试玩 V3（仅三轴，不是原生六轴）";
     internal static string Build(TrialSummary s)
     {
         // Never include raw messages in reports. Map the known stop cases to
@@ -42,6 +47,14 @@ internal static class TrialReport
         text.AppendLine("物理XInput START标志观测（输出前/输出期间）="+s.PhysicalMenuBefore+"/"+s.PhysicalMenuDuring+
             "；BACK标志观测（输出前/输出期间）="+s.PhysicalViewBefore+"/"+s.PhysicalViewDuring+
             "。仅聚合输入标志，不等于游戏菜单动作；虚拟按键输出始终为零。");
+        if(s.Calibration is { } c)
+        {
+            text.AppendLine($"最终停止前阶段={c.PhaseBeforeStop}；中心已确认={(c.CenterAccepted?"是":"否")}；方向完成步骤={c.DirectionSteps}/4；方向阶段={c.DirectionStage?.ToString()??"未进入"}；方向阻碍={c.DirectionBlock}；已选反转={(c.Reverse?"是":"否")}");
+            text.AppendLine($"最后中心阻碍={c.Center.Block}；最后静稳份数/时长ms={c.Center.Count}/{c.Center.HoldMs}；中心最大连续静稳ms={c.MaxCenterHold}");
+            text.AppendLine("中心阻碍聚合（提示后的新鲜样本）="+string.Join("；",Enum.GetValues<CenterBlock>().Select(b=>$"{b}={c.CenterBlockCounts[(int)b]}")));
+            text.AppendLine("校准终止类别="+c.Outcome);
+        }
+        if(s.Writes==0)text.AppendLine("本轮没有vJoy实际写入；不能据此判断游戏方向盘兼容。");
         text.AppendLine("最终停止原因="+reason);
         text.AppendLine("不用为本报告再运行；发送一次本文件，或复制报告。若仍有菜单/双轴冲突，请说明现象。");
         return text.ToString();
@@ -60,7 +73,7 @@ internal static class TrialReport
         if(r.Contains("退出或变化")||r.Contains("所选游戏进程"))return "GameChanged：选定游戏退出或发生变化。";
         if(r.Contains("拓扑")||r.Contains("身份")||r.Contains("槽")||r.Contains("唯一"))return "InputIdentity：输入身份、槽位或接收器核对未通过。";
         if(r.Contains("采样")||r.Contains("断流")||r.Contains("时间"))return "InputTiming：普通输入新鲜度或连续性失效。";
-        if(r.Contains("方向步骤")||r.Contains("方向核对")||r.Contains("证据不足")||r.Contains("中心"))return "MappingIncomplete：转向或中心证据不足。";
+        if(r.Contains("反方向")||r.Contains("方向步骤")||r.Contains("方向核对")||r.Contains("证据不足")||r.Contains("中心"))return "MappingIncomplete：转向或中心证据不足。";
         if(r.Contains("休眠")||r.Contains("会话"))return "SessionChanged：系统电源或会话变化。";
         if(r.Contains("窗口")||r.Contains("前台")||r.Contains("白名单")||r.Contains("授权"))return "ForegroundOrConsent：窗口或明确授权失效。";
         if(r.Contains("输入读取")||r.Contains("设备枚举"))return "InputRead：普通输入读取或枚举失败。";
@@ -78,7 +91,7 @@ internal static class TrialReport
         {
             for(int i=0;i<10;i++)
             {
-                string path=Path.Combine(directory,"KP40-Mapped-V2-"+DateTime.Now.ToString("yyyyMMdd-HHmmss",CultureInfo.InvariantCulture)+(i==0?"":"-"+i)+".txt");
+                string path=Path.Combine(directory,"KP40-Mapped-V3-"+DateTime.Now.ToString("yyyyMMdd-HHmmss",CultureInfo.InvariantCulture)+(i==0?"":"-"+i)+".txt");
                 FileStream stream;
                 try{stream=new(path,FileMode.CreateNew,FileAccess.Write,FileShare.Read);}
                 catch(IOException) when(File.Exists(path)){continue;}

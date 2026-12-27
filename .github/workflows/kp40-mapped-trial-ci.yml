@@ -1,7 +1,7 @@
-name: KP40 official axis-only mapped trial V2 Windows verification
+name: KP40 official axis-only mapped trial V3 Windows verification
 on:
   push:
-    branches: ['lab/kp40-mapped-trial-v2-candidate']
+    branches: ['lab/kp40-mapped-trial-v3-flow-candidate']
 permissions:
   contents: read
 jobs:
@@ -20,7 +20,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $base='3d3aac8e1c79c52d666320c4ed62bb2a5261b5ea'
+          $base='66d228058ef19008ffc3e65b47de9405544c21bd'
           $changes=@(git diff --name-only $base HEAD)
           if($LASTEXITCODE -ne 0){throw 'Base missing'}
           $unexpected=@($changes | Where-Object {$_ -notmatch '^(lab-kp40-mapped(-trial)?/|tests/Kp40Mapped(Trial)?/|\.github/workflows/kp40-mapped-(core|trial)-ci\.yml$)'})
@@ -45,7 +45,7 @@ jobs:
           dotnet publish lab-kp40-mapped-trial/Trial.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o artifacts/kp40-mapped-trial
           if($LASTEXITCODE -ne 0){throw 'Publish failed'}
           $files=@(Get-ChildItem -LiteralPath artifacts/kp40-mapped-trial -File)
-          if($files.Count -ne 1 -or $files[0].Name -ne 'KP40-Mapped-Trial-V2.exe'){throw 'Not one standalone EXE'}
+          if($files.Count -ne 1 -or $files[0].Name -ne 'KP40-Mapped-Trial-V3.exe'){throw 'Not one standalone EXE'}
           $exe=$files[0].FullName
           $p=Start-Process -FilePath $exe -ArgumentList '--verify-idle-no-device' -PassThru
           if(!$p.WaitForExit(30000)){throw 'Actual idle WinForms entry timed out'}
@@ -59,27 +59,27 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $fixture=Join-Path $env:RUNNER_TEMP 'kp40-v2-visual-fixture'
-          $screens=Join-Path $pwd 'artifacts/kp40-mapped-v2-visual'
-          dotnet build lab-kp40-mapped-trial/Trial.csproj -c Release -p:DefineConstants=KP40_UI_FIXTURE -p:AssemblyName=KP40-Mapped-Trial-V2-VisualFixture -o $fixture
+          $fixture=Join-Path $env:RUNNER_TEMP 'kp40-v3-visual-fixture'
+          $screens=Join-Path $pwd 'artifacts/kp40-mapped-v3-visual'
+          dotnet build lab-kp40-mapped-trial/Trial.csproj -c Release -p:DefineConstants=KP40_UI_FIXTURE -p:AssemblyName=KP40-Mapped-Trial-V3-VisualFixture -o $fixture
           if($LASTEXITCODE -ne 0){throw 'Fixture build failed'}
-          $dll=Join-Path $fixture 'KP40-Mapped-Trial-V2-VisualFixture.dll'
+          $dll=Join-Path $fixture 'KP40-Mapped-Trial-V3-VisualFixture.dll'
           dotnet $dll --verify-ui-fixtures $screens
           if($LASTEXITCODE -ne 0){throw 'Actual WinForms visual fixture failed'}
           $pngs=@(Get-ChildItem -LiteralPath $screens -Filter '*.png' -File)
-          if($pngs.Count -ne 7 -or @($pngs | Where-Object {$_.Length -lt 10000}).Count){throw 'Missing or insufficient visual state screenshots'}
-          Write-Host 'Rendered seven actual simulated WinForms states with no device or driver calls.'
+          if($pngs.Count -ne 9 -or @($pngs | Where-Object {$_.Length -lt 10000}).Count){throw 'Missing or insufficient visual state screenshots'}
+          Write-Host 'Rendered nine actual simulated WinForms states with no device or driver calls.'
       - name: Retain visual fixture screenshots for separate review
         uses: actions/upload-artifact@v4
         with:
-          name: KP40-Mapped-Trial-V2-visual-qa
-          path: artifacts/kp40-mapped-v2-visual/*.png
+          name: KP40-Mapped-Trial-V3-visual-qa
+          path: artifacts/kp40-mapped-v3-visual/*.png
           retention-days: 7
           if-no-files-found: error
       - name: Retain single EXE for private review only
         uses: actions/upload-artifact@v4
         with:
-          name: KP40-Mapped-Trial-V2-private-candidate
-          path: artifacts/kp40-mapped-trial/KP40-Mapped-Trial-V2.exe
+          name: KP40-Mapped-Trial-V3-private-candidate
+          path: artifacts/kp40-mapped-trial/KP40-Mapped-Trial-V3.exe
           retention-days: 7
           if-no-files-found: error

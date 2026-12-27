@@ -7,8 +7,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <PlatformTarget>x64</PlatformTarget>
-    <AssemblyName>KP40-Mapped-Trial-V2</AssemblyName>
-    <Version>0.2.0</Version>
+    <AssemblyName>KP40-Mapped-Trial-V3</AssemblyName>
+    <Version>0.3.0</Version>
     <Description>北通鲲鹏40 官方映射试玩（实验，不是原生六轴）</Description>
   </PropertyGroup>
   <ItemGroup>

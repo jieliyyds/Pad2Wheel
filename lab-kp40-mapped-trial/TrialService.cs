@@ -6,7 +6,6 @@ internal sealed record TrialView(string Text,double Axis,byte LT,byte RT,bool Fr
 {
     internal static TrialView Idle=>new("等待开始",0,0,0,false,false,false,0,false,false,-1,"未开始 · 没有vJoy输出",0,0,0,0);
 }
-internal enum Phase { Starting, Center, Challenge, Ready, PendingGame, Playing, Ended }
 
 // Input metadata can block independently of both the sole serialized output
 // controller and the driver's watchdog. No UI invoke or PnP enumeration on
@@ -24,7 +23,7 @@ internal sealed class TrialService
     private ForegroundLease lease=ForegroundLease.None;
     private TrialView view=TrialView.Idle;
     private long ack;
-    private int centerPressed,playPressed,stopPressed,finished,unsafeCleanup;
+    private int playPressed,stopPressed,finished,unsafeCleanup;
     private TargetLifetime? targetLifetime;
     private string endReason="用户停止。";
     private string? report;
@@ -43,7 +42,6 @@ internal sealed class TrialService
     }
     private static Thread Worker(ThreadStart work,string name)=>new(work){Name=name,IsBackground=true};
     internal void Start(){input.Start();foreground.Start();watchdog.Start();control.Start();}
-    internal void Center()=>Interlocked.Exchange(ref centerPressed,1);
     internal void Play()=>Interlocked.Exchange(ref playPressed,1);
     internal void Ack(int cue)=>Interlocked.Exchange(ref ack,cue);
     internal void Stop(string reason="用户停止。")
@@ -119,19 +117,43 @@ internal sealed class TrialService
         int cue=0,samples=0,menuBefore=0,menuDuring=0,viewBefore=0,viewDuring=0;
         long acceptedAt=-1,maxGap=0;bool cueAcknowledged=false,setupStarted=false,mappingConfirmed=false;
         var centerIntent=new CenterIntent();
+        var centerEvidence=new CenterEvidence(CenterBlock.AwaitCue,0,0);
+        var centerCounts=new int[Enum.GetValues<CenterBlock>().Length];
+        long maxCenterHold=0;
+        bool centerAccepted=false;
+        ChallengeStage? directionStage=null;
+        ChallengeBlock directionBlock=ChallengeBlock.AwaitCue;
+        int directionSteps=0;
+        CalibrationOutcome outcome=CalibrationOutcome.Stopped;
+        static long Seconds(long ms)=>Math.Max(0,(ms+999)/1000);
+        string DirectionGuide(long now)
+        {
+            string remain=$" 剩余{Seconds(MappingChallenge.StepTimeoutMs-(now-cueAt))}秒；尚未输出。";
+            return challenge!.Block switch
+            {
+                ChallengeBlock.AwaitCue or ChallengeBlock.AwaitCenter when challenge.Stage is ChallengeStage.Right or ChallengeStage.Left
+                    =>"先保持正中，等待「可以转动」提示。"+remain,
+                ChallengeBlock.AwaitRight=>"可以转动 → 缓慢向右转至约15%以上，保持直到下一提示。"+remain,
+                ChallengeBlock.AwaitLeft=>"可以转动 ← 缓慢向左转至约-15%以下，保持直到下一提示。"+remain,
+                ChallengeBlock.Hold when challenge.Stage is ChallengeStage.Right or ChallengeStage.Left
+                    =>$"已检测到正确方向，保持不动：{Math.Min(challenge.HeldCount,4)}/4份，{Math.Min(challenge.HeldMs,75)}/75ms。"+remain,
+                ChallengeBlock.Hold=>"已返回中心，继续全松并停稳。"+remain,
+                _=>"现在回到正中并停稳，松开两扳机和按键。"+remain
+            };
+        }
         string text="正在核对唯一北通接收器、普通输入与当前游戏；未获取vJoy。";
         string failure="";
         string CueText(ChallengeStage stage)=>stage switch
         {
-            ChallengeStage.Right=>"现在缓慢向右转，看到下一提示再回正。",
+            ChallengeStage.Right=>"下一步向右：先保持正中，等待「可以转动」提示。",
             ChallengeStage.RightReturn=>"现在回到中间并停稳，松开两扳机和按键。",
-            ChallengeStage.Left=>"现在缓慢向左转，看到下一提示再回正。",
+            ChallengeStage.Left=>"下一步向左：先保持正中，等待「可以转动」提示。",
             ChallengeStage.LeftReturn=>"现在回到中间并停稳，松开两扳机和按键。",
             _=>"映射方向已核对。"
         };
         void NewCue()
         {
-            ++cue;cueAcknowledged=false;cueAt=WindowsReadOnly.Now;text=CueText(challenge!.Stage);
+            ++cue;cueAcknowledged=false;cueAt=WindowsReadOnly.Now;directionStage=challenge!.Stage;directionBlock=ChallengeBlock.AwaitCue;text=CueText(challenge.Stage);
         }
         void Publish(long now,bool output=false)
         {
@@ -148,7 +170,7 @@ internal sealed class TrialService
                 _=>"已停止 · 未输出"
             };
             Volatile.Write(ref view,new(text,value.Axis.Value,value.LT,value.RT,value.Present,
-                phase==Phase.Center&&cueAcknowledged&&value.CenterReady,
+                false,
                 phase==Phase.Ready&&value.CenterReady&&Math.Abs(value.Axis.Value)<=session.Deadzone,
                 phase is Phase.Center or Phase.Challenge?cue:0,phase!=Phase.Ended,output,value.Present?session.Latest.At:-1,
                 stage,controller?.ConfirmedWrites??0,controller?.NonNeutralWrites??0,controller?.ConfirmedAcquires??0,controller?.ConfirmedReleases??0));
@@ -175,7 +197,7 @@ internal sealed class TrialService
                         if(!ToolForeground()||!session.Start(sample.Identity,true,reverse)){failure="请保持工具窗口前台，并仅连接目标手柄。";break;}
                         selectedIdentity=sample.Identity;setupStarted=true;phase=Phase.Center;
                         ++cue;cueAcknowledged=false;cueAt=now;
-                        text="已确认你要摆正：保持自然正中、松开全部扳机和按键，稳定后自动进入下一步（不必再点按钮）。";
+                        text="已确认你要摆正：保持自然正中、松开全部扳机和按键，60秒内保持稳定即可自动进入下一步，不必再点按钮。";
                     }
                     // Setup requires our window. Running allows only the
                     // selected game or app while armed pending; actual send
@@ -198,43 +220,59 @@ internal sealed class TrialService
                 int allowed=phase==Phase.Center?250:100;
                 if(!session.Fresh(now,allowed)){failure="输入采样超时，已回中并停止；没有自动续用。";break;}
                 if(phase is Phase.Center or Phase.Challenge && !ToolForeground()){failure="校准时离开工具窗口，安全停止。";break;}
-                bool manualCenter=Interlocked.Exchange(ref centerPressed,0)!=0;
                 if(phase==Phase.Center)
                 {
+                    if(!cueAcknowledged&&now-cueAt>1000)
+                    {outcome=CalibrationOutcome.CenterCueTimeout;failure="中心提示未及时显示，已安全停止。";break;}
                     if(!cueAcknowledged&&Interlocked.Read(ref ack)==cue)
                     {
                         // Discard all pre-prompt center observations. Only
                         // subsequent real input samples may finish the hold.
-                        session.BeginCenterWindow(now);centerIntent.Begin(now,true);cueAcknowledged=true;
+                        session.BeginCenterWindow(now);centerIntent.Begin(now,true);cueAcknowledged=true;cueAt=now;
                     }
-                    if(cueAcknowledged&&centerIntent.TryComplete(session,now,manualCenter))
+                    if(cueAcknowledged)
                     {
-                        challenge=new(session);
+                        centerEvidence=session.CenterEvidenceAt(now);
+                        if(updated&&session.Latest.At>cueAt&&centerEvidence.Block!=CenterBlock.AwaitCue)
+                        {++centerCounts[(int)centerEvidence.Block];maxCenterHold=Math.Max(maxCenterHold,centerEvidence.HoldMs);}
+                        if(!centerIntent.Waiting(now))
+                        {outcome=CalibrationOutcome.CenterTimeout;failure="60秒内未完成中心确认，未获取vJoy。请保留报告，不必重复测试。";break;}
+                    }
+                    if(cueAcknowledged&&centerIntent.TryComplete(session,now,false))
+                    {
+                        centerAccepted=true;challenge=new(session);
                         if(!challenge.Start(now,true)){failure="无法开始映射方向核对。";break;}
                         gate=new(session,challenge);controller=new(gate,()=>new VJoyTrialSink(watch,CanSend));phase=Phase.Challenge;NewCue();
                     }
                     else if(!cueAcknowledged)
                         text="请保持正中，等待中心提示显示。尚未输出。";
-                    else if(!centerIntent.Waiting(now))
-                        text=session.CenterGuide(now)+" 稳定后点击「确认回中」。仍未输出。";
-                    else text=session.CenterGuide(now)+" 稳定后自动进入下一步。尚未输出。";
+                    else text=session.CenterGuide(now)+$" 剩余{Seconds(centerIntent.Remaining(now))}秒；稳定后自动推进。尚未输出。";
                 }
                 if(phase==Phase.Challenge)
                 {
+                    if(now-cueAt>(cueAcknowledged?MappingChallenge.StepTimeoutMs:1000)){outcome=cueAcknowledged?CalibrationOutcome.DirectionTimeout:CalibrationOutcome.DirectionCueTimeout;failure="方向步骤未及时完成，未获取vJoy。请保留报告。";break;}
                     if(!cueAcknowledged&&Interlocked.Read(ref ack)==cue)
                     {
                         if(!challenge!.Cue(challenge.Stage,now))
-                        { failure="提示后的中心/映射状态未得到确认。";break; }
+                        { outcome=CalibrationOutcome.DirectionCueRejected;failure="方向核对提示后的中心状态未确认。请勿提前转动；已安全停止。";break; }
                         cueAcknowledged=true;cueAt=now;
                     }
-                    if(now-cueAt>(cueAcknowledged?5000:1000)){failure="方向步骤未及时完成，未获取vJoy。";break;}
                     if(cueAcknowledged&&updated&&challenge!.Observe(now))
                     {
+                        ++directionSteps;
                         if(challenge.Stage==ChallengeStage.Complete)
-                        { mappingConfirmed=true;phase=Phase.Ready;text=$"本次映射方向已核对。虚拟输出死区 {session.Deadzone*100:F1}%（本轮中心波动）。点击「启动试玩」，30秒内切回所选游戏。"; }
+                        { mappingConfirmed=true;directionStage=ChallengeStage.Complete;directionBlock=ChallengeBlock.AwaitCue;outcome=CalibrationOutcome.MappingConfirmed;phase=Phase.Ready;text=$"本次映射方向已核对。虚拟输出死区 {session.Deadzone*100:F1}%（本轮中心波动）。点击「启动试玩」，30秒内切回所选游戏。"; }
                         else NewCue();
                     }
-                    if(challenge!.Stage==ChallengeStage.Failed){failure="本次映射转向证据不足，未获取vJoy。";break;}
+                    if(phase==Phase.Challenge&&cueAcknowledged)
+                    {
+                        directionBlock=challenge!.Block;
+                        if(directionBlock==ChallengeBlock.OppositeDirection)
+                        {outcome=CalibrationOutcome.OppositeDirection;failure="检测到持续反方向。若实际确实向提示方向转动，请开启/取消「反转映射方向」后从摆正重新开始；下一轮须重新采集全部证据，未获取vJoy。";break;}
+                        if(challenge.Stage==ChallengeStage.Failed)
+                        {outcome=CalibrationOutcome.DirectionEvidenceRejected;failure=directionBlock==ChallengeBlock.InputNotReleased?"方向核对中检测到扳机或按键未松开；已安全停止，未获取vJoy。":"本次映射转向证据不足，未获取vJoy。";break;}
+                        text=DirectionGuide(now);
+                    }
                 }
                 if(Interlocked.Exchange(ref playPressed,0)!=0&&phase==Phase.Ready)
                 {
@@ -283,6 +321,7 @@ internal sealed class TrialService
         finally
         {
             // Disallow any later selection before touching the released sink.
+            Phase finalPhase=phase;
             invalidation.Signal();session.Stop(StopReason.Cancelled);
             controller?.Dispose();targetLifetime?.Dispose();
             if(controller?.CleanupUnconfirmed==true||watch.Unconfirmed)
@@ -293,9 +332,10 @@ internal sealed class TrialService
             phase=Phase.Ended;
             var summary=new TrialSummary(Path.GetFileName(target.FullPath),failure,samples,maxGap,mappingConfirmed,session.Deadzone,
                 controller?.ConfirmedAcquires??0,controller?.ConfirmedWrites??0,controller?.NonNeutralWrites??0,controller?.SteeringWrites??0,controller?.PedalWrites??0,controller?.ConfirmedReleases??0,
-                controller?.CleanupUnconfirmed==true||watch.Unconfirmed,watch.Blocked,menuBefore,menuDuring,viewBefore,viewDuring);
+                controller?.CleanupUnconfirmed==true||watch.Unconfirmed,watch.Blocked,menuBefore,menuDuring,viewBefore,viewDuring,
+                new(finalPhase,centerAccepted,centerEvidence,centerCounts,maxCenterHold,directionStage,directionBlock,directionSteps,reverse,outcome));
             Volatile.Write(ref report,TrialReport.Build(summary));
-            Volatile.Write(ref view,new(failure+$"（普通样本={samples}，最长间隔={maxGap}ms；非原生六轴）",0,0,0,false,false,false,0,false,false,-1,
+            Volatile.Write(ref view,new(failure+(summary.Writes==0?" 本轮未写入vJoy；报告已生成。":" 本轮有成功vJoy写入；报告已生成。"),0,0,0,false,false,false,0,false,false,-1,
                 "已停止 · 未输出",summary.Writes,summary.NonNeutralWrites,summary.Acquires,summary.Releases));
             Volatile.Write(ref finished,1);
         }

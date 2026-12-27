@@ -43,6 +43,9 @@ internal readonly record struct Observation(bool Present, NormalizedSteering Axi
     internal static Observation Empty => new(false, NormalizedSteering.Neutral, 0, 0, 0, false, false);
 }
 
+internal enum CenterBlock { AwaitCue, Freshness, BothTriggers, LeftTrigger, RightTrigger, Buttons, OutsideCenter, Hold, Noise, Ready }
+internal readonly record struct CenterEvidence(CenterBlock Block,int Count,long HoldMs);
+
 internal sealed class PreviewSession
 {
     internal const int PreviewAgeMs = 250, FutureOutputAgeMs = 100, CenterHoldMs = 500, CenterCount = 8;
@@ -109,15 +112,33 @@ internal sealed class PreviewSession
     // Called only after the actual center instruction was painted and
     // acknowledged. Prior preview measurements are not reused.
     internal void BeginCenterWindow(long actualCueAt){neutral.Clear();centerNotBefore=actualCueAt;}
+    internal CenterEvidence CenterEvidenceAt(long now)
+    {
+        long duration=neutral.Count==0?0:Latest.At-neutral.Peek().At;
+        CenterBlock block=!Fresh(now,FutureOutputAgeMs)?CenterBlock.Freshness:
+            Latest.At<=centerNotBefore?CenterBlock.AwaitCue:
+            Latest.LT>3&&Latest.RT>3?CenterBlock.BothTriggers:
+            Latest.LT>3?CenterBlock.LeftTrigger:Latest.RT>3?CenterBlock.RightTrigger:
+            Latest.Keys!=0?CenterBlock.Buttons:Math.Abs((int)Latest.LX)>7000?CenterBlock.OutsideCenter:
+            !Ready(now)?CenterBlock.Hold:!CanRecenter(now)?CenterBlock.Noise:CenterBlock.Ready;
+        return new(block,neutral.Count,duration);
+    }
     internal string CenterGuide(long now)
     {
-        if(!Fresh(now,FutureOutputAgeMs))return "等待新鲜输入。";
-        if(!Latest.Released)return "检测到物理按键或扳机仍按下，请全部松开。";
-        if(Math.Abs((int)Latest.LX)>7000)return "映射转向还不在中心允许范围，请回到自然正中。";
-        long duration=neutral.Count==0?0:Latest.At-neutral.Peek().At;
-        if(!Ready(now))return $"保持正中不动：稳定 {Math.Clamp(duration,0,CenterHoldMs)}/{CenterHoldMs}ms（不含展示前样本）。";
-        if(!CanRecenter(now))return "中心波动过大，继续保持正中不动；等待更稳定的输入。";
-        return "中心静稳证据已满足。";
+        var e=CenterEvidenceAt(now);
+        return e.Block switch
+        {
+            CenterBlock.AwaitCue=>"等待提示后的新输入。",
+            CenterBlock.Freshness=>"等待新鲜输入。",
+            CenterBlock.BothTriggers=>"检测到两扳机未松开，请全部松开。",
+            CenterBlock.LeftTrigger=>"检测到左扳机未松开，请松开刹车。",
+            CenterBlock.RightTrigger=>"检测到右扳机未松开，请松开油门。",
+            CenterBlock.Buttons=>"检测到物理按键仍按下，请全部松开。",
+            CenterBlock.OutsideCenter=>"映射转向超出中心允许范围，请回到自然正中。",
+            CenterBlock.Hold=>$"保持正中不动：{Math.Min(e.Count,CenterCount)}/{CenterCount}份；稳定 {Math.Clamp(e.HoldMs,0,CenterHoldMs)}/{CenterHoldMs}ms。",
+            CenterBlock.Noise=>"中心波动过大，继续保持正中不动；等待更稳定的输入。",
+            _=>"中心静稳证据已满足。"
+        };
     }
     internal bool Ready(long now) => Fresh(now, FutureOutputAgeMs) && neutral.Count >= CenterCount &&
         Latest.Released && Latest.At - neutral.Peek().At >= CenterHoldMs;
@@ -156,12 +177,20 @@ internal sealed class PreviewSession
 // with actual post-cue right/left mapped-axis motion, and stable return.
 // This still DOES NOT prove direct XInput-to-USB-path ownership or native IMU.
 internal enum ChallengeStage { Right, RightReturn, Left, LeftReturn, Complete, Failed }
+internal enum ChallengeBlock { AwaitCue, AwaitCenter, AwaitRight, AwaitLeft, AwaitReturn, Hold, OppositeDirection, InputNotReleased, TimingOrBinding }
 internal sealed class MappingChallenge(PreviewSession session)
 {
     private Identity identity;
     private long epoch=-1, cue=-1, last=-1, hold=-1;
     private int count;
+    internal const int StepTimeoutMs=15000;
     private bool begun, armed;
+    private long oppositeHold=-1;
+    private int oppositeCount;
+    internal ChallengeBlock Block {get;private set;}=ChallengeBlock.AwaitCue;
+    internal bool Armed=>armed;
+    internal int HeldCount=>count;
+    internal long HeldMs=>hold<0?0:Math.Max(0,last-hold);
     internal ChallengeStage Stage { get; private set; }
     internal bool Start(long now,bool explicitSelectionAndMappingConfirmation)
     {
@@ -175,22 +204,29 @@ internal sealed class MappingChallenge(PreviewSession session)
         if (!Bound() || stage!=Stage || Stage is ChallengeStage.Complete or ChallengeStage.Failed ||
             !session.Fresh(now,PreviewSession.FutureOutputAgeMs) || now<0 || now<=cue) return false;
         if (stage is ChallengeStage.Right or ChallengeStage.Left && !session.Ready(now)) return false;
-        cue=now; hold=-1; count=0; armed=false; return true;
+        cue=now; hold=-1; count=0; armed=false;oppositeHold=-1;oppositeCount=0;Block=ChallengeBlock.AwaitCue;return true;
     }
     private bool Bound()=>begun&&identity==session.Identity&&epoch==session.Epoch&&session.State==Status.Centered;
     internal bool Observe(long now)
     {
-        if (!Bound() || cue<0 || !session.Fresh(now,PreviewSession.FutureOutputAgeMs) || now-cue>5000)
-        { Stage=ChallengeStage.Failed; return false; }
+        if (!Bound() || cue<0 || !session.Fresh(now,PreviewSession.FutureOutputAgeMs) || now-cue>StepTimeoutMs)
+        { Block=ChallengeBlock.TimingOrBinding;Stage=ChallengeStage.Failed; return false; }
         Snapshot s=session.Latest;
         if(s.At<=cue || s.At<=last)return false; // never credit an old value
-        if(last>=cue&&s.At-last>PreviewSession.FutureOutputAgeMs){Stage=ChallengeStage.Failed;return false;}
+        if(last>=cue&&s.At-last>PreviewSession.FutureOutputAgeMs){Block=ChallengeBlock.TimingOrBinding;Stage=ChallengeStage.Failed;return false;}
         last=s.At;
-        if(!s.Released){Stage=ChallengeStage.Failed;return false;}
+        if(!s.Released){Block=ChallengeBlock.InputNotReleased;Stage=ChallengeStage.Failed;return false;}
         double axis=session.View(now).Axis.Value;
         bool side=Stage is ChallengeStage.Right or ChallengeStage.Left;
         if(side&&!armed)
-        { if(Math.Abs(axis)<=Math.Max(.10,session.Deadzone))armed=true;return false; }
+        { if(Math.Abs(axis)<=Math.Max(.10,session.Deadzone))armed=true;else {Block=ChallengeBlock.AwaitCenter;return false;}
+          Block=Stage==ChallengeStage.Right?ChallengeBlock.AwaitRight:ChallengeBlock.AwaitLeft;return false; }
+        bool opposite=side&&(Stage==ChallengeStage.Right?axis<=-.15:axis>=.15);
+        if(opposite){if(oppositeHold<0)oppositeHold=s.At;++oppositeCount;}
+        else{oppositeHold=-1;oppositeCount=0;}
+        // Corrective guidance only, no direction inference/auto reversal.
+        if(opposite&&oppositeCount>=4&&s.At-oppositeHold>=75)
+        {hold=-1;count=0;Block=ChallengeBlock.OppositeDirection;return false;}
         bool target=Stage switch
         {
             ChallengeStage.Right=>axis>=.15,
@@ -198,7 +234,8 @@ internal sealed class MappingChallenge(PreviewSession session)
             ChallengeStage.RightReturn or ChallengeStage.LeftReturn=>Math.Abs(axis)<=Math.Max(.10,session.Deadzone)&&session.Ready(now),
             _=>false
         };
-        if(!target){hold=-1;count=0;return false;}
+        if(!target){hold=-1;count=0;Block=Stage==ChallengeStage.Right?ChallengeBlock.AwaitRight:Stage==ChallengeStage.Left?ChallengeBlock.AwaitLeft:ChallengeBlock.AwaitReturn;return false;}
+        Block=ChallengeBlock.Hold;
         if(hold<0)hold=s.At;
         if(++count<4||s.At-hold<75)return false;
         Stage=Stage switch
@@ -209,7 +246,7 @@ internal sealed class MappingChallenge(PreviewSession session)
             ChallengeStage.LeftReturn=>ChallengeStage.Complete,
             _=>ChallengeStage.Failed
         };
-        cue=-1;count=0;hold=-1;armed=false;return true;
+        cue=-1;count=0;hold=-1;armed=false;Block=ChallengeBlock.AwaitCue;return true;
     }
     internal bool Confirmed(long now)=>Bound()&&Stage==ChallengeStage.Complete&&session.Fresh(now,PreviewSession.FutureOutputAgeMs);
 }
