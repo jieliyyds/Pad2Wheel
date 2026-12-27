@@ -97,6 +97,7 @@ internal static class G7EightKProbe
     // for 10FC. Never export a whole report, serial, HID path or button data.
     private const int FirstCandidateByte=13, CandidateBytes=13, MaxSamples=65536;
     private const double MaxIntegratedGapMs=100, TailMs=1500;
+    private const long SustainedReportLossMs=2000;
     private readonly record struct Capture(long Ticks,byte[] Candidate);
     private readonly record struct CandidateLayout(int Offset,bool LittleEndian)
     {
@@ -138,6 +139,8 @@ internal static class G7EightKProbe
         }
         return values;
     }
+    private static bool SustainedReportLoss(long nowMs,long lastReportMs)=>
+        lastReportMs>=0&&nowMs>=lastReportMs&&nowMs-lastReportMs>=SustainedReportLossMs;
     private static double Ms(long ticks)=>ticks*1000d/Stopwatch.Frequency;
     private static string F(double value)=>value.ToString("F2",System.Globalization.CultureInfo.InvariantCulture);
     private static string Values(IEnumerable<double> values)=>string.Join(",",values.Select(F));
@@ -163,7 +166,7 @@ internal static class G7EightKProbe
         {
             short[][] values=samples.Select(s=>ReadCandidate(s,layout)).ToArray();
             short[][] endpoint=tail.Select(s=>ReadCandidate(s,layout)).ToArray();
-            double[] integral=new double[3];
+            double[] integral=new double[6];
             double coverage=0; int repeats=0,saturated=0;
             for(int j=0;j<values.Length;j++)
             {
@@ -173,11 +176,11 @@ internal static class G7EightKProbe
                 double dt=Ms(samples[j].Ticks-samples[j-1].Ticks);
                 if(dt<=0||dt>MaxIntegratedGapMs)continue;
                 coverage+=dt;
-                for(int i=0;i<3;i++)integral[i]+=(values[j-1][i]+values[j][i])*0.5*dt/1000;
+                for(int i=0;i<6;i++)integral[i]+=(values[j-1][i]+values[j][i])*0.5*dt/1000;
             }
             string ranges=string.Join(",",Enumerable.Range(0,6).Select(i=>$"{values.Min(v=>v[i])}..{values.Max(v=>v[i])}"));
             string terminal=endpoint.Length==0?"未知":Values(Enumerable.Range(0,6).Select(i=>endpoint.Average(v=>(double)v[i])))+"; span="+string.Join(",",Enumerable.Range(0,6).Select(i=>(int)endpoint.Max(v=>v[i])-endpoint.Min(v=>v[i])));
-            report.AppendLine($"  {layout}: 六候选通道 min..max={ranges}; 末段均值/幅度={terminal}; 前三候选原始积分={Values(integral)}; 积分覆盖ms={F(coverage)}; 逐帧六候选完全相同={repeats}; 边界饱和={saturated}");
+            report.AppendLine($"  {layout}: 六候选通道 min..max={ranges}; 末段均值/幅度={terminal}; 六候选原始积分(counts·s)={Values(integral)}; 积分覆盖ms={F(coverage)}; 逐帧六候选完全相同={repeats}; 边界饱和={saturated}");
         }
     }
     private static string Probe(string root,IProgress<string> stage,CancellationToken token)
@@ -201,11 +204,11 @@ internal static class G7EightKProbe
         byte[] heartbeat=new byte[64];heartbeat[0]=0x0F;heartbeat[1]=0xF2;
         byte[] data=new byte[64];
         var watch=Stopwatch.StartNew();long next=0;
-        int total=0;
+        int total=0;long lastReportMs=-1;
         foreach(var phase in phases)
         {
             token.ThrowIfCancellationRequested();
-            stage.Report(phase.Instruction);
+            stage.Report(phase.Instruction+"  全程勿按实体键、扳机或拨动摇杆。");
             long end=watch.ElapsedTicks+(long)(phase.DurationMs*(Stopwatch.Frequency/1000d));
             var samples=new List<Capture>(2048);int invalid=0,heartbeats=0,lastSeconds=-1;
             try
@@ -213,11 +216,16 @@ internal static class G7EightKProbe
                 while(watch.ElapsedTicks<end)
                 {
                     token.ThrowIfCancellationRequested();
+                    if(SustainedReportLoss(watch.ElapsedMilliseconds,lastReportMs))
+                    {
+                        AppendStage(report,phase.Id,samples,invalid,heartbeats,watch.ElapsedTicks);
+                        return report.Append("已有响应后连续2秒未读到有效形状的 0x12 报告；已停止，不再要求余下动作。").ToString();
+                    }
                     int seconds=Math.Max(1,(int)Math.Ceiling(Ms(end-watch.ElapsedTicks)/1000));
                     if(seconds!=lastSeconds)
                     {
                         lastSeconds=seconds;
-                        stage.Report(phase.Instruction+"  剩余 "+seconds+" 秒");
+                        stage.Report(phase.Instruction+"  剩余 "+seconds+" 秒；全程勿按实体键、扳机或拨动摇杆。");
                     }
                     using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);timeout.CancelAfter(500);
                     try
@@ -230,6 +238,11 @@ internal static class G7EightKProbe
                                 return report.Append("检测中身份/接口变化，已停止；未继续发送。").ToString();
                             }
                             token.ThrowIfCancellationRequested();
+                            if(SustainedReportLoss(watch.ElapsedMilliseconds,lastReportMs))
+                            {
+                                AppendStage(report,phase.Id,samples,invalid,heartbeats,watch.ElapsedTicks);
+                                return report.Append("已有响应后连续2秒未读到有效形状的 0x12 报告；已停止，不再要求余下动作。").ToString();
+                            }
                             stream.WriteAsync(heartbeat,timeout.Token).AsTask().GetAwaiter().GetResult();
                             stream.FlushAsync(timeout.Token).GetAwaiter().GetResult();
                             next=watch.ElapsedMilliseconds+1000;heartbeats++;
@@ -242,6 +255,7 @@ internal static class G7EightKProbe
                         }
                         long now=watch.ElapsedTicks;
                         if(!CaptureCandidate(data.AsSpan(0,n),now,out var sample)){invalid++;continue;}
+                        lastReportMs=watch.ElapsedMilliseconds;
                         // Late reads are counted as missed rather than silently
                         // assigned to a different physical instruction.
                         if(now>end){invalid++;continue;}
@@ -313,14 +327,17 @@ internal static class G7EightKProbe
             AppendStage(report,"fixture",samples,2,1,(long)(220d*Stopwatch.Frequency/1000));
             string rendered=report.ToString();
             if(!rendered.Contains("0x12=4")||!rendered.Contains(">100ms间隔=1")||
-                !rendered.Contains("积分覆盖ms=10.00")||!rendered.Contains("逐帧六候选完全相同=3")||
+                !rendered.Contains("积分覆盖ms=10.00")||!rendered.Contains("六候选原始积分(counts·s)=0.00,0.00,0.00,0.00,0.00,-181.76")||
+                !rendered.Contains("逐帧六候选完全相同=3")||
                 !rendered.Contains("offset 13, LE")||!rendered.Contains("offset 14, BE")||
                 rendered.Contains(Convert.ToHexString(blank),StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("summary timing, duplication, or privacy");
             var reversed=new StringBuilder();
             AppendStage(reversed,"reversed",[samples[1],samples[0]],0,0,samples[1].Ticks);
-            if(!reversed.ToString().Contains("时间次序无效")||reversed.ToString().Contains("原始积分="))
+            if(!reversed.ToString().Contains("时间次序无效")||reversed.ToString().Contains("原始积分"))
                 throw new InvalidDataException("disordered time gate");
+            if(SustainedReportLoss(99999,-1)||SustainedReportLoss(2999,1000)||!SustainedReportLoss(3000,1000)||SustainedReportLoss(999,1000))
+                throw new InvalidDataException("continuous valid-shape report loss gate");
             var empty=new StringBuilder();AppendStage(empty,"empty",[],0,0,0);
             if(!empty.ToString().Contains("不是六轴为零"))throw new InvalidDataException("no-sample claim");
             var target=new[]{new HomeReceiver(0x10FC,"TEST")};
@@ -350,7 +367,7 @@ internal static class G7EightKProbe
             var alternate=new HomeInputScan([new(0x109C,"ALT")],[],true,"ALT",false);
             if(normal.G7()?.Product!=0x1004||alternate.G7()?.Product!=0x109C||new HomeInputScan([],[],true,null,false).DetectedRows(false,false).Any(row=>row.Row.Kind==HomeInputKind.G7EightK))throw new InvalidDataException("legacy/empty detection");
             VerifyMenu(folder);
-            File.WriteAllText(output,"PASS: 10FC exact root/unique descriptor gate; candidate ranges, both endians, privacy-minimal aggregate report, ordering/coverage/duplicates, no-device zero writes, actual WPF picker-to-probe, distinct home row, no implicit driving, legacy 1004/109C unchanged. Synthetic only.");return 0;
+            File.WriteAllText(output,"PASS: 10FC exact root/unique descriptor gate; candidate ranges, both endians, privacy-minimal aggregate report, ordering/coverage/duplicates, all six raw integrals, sustained report loss, no-device zero writes, actual WPF picker-to-probe, distinct home row, no implicit driving, legacy 1004/109C unchanged. Synthetic only.");return 0;
         }catch(Exception e){File.WriteAllText(output,e.ToString());return 1;}
     }
     // Exercise the actual shipped WPF picker and diagnostic dialog using an
@@ -441,7 +458,7 @@ internal static class G7EightKProbe
     {
         var panel=new StackPanel{Margin=new Thickness(20)};
         var dialog=new Window{Owner=owner,Title="天王星 8K 兼容验证",Width=690,Height=570,WindowStartupLocation=WindowStartupLocation.CenterOwner,Content=panel};
-        var status=new TextBlock{Text="只保留本次的天王星 8K 接收器并退出游戏、官方手柄软件。点开始后按 10 条提示操作，每一步停住等待下一条；约 50 秒。只发送临时心跳，不改设置、配对、驱动或固件，不输出游戏；报告只包含匿名候选统计。",TextWrapping=TextWrapping.Wrap};panel.Children.Add(status);
+        var status=new TextBlock{Text="只保留本次的天王星 8K 接收器并退出游戏、官方手柄软件。点开始后按 10 条提示操作，每一步停住等待下一条；约 50 秒。全程勿按实体键、扳机或拨动摇杆。只发送临时心跳，不改设置、配对、驱动或固件，不输出游戏；报告只包含匿名候选统计。",TextWrapping=TextWrapping.Wrap};panel.Children.Add(status);
         var result=new TextBox{IsReadOnly=true,AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Height=250,Margin=new Thickness(0,12,0,12)};panel.Children.Add(result);
         var start=new Button{Content="开始检测",Height=36};var copy=new Button{Content="复制报告",IsEnabled=false,Height=36};panel.Children.Add(start);panel.Children.Add(copy);
         AutomationProperties.SetAutomationId(start,"g7-eightk-start");
