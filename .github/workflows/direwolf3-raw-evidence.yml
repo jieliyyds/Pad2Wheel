@@ -1,0 +1,24 @@
+name: Verify Direwolf 3 raw diagnostic core (no hardware)
+on:
+  push:
+    branches: ['lab/direwolf3-native-evidence-v140']
+permissions:
+  contents: read
+jobs:
+  raw-core:
+    if: github.ref == 'refs/heads/lab/direwolf3-native-evidence-v140'
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.405'
+      - name: Pure parser and no-device metadata gates
+        shell: pwsh
+        run: |
+          dotnet run --project tests/Direwolf3Raw/Direwolf3Raw.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { throw 'Raw protocol verification failed' }
+          # This branch does not access the hardware, build a player package or publish anything.
