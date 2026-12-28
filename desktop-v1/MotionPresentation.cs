@@ -165,7 +165,7 @@ internal sealed partial class MainWindow
         Add(body,Text("保留仪表的真实数值和布局，只改变界面交互的装饰动效。",14,colors.Muted),24,66,564,38);
         foreach(var (key,title,detail,x) in new[]
         {
-            (MotionLook.Full,"炫酷","引导呼吸 · 流光\n光谱轨迹 · 错峰入场",24),
+            (MotionLook.Full,"炫酷","引导呼吸 · 流光\n粒子合成 · 精细边缘光",24),
             (MotionLook.Reduced,"简洁","静态引导强调\n关闭装饰动画",216),
             (MotionLook.Off,"关闭","不显示额外装饰\n仪表仍实时响应",408)
         })
@@ -208,7 +208,9 @@ internal sealed partial class MainWindow
             Add(tile,Text(names[i],13,colors.Muted,align:TextAlignment.Center),8,103,164,23);
             var play=PitAction(body,"预览",()=>{
                 foreach(var old in samples)old?.Clear();
-                if(CanAnimateInterface(dialog))samples[item].Play(stages[item],colors.Accent);
+                if(!CanAnimateInterface(dialog))return;
+                if(stages[item]==MotionInk.Scene.Center)ShowWheelMotionPreview(dialog);
+                else samples[item].Play(stages[item],colors.Accent);
             },x+53,390,74,33);
             play.IsEnabled=MotionLook.Key(store.Settings.Motion)==MotionLook.Full&&
                 SystemParameters.ClientAreaAnimation&&!SystemParameters.HighContrast;
@@ -218,6 +220,35 @@ internal sealed partial class MainWindow
         dialog.Closed+=(_,_)=>{foreach(var sample in samples)sample.Clear();};
         Add(body,Text("简洁与关闭暂停装饰预览；仪表读数始终实时。",12,colors.Muted),24,438,440,25);
         PitAction(body,"返回",dialog.Close,488,430,100,35);
+        dialog.ShowDialog();
+    }
+
+    // Dedicated simulated Gauge only. No engine or device/driver references,
+    // no profile changes, no hardware needed to judge the assembly.
+    private void ShowWheelMotionPreview(Window owner)
+    {
+        var dialog=Dialog("方向盘动效预览",562,530);
+        dialog.Owner=owner;
+        var body=(Canvas)dialog.Content;
+        Add(body,Text("模拟校准成功  /  不连接设备、不输出",14,colors.Muted),24,58,514,26);
+        var sample=new Gauge(colors){Range=900,Angle=0,IsHitTestVisible=false};
+        Add(body,sample,91,88,380,380);
+        var stopped=new Telemetry("模拟预览");
+        int epoch=0;
+        void Replay()
+        {
+            if(!CanAnimateInterface(dialog))return;
+            long now=Stopwatch.GetTimestamp();
+            sample.ShowWheel(stopped with{Running=true,Stage=3,CenterEpoch=epoch},false,true,true,now);
+            sample.ShowWheel(stopped with{Running=true,Stage=4,CenterEpoch=++epoch,Angle=0},true,true,true,now);
+        }
+        bool played=false;
+        dialog.ContentRendered+=(_,_)=>{if(!played){played=true;Replay();}};
+        dialog.Deactivated+=(_,_)=>sample.FinishWheelReveal();
+        dialog.Closed+=(_,_)=>sample.FinishWheelReveal();
+        PitAction(body,"重播",Replay,24,478,124,36);
+        PitAction(body,"返回",dialog.Close,438,478,100,36);
+        Add(body,Text("保留原轮身 · 动效结束完全显形",12,colors.Muted),164,485,268,24);
         dialog.ShowDialog();
     }
 

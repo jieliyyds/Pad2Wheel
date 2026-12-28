@@ -20,6 +20,34 @@ internal static class WheelArtwork
     // to the original 608px dial. This is only the assembly-particle target.
     private static readonly Geometry Outer=Shape("M304,116.3 C416.5,116.3 470.2,120.6 521.1,165.2 C557.9,206 558,248.7 558,304 C558,359.3 557.9,402 521.1,442.8 C470.2,487.4 416.5,491.7 304,491.7 C191.5,491.7 137.8,487.4 86.9,442.8 C50.1,402 50,359.3 50,304 C50,248.7 50.1,206 86.9,165.2 C137.8,120.6 191.5,116.3 304,116.3 Z");
     private static readonly Geometry[] RevealTraces=BuildTraces();
+    // The actual artwork's solid alpha mask supplies a second, interior cloud.
+    // Build once, while loading the pre-existing artwork, not during telemetry.
+    private static Point[] SolidTargets;
+    internal static int AssemblyTargetCount => SolidTargets?.Length??0;
+    private static Point[] SampleSolid(BitmapSource image)
+    {
+        var bgra=new FormatConvertedBitmap(image,PixelFormats.Bgra32,null,0);
+        int width=bgra.PixelWidth,height=bgra.PixelHeight,stride=width*4;
+        var pixels=new byte[stride*height];bgra.CopyPixels(pixels,stride,0);
+        var result=new List<Point>();
+        // Stratified, deterministic jitter: no rectangular lattice or noise
+        // flashing in a new position at each frame. Reject transparent cut-outs.
+        for(int row=0;row<24;row++)
+        for(int col=0;col<24;col++)
+        {
+            int i=row*24+col;
+            if((i*37+row*13)%5==0)continue;
+            int x=Math.Clamp((int)((col+.19+(i*19%17)/26d)*width/24),0,width-1);
+            int y=Math.Clamp((int)((row+.19+(i*11%17)/26d)*height/24),0,height-1);
+            if(pixels[y*stride+x*4+3]<205)continue;
+            var target=new Point(x*608d/width,y*608d/height);
+            if((target-new Point(304,304)).Length>263)continue;
+            result.Add(target);
+        }
+        // The production asset is 800x800; keep a bounded cost even if the
+        // bitmap is unexpectedly all-opaque in future.
+        return result.Count<=184?result.ToArray():result.Where((_,i)=>i*184/result.Count!=(i+1)*184/result.Count).ToArray();
+    }
     private static readonly Point[] Targets=Contour();
     private static Point[] Contour()
     {
@@ -89,6 +117,7 @@ internal static class WheelArtwork
     {
         var wheel = new DrawingGroup();
         var original = Original();
+        SolidTargets??=SampleSolid(original);
         using (var dc = wheel.Open())
         {
             // Author the badge in the asset's native 800 × 800 coordinates. All four
@@ -133,39 +162,57 @@ internal static class WheelArtwork
             var a=Colorset.Brush(theme.Accent);var ink=Colorset.Brush(theme.Ink);
             var points=new Brush[9];
             for(int i=0;i<points.Length;i++)points[i]=CockpitPolish.Tint(i>5?ink:a,(byte)(i*30));
-            paint=(points,Stroke(a,3.8,231),Stroke(a,10,38));RevealPaint.Add(theme.Key,paint);
+            paint=(points,Stroke(a,2.0,184),Stroke(a,6,28));RevealPaint.Add(theme.Key,paint);
         }
-        // Two guided fronts from the unique top position trace the original wheel edge,
-        // then close at the bottom. Cache all partial geometries up front.
-        double progress=Math.Clamp((p-.09)/.75,0,1);
-        int index=Math.Clamp((int)Math.Round(progress*Count/2),0,Count/2);
-        double light=Math.Sin(Math.PI*Math.Min(1,p))*.95;
-        if(index>0&&light>.001)
+        // Send a fine paired edge trace around the original silhouette. It
+        // joins the particle cloud only during the finite assembly.
+        double progress=Math.Clamp((p-.24)/.49,0,1);
+        int trace=Math.Clamp((int)Math.Round(progress*Count/2),0,Count/2);
+        double light=Math.Sin(Math.PI*progress)*Math.Clamp((.90-p)*6,0,1);
+        if(trace>0&&light>.001)
         {
             d.PushOpacity(light);
-            d.DrawGeometry(null,paint.Echo,RevealTraces[index]);
-            d.DrawGeometry(null,paint.Lead,RevealTraces[index]);
+            d.DrawGeometry(null,paint.Echo,RevealTraces[trace]);
+            d.DrawGeometry(null,paint.Lead,RevealTraces[trace]);
             d.Pop();
         }
-        var c=new Point(304,304);
-        for(int i=0;i<Count;i++)
+        var center=new Point(304,304);
+        var cloud=SolidTargets??Array.Empty<Point>();
+        // A short inward spiral lands on the real wheel material, including
+        // spokes and hub; holes remain empty at convergence. Particles are
+        // always inside the old scale. No particle creates any input signal.
+        for(int i=0;i<cloud.Length+Targets.Length;i++)
         {
-            double delay=(i*13%11)*.019;
-            double q=Math.Clamp((p-delay)/.59,0,1);
-            double smooth=q*q*(3-2*q);
-            var target=Targets[i];var v=target-c;
-            if(v.Length<1)continue;
-            // Sources start just outside the wheel edge but never outside the
-            // dial; all points converge to actual cached contour positions.
-            var normal=v;normal.Normalize();
-            var start=c+normal*Math.Min(269,v.Length+17+(i%4)*8);
-            var point=start+(target-start)*smooth;
-            double intensity=Math.Sin(Math.PI*q)*.82+Math.Max(0,1-Math.Abs(q-.92)*7)*.90;
-            intensity*=Math.Min(1,(1-p)*5);
+            bool contour=i>=cloud.Length;
+            var target=contour?Targets[i-cloud.Length]:cloud[i];
+            Vector radial=target-center;
+            double distance=radial.Length;
+            if(distance<1)radial=new Vector(0,-1);else radial.Normalize();
+            Vector tangent=new(-radial.Y,radial.X);
+            double delay=(i*17%19)*.009+(contour ? .045 : 0);
+            double q=Math.Clamp((p-delay)/.57,0,1);
+            if(q<=0)continue;
+            double settle=1-Math.Pow(1-q,2.7);
+            // The two directions curl toward the same target, never orbit
+            // independently of the entity or extend out over the readouts.
+            double source= Math.Min(264,Math.Max(distance+22,228+(i%7)*5));
+            Point point=center+radial*(source+(distance-source)*settle)
+                +tangent*((i%2==0?-1:1)*34*Math.Sin(Math.PI*q)*(1-q));
+            Vector bounded=point-center;
+            if(bounded.Length>267){bounded.Normalize();point=center+bounded*267;}
+            double fade=Math.Clamp((.91-p)*7,0,1);
+            double intensity=Math.Clamp(q*9,0,1)*(.45+.55*Math.Sin(Math.PI*q*.85))*fade;
             int level=Math.Clamp((int)Math.Round(intensity*8),0,8);
             if(level==0)continue;
-            double radius=1.5+(i%4)*.55;
+            double radius=(contour?1.35:1.05)+(i%4)*.32;
             d.DrawEllipse(paint.Points[level],null,point,radius,radius);
+            // Short directional white-hot filament on a sparse subset only.
+            // No glow bitmap/shader or screen-wide bloom layer.
+            if(contour&&i%4==0&&q<.83&&level>=3)
+            {
+                var tip=point+radial*4;
+                d.DrawLine(paint.Lead,point,tip);
+            }
         }
     }
 }

@@ -106,7 +106,7 @@ internal static partial class Verification
             Require(frame.Wheel.Angle==input.Angle&&frame.Gas.Value==input.Throttle&&frame.Brake.Value==input.Brake,
                 "motion does not interpolate, delay or round live pose/pedals");
         }
-        void ChooseMode(string mode,bool screenshot=false)
+        void ChooseMode(string mode,bool screenshot=false,bool previewWheel=false)
         {
             var page=win.VerifyPage("settings",stopped);
             var entry=Walk(page).OfType<Button>().Single(x=>AutomationProperties.GetAutomationId(x)=="interface-motion-settings");
@@ -120,6 +120,31 @@ internal static partial class Verification
                     var buttons=Walk(popup).OfType<Button>().Where(b=>AutomationProperties.GetAutomationId(b).StartsWith("interface-motion-")).ToArray();
                     Require(buttons.Length==3&&buttons.All(b=>b.IsEnabled),"three real, reachable motion choices");
                     if(screenshot)ShotDialog(popup,"chooser");
+                    if(previewWheel)
+                    {
+                        Exception previewError=null;
+                        var previewButton=Walk(popup).OfType<Button>().Single(b=>AutomationProperties.GetName(b)=="模拟基准对齐");
+                        Require(previewButton.IsEnabled,"wheel assembly preview is available in full mode");
+                        win.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,new Action(()=>{
+                            var demo=Application.Current.Windows.OfType<Window>().Single(w=>w.IsVisible&&w.Title=="方向盘动效预览");
+                            try
+                            {
+                                var specimen=Walk(demo).OfType<Gauge>().Single();
+                                Wait(()=>specimen.WheelRevealInFlight&&specimen.RevealPhase>.10&&specimen.RevealPhase<.9,
+                                    "isolated preview uses the actual finite assembly");
+                                ShotDialog(demo,"wheel-preview");
+                                Wait(()=>!specimen.WheelRevealInFlight&&specimen.WheelPresented,
+                                    "isolated preview settles opaque");
+                                var replay=Walk(demo).OfType<Button>().Single(b=>Equals(b.Content,"重播"));
+                                replay.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                                Require(specimen.WheelRevealStarts==2,"replay starts one new synthetic assembly");
+                            }
+                            catch(Exception e){previewError=e;}
+                            finally{demo.Close();}
+                        }));
+                        previewButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        if(previewError!=null)throw previewError;
+                    }
                     buttons.Single(b=>AutomationProperties.GetAutomationId(b)=="interface-motion-"+mode)
                         .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 }
@@ -377,6 +402,8 @@ internal static partial class Verification
                         foreach(var part in ArtworkParts(child))yield return part;
             }
             var originalWheel=WheelArtwork.For(PitPalette.Resolve(store.Settings));
+            Require(WheelArtwork.AssemblyTargetCount>=80&&WheelArtwork.AssemblyTargetCount<=184,
+                "bounded particle cloud sampled from the actual original wheel alpha mask");
             var originalImage=ArtworkParts(originalWheel).OfType<ImageDrawing>().Single();
             Require(originalImage.ImageSource is BitmapImage originalBitmap&&
                 originalBitmap.UriSource.OriginalString=="pack://application:,,,/Assets/Wheel.png"&&
@@ -387,7 +414,7 @@ internal static partial class Verification
             // This sample sequence is explicitly synthetic input. Render exact
             // production WPF geometry at fixed phases independently of runner
             // speed; the earlier checks exercise the real advancing clocks.
-            ChooseMode(MotionLook.Full);
+            ChooseMode(MotionLook.Full,previewWheel:true);
             win.VerifyPage("home",stopped);
             win.UpdateLayout();
             double[] phases=[.05,.22,.39,.56,.73,.90];
@@ -433,6 +460,23 @@ internal static partial class Verification
             }
             sampleWheel.FinishWheelReveal();
             artwork.Clear();
+            // Settled and explicit phase 1 must render the same fully opaque
+            // wheel, proving the transient particle cloud does not linger.
+            byte[] GaugePixels()
+            {
+                win.UpdateLayout();
+                int width=(int)Math.Ceiling(sampleWheel.ActualWidth),height=(int)Math.Ceiling(sampleWheel.ActualHeight);
+                var raster=new RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);
+                raster.Render(sampleWheel);
+                byte[] pixels=new byte[width*height*4];raster.CopyPixels(pixels,width*4,0);
+                return pixels;
+            }
+            var settledPixels=GaugePixels();
+            sampleWheel.VerificationWheelPhase(.39);
+            Require(!GaugePixels().SequenceEqual(settledPixels),"mid-phase really changes the rendered wheel");
+            sampleWheel.FinishWheelReveal();
+            Require(GaugePixels().SequenceEqual(settledPixels),
+                "completed particle phase has no retained particle geometry or ghost wheel");
             Exact(live,win.VerifyCockpitFrame(live));
             foreach(double phase in phases)
             {

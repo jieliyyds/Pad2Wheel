@@ -127,7 +127,7 @@ internal sealed class Gauge : FrameworkElement
     internal Point EntityPoint(Point point)=>entityTransform.Transform(point);
     private readonly RotateTransform markerPose=new(0,304,304);
     private readonly DrawingGroup telemetryArc=new(),movementDetail=new();
-    private readonly GeometryDrawing arcBroad,arcCore,motionTrail,motionGlow,motionEcho,motionDiffusion;
+    private readonly GeometryDrawing arcBroad,arcCore,motionTrail,motionGlow,motionEcho,motionDiffusion,motionEdge;
     private DrawingGroup dial,standbyMark;
     private readonly DrawingGroup contactShadow=new();
     private double standbyMarkDpi;
@@ -191,10 +191,13 @@ internal sealed class Gauge : FrameworkElement
         gradient.Freeze();
         arcBroad=new GeometryDrawing(null,Stroke(colors.Accent,9,32),Geometry.Empty);
         arcCore=new GeometryDrawing(null,Stroke(colors.Accent,3.4,220),Geometry.Empty);
-        motionGlow=new GeometryDrawing(null,Stroke(colors.Accent,15,65),Geometry.Empty);
-        motionTrail=new GeometryDrawing(null,Stroke(gradient,5.2),Geometry.Empty);
-        motionEcho=new GeometryDrawing(null,Stroke(colors.Ready,2.4,145),Geometry.Empty);
-        motionDiffusion=new GeometryDrawing(null,Stroke(colors.Accent,13,38),Geometry.Empty);
+        motionGlow=new GeometryDrawing(null,Stroke(colors.Accent,12,45),Geometry.Empty);
+        motionTrail=new GeometryDrawing(null,Stroke(gradient,4.0),Geometry.Empty);
+        motionEcho=new GeometryDrawing(null,Stroke(colors.Ready,1.8,96),Geometry.Empty);
+        motionDiffusion=new GeometryDrawing(null,Stroke(colors.Accent,9,22),Geometry.Empty);
+        // A tiny directional edge highlight shares the already-measured tail.
+        // It is not a second heading marker and has no independent clock.
+        motionEdge=new GeometryDrawing(null,Stroke(colors.Accent,2.1,210),Geometry.Empty);
         telemetryArc.Children.Add(arcBroad);telemetryArc.Children.Add(arcCore);telemetryArc.Opacity=0;
         // Fixed-size optical bloom follows the EXACT existing cursor transform,
         // not another animated or extrapolated marker. All materials are cached.
@@ -206,7 +209,7 @@ internal sealed class Gauge : FrameworkElement
         var disc=new EllipseGeometry(PointAt(273,0),13,13);disc.Freeze();
         cursorGlow.Children.Add(new GeometryDrawing(optical,null,disc));
         movementDetail.Children.Add(motionDiffusion);movementDetail.Children.Add(motionEcho);
-        movementDetail.Children.Add(motionGlow);movementDetail.Children.Add(motionTrail);movementDetail.Children.Add(cursorGlow);
+        movementDetail.Children.Add(motionGlow);movementDetail.Children.Add(motionTrail);movementDetail.Children.Add(motionEdge);movementDetail.Children.Add(cursorGlow);
         movementDetail.Opacity=0;
     }
     // Pure view gate. The caller supplies the existing real calibration
@@ -344,6 +347,8 @@ internal sealed class Gauge : FrameworkElement
             // Both optical layers span that same proven measured interval.
             motionEcho.Geometry=Arc(253,t/4d,h/4d);
             motionDiffusion.Geometry=Arc(264,t/4d,h/4d);
+            double edgeStart=sign>0?Math.Max(t/4d,h/4d-3.0):Math.Min(t/4d,h/4d+3.0);
+            motionEdge.Geometry=Arc(285,edgeStart,h/4d);
         }
         movementDetail.Opacity=motionLevel;
     }
@@ -447,9 +452,11 @@ internal sealed class Gauge : FrameworkElement
         {
             double phase=RevealPhase;
             // Only a successful calibration authorizes this one entity. Its
-            // existing 880ms contour formation starts with zero body opacity.
-            // The original PNG reaches full opacity without interpolating pose.
-            double alpha=phase>=1?1:Math.Clamp((phase-.17)/.68,0,1);
+            // existing 880ms finite assembly starts with the actual wheel's
+            // alpha-mask particles. Keep the opaque wheel exactly as shipped
+            // after a short late crossfade, never interpolate its raw pose.
+            double alpha=phase>=1?1:Math.Clamp((phase-.32)/.48,0,1);
+            alpha=alpha*alpha*(3-2*alpha);
             if(alpha>0)
             {
                 d.PushOpacity(alpha);
