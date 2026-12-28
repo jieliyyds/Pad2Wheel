@@ -213,7 +213,7 @@ internal sealed partial class MainWindow
                 else samples[item].Play(stages[item],colors.Accent);
             },x+53,390,74,33);
             play.IsEnabled=MotionLook.Key(store.Settings.Motion)==MotionLook.Full&&
-                SystemParameters.ClientAreaAnimation&&!SystemParameters.HighContrast;
+                ((verifying&&motionFixture)||(SystemParameters.ClientAreaAnimation&&!SystemParameters.HighContrast));
             System.Windows.Automation.AutomationProperties.SetName(play,"模拟"+names[i]);
         }
         dialog.Deactivated+=(_,_)=>{foreach(var sample in samples)sample.Clear();};
