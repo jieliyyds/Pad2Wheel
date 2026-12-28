@@ -11,7 +11,7 @@ internal static class Program
     {
         var app = new Application();
         // Separate, read-only walkthrough; no real user profile, hotkey, pairing or driving.
-        if(args is ["--verify-kp40-mapped-ui",var mappedResults])return Verification.VerifyKp40MappedUi(mappedResults);
+        if(args is ["--verify-retired-input-guard",var mappedResults])return Verification.VerifyKp40MappedUi(mappedResults);
         if (args is ["--verify-g7-1004-ui",var g7UiResults]) return Verification.Verify1004Ui(g7UiResults);
         if (args is ["--verify-fh4-platforms",var platformResults]) return Verification.VerifyFh4Platforms(platformResults);
         if (args is ["--verify-game-profile-share",var shareResults]) return Verification.VerifyGameProfileShareUi(shareResults);

@@ -68,15 +68,10 @@ internal sealed partial class MainWindow
         if (afterAdmin && receipt != null) pending = ParseG7Receipt(receipt,saved);
         var afterSave = hasCustomLaunch;
         hasCustomLaunch = false;
-        bool mappedOpted=false,mappedReverse=false;
         HomeInputScan Probe(CancellationToken cancel)
         {
             if (verifying && homeScanFixture != null) return homeScanFixture(cancel);
-            var result=HomeInputScan.Read(cancel,gameInput:!mappedOpted,describeIssue:e => InputReport.FaultText(InputReport.Classify(e,InputPhase.ChannelBinding)));
-            if(!mappedOpted)return result;
-            cancel.ThrowIfCancellationRequested();
-            var observed=new Kp40Mapped.WindowsReadOnly().Read();
-            return result with{MappedProof=observed.Sample?.Identity,MappedReverse=mappedReverse,MappedFailure=observed.Failure};
+            return HomeInputScan.Read(cancel,describeIssue:e => InputReport.FaultText(InputReport.Classify(e,InputPhase.ChannelBinding)));
         }
         bool AdminNeeded()
         {
@@ -130,14 +125,7 @@ internal sealed partial class MainWindow
         void Select(ConnectPlan id)
         {
             if (busy) return;
-            if(id==ConnectPlan.Kp40MappedExperiment)
-            {
-                if(phoneHost!=null){message="请先关闭手机配对，再选择临时北通实验。";Draw();return;}
-                if(!ConfirmMappedExperiment(dialog,out mappedReverse))return;
-                auto=false;pending=null;noImplicit=reselect=false;selected=id;dash=false;message="";picked=null;
-                mappedOpted=true;Scan();return;
-            }
-            mappedOpted=false;
+            if(id==ConnectPlan.Kp40MappedExperiment)return;
             if (id == ConnectPlan.Custom) { custom = true; dialog.Close(); return; }
             auto = false; pending = null; noImplicit = reselect = false; selected = id;
             if (id == ConnectPlan.Saved) dash = saved.Dashboard == Source.Phone;
@@ -192,9 +180,6 @@ internal sealed partial class MainWindow
             if(empty.Receivers.Length>0) AddPlan(ConnectPlan.PhoneG7,"手机管转向，使用已核对的专用手柄输入；需核对接收器。","g7phonepad");
             AddPlan(ConnectPlan.PhoneXbox,"这路 XInput 只读取油刹和按键，不读取体感。","xbox");
             AddPlan(ConnectPlan.Phone,"只读取手机转向，不分配油刹。","phone");
-            Entry(choices,(selected==ConnectPlan.Kp40MappedExperiment?"●  ":"")+ConnectionPlan.Title(ConnectPlan.Kp40MappedExperiment),
-                "仅原装 2.4G 与已确认官方左摇杆映射；非原生六轴。需明确选择后核对。",()=>Select(ConnectPlan.Kp40MappedExperiment),
-                "home-connect-kp40-experiment",!loading,selected==ConnectPlan.Kp40MappedExperiment);
             Entry(choices,ConnectionPlan.Title(ConnectPlan.Custom),"到「设备与通道」添加设备、分配用途。",()=>Select(ConnectPlan.Custom),"home-connect-custom",true);
             void AddPlan(ConnectPlan id,string note,string key)
             {
@@ -206,7 +191,7 @@ internal sealed partial class MainWindow
             syncingDashboard = true;
             try { display.IsChecked=dash; }
             finally { syncingDashboard = false; }
-            display.IsEnabled=!busy && selected is not (ConnectPlan.Saved or ConnectPlan.Unselected or ConnectPlan.Kp40MappedExperiment);
+            display.IsEnabled=!busy && selected is not (ConnectPlan.Saved or ConnectPlan.Unselected);
             display.ToolTip=selected==ConnectPlan.Saved?"沿用已保存的仪表设置；如需修改，请选自定义分配。":"本次把手机作为仪表；不修改保存的分配。";
             var map=Layout();
             bool needsQR=map.Steering==Source.Phone && !paired;
@@ -216,12 +201,11 @@ internal sealed partial class MainWindow
             report.IsEnabled=!busy && !loading;
             hint.Text=message!=""?message:loading?(afterSave?"正在核对已保存方案所需的设备…":"正在检测…"):selected==ConnectPlan.Unselected?"先从电脑找到的输入或右侧选择使用方案。":picked==null?"没有就绪的输入。确认手柄开机、无线接收器已连接后重新检测；仍找不到请直接导出诊断。":
                 needsQR?"下一步：连接手机。配对后会复核设备，不会改为手柄转向。":ConnectionPlan.Detail(map);
-            if(selected==ConnectPlan.Kp40MappedExperiment&&!loading&&picked==null&&found?.MappedFailure?.Length>0)hint.Text=found.MappedFailure;
         }
         void UpdateDashboard(object sender,RoutedEventArgs e)
         {
             // Automation uses TogglePattern, which changes IsChecked without raising Click.
-            if(syncingDashboard||dead||busy||selected is ConnectPlan.Saved or ConnectPlan.Kp40MappedExperiment)return;
+            if(syncingDashboard||dead||busy||selected is ConnectPlan.Saved)return;
             dash=display.IsChecked==true; auto=false; pending=null; Draw();
         }
         display.Checked+=UpdateDashboard;
@@ -304,7 +288,7 @@ internal sealed partial class MainWindow
             phoneHost.TouchPedals!=accepted.Layout.PhonePedals || phoneHost.TouchButtons!=accepted.Layout.PhoneButtons ||
             phoneHost.HandheldRange!=(accepted.Layout.PhoneHandheld?GameProfile.PhoneHandheldRange:0)))
         {Banner("当前手机连接的用途与新方案不同。请先关闭手机配对，再启用新方案。");return;}
-        if(accepted.Layout.IsKp40Trial&&phoneHost!=null){Banner("请先关闭手机配对。北通映射不提供物理角度仪表。");return;}
+        if(!accepted.Layout.CanStart || accepted.Ticket.Kind==HomeInputKind.Kp40Mapped)return;
         homeRunMap=accepted.Layout;
         isolationTicket=accepted.Ticket;
         Rebuild();

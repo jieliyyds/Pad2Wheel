@@ -11,14 +11,13 @@ internal static class ConnectionPlan
     {
         ConnectPlan.Saved => "使用已保存的分配", ConnectPlan.G7 => "手柄体感驾驶",
         ConnectPlan.PhoneG7 => "手机转向 + 专用手柄油刹 / 按键", ConnectPlan.PhoneXbox => "手机转向 + XInput 油刹 / 按键",
-        ConnectPlan.Kp40MappedExperiment => "北通鲲鹏40 · 官方映射实验",
         ConnectPlan.PhoneFull => "手机全控驾驶", ConnectPlan.Phone => "仅手机转向", ConnectPlan.Unselected => "尚未选择", _ => "自定义分配"
     };
     internal static DeviceMap Layout(ConnectPlan plan, DeviceMap saved, bool dashboard)
     {
         if (plan == ConnectPlan.Saved) return saved;
         if (plan == ConnectPlan.Unselected) return DeviceMap.Empty;
-        if (plan == ConnectPlan.Kp40MappedExperiment) return DeviceMap.Kp40Trial;
+        if (plan == ConnectPlan.Kp40MappedExperiment) return DeviceMap.Empty;
         var map = plan switch
         {
             ConnectPlan.G7 => DeviceMap.Default,
@@ -36,9 +35,7 @@ internal static class ConnectionPlan
     internal static HomeInputTicket Resolve(ConnectPlan plan, DeviceMap map, HomeInputScan scan)
     {
         if (scan == null || map?.CanStart != true) return null;
-        if(plan==ConnectPlan.Kp40MappedExperiment)
-            return map.IsKp40Trial && scan.MappedProof is { Valid:true, Proof:Kp40Mapped.BindingProof.UniqueTopologyInference } proof
-                ? new(HomeInputKind.Kp40Mapped,Product:0x5127,Slot:proof.Slot,MappedIdentity:proof,MappedReverse:scan.MappedReverse) : null;
+        if(plan==ConnectPlan.Kp40MappedExperiment)return null;
         if(map.ContainsKp40Trial)return null;
         if (plan == ConnectPlan.PhoneG7) return scan.G7PhonePad();
         if (plan == ConnectPlan.PhoneXbox) return scan.Xbox();
@@ -54,7 +51,6 @@ internal static class ConnectionPlan
 
     internal static string Detail(DeviceMap map)
     {
-        if(map.IsKp40Trial)return "北通鲲鹏40 · 官方映射比例 / 虚拟油刹 / 原物理按键 · 仅本次实验";
         string SourceText(Source src) => src switch { Source.G7 => "手柄体感", Source.Pad => map.PadPlan switch {"g7"=>"手柄（专用通道）","xbox"=>"XInput 手柄",_=>"手柄"}, Source.Phone => "手机",
             Source.External => "外设", _ => "未分配" };
         return "转向：" + SourceText(map.Steering) + "　油刹：" + (map.PhonePedals ? "手机触控" : SourceText(map.Pedals)) +

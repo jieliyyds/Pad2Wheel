@@ -8,18 +8,20 @@ internal static partial class Verification
         var id=new Identity(new string('A',64),new string('B',64),0,BindingProof.UniqueTopologyInference);
         var other=id with{RootFingerprint=new string('C',64)};
         var mapped=DeviceMap.Kp40Trial;
-        Require(mapped.IsKp40Trial&&mapped.Valid&&mapped.CanStart&&mapped.Pedals==Source.Pad&&mapped.Buttons==Source.None&&mapped.Dashboard==Source.None,
-            "KP40 only explicit temporary three-axis map; no phone or virtual keys");
-        Require(DeviceMap.Default.Steering==Source.G7&&DeviceMap.Default.Bind(null).Steering==ChannelSetup.G7ProMotion&&
-            mapped.Bind(null).Steering==ChannelSetup.Kp40MappedMotion,"old G7 source remains physical; separate normalized lane");
+        Require(mapped.IsKp40Trial&&!mapped.Valid&&!mapped.CanStart,
+            "retired map never qualifies for driving");
+        Require(DeviceMap.Default.Steering==Source.G7&&DeviceMap.Default.Bind(null).Steering==ChannelSetup.G7ProMotion,
+            "G7 physical source unchanged");
+        bool bindDenied=false;
+        try { mapped.Bind(null); } catch(InvalidOperationException) { bindDenied=true; }
+        Require(bindDenied,"retired map cannot bind a channel");
         var empty=new HomeInputScan([],[],true,null,false);
-        Require(ConnectionPlan.Resolve(ConnectPlan.Kp40MappedExperiment,mapped,empty)==null&&
-            ConnectionPlan.Resolve(ConnectPlan.Kp40MappedExperiment,mapped,empty with{MappedProof=id with{Proof=BindingProof.DirectPhysicalBinding}})==null,
-            "absent input or claimed direct binding does not authorize mapped route");
-        var ticket=ConnectionPlan.Resolve(ConnectPlan.Kp40MappedExperiment,mapped,empty with{MappedProof=id,MappedReverse=true});
-        Require(ticket is {Kind:HomeInputKind.Kp40Mapped,Product:0x5127,Slot:0,MappedReverse:true}&&ticket.MappedIdentity==id&&
-            ConnectionPlan.Resolve(ConnectPlan.Saved,mapped,empty with{MappedProof=id,Slots=[0]})==null,
-            "explicit typed same-root inference only; saved plan cannot silently select mapped trial");
+        var ticket=new HomeInputTicket(HomeInputKind.Kp40Mapped,Product:0x5127,Slot:0,MappedIdentity:id,MappedReverse:true);
+        Require(ConnectionPlan.Layout(ConnectPlan.Kp40MappedExperiment,DeviceMap.Default,false)==DeviceMap.Empty&&
+            ConnectionPlan.Resolve(ConnectPlan.Kp40MappedExperiment,mapped,empty with{MappedProof=id,MappedReverse=true})==null&&
+            ConnectionPlan.Resolve(ConnectPlan.Saved,mapped,empty with{MappedProof=id,Slots=[0]})==null&&
+            ConnectionPlan.Resolve(ConnectPlan.Kp40MappedExperiment,DeviceMap.Default,empty with{MappedProof=id})==null,
+            "old and explicit mapped plan both denied even with complete identity");
         string scratch=Path.Combine(Path.GetTempPath(),"kp40-map-fixture-"+Guid.NewGuid().ToString("N"));
         try
         {
@@ -191,10 +193,10 @@ internal static partial class Verification
         // before creating any native reader or driver. This also exercises the
         // default-on and mode-mismatch boundary independent of the WPF fixture.
         var refusedEngine=new Engine();
-        refusedEngine.Start(true,mapped.Bind(null));
+        refusedEngine.Start(true,new(ChannelSetup.Kp40MappedMotion,ChannelSetup.XInputTriggers,ChannelSetup.Off,HomeInput:ticket));
         var refusedStop=refusedEngine.Stop().GetAwaiter().GetResult();
-        Require(refusedStop.Confirmed&&!refusedEngine.State.Live&&refusedEngine.State.MappedPosition==null,
-            "actual Engine start without explicit mapped ticket rejects before I/O");
+        Require(refusedStop.Confirmed&&!refusedEngine.Busy&&!refusedEngine.State.Running&&!refusedEngine.State.Live&&refusedEngine.State.MappedPosition==null,
+            "actual Engine rejects a complete obsolete mapped route before I/O");
         var lease=new Kp40ForegroundLease(target,1,100);
         Require(Kp40MappedForeground.CheckLease(lease,target,1,112,200,true,true)&&
             !Kp40MappedForeground.CheckLease(lease,target,1,112,201,true,true)&&

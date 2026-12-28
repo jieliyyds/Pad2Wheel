@@ -38,9 +38,9 @@ internal sealed partial class Engine(InputReport inputReport = null, Action pref
     private Telemetry state = new("体感服务未启动。");
     private readonly DrivingHistory drivingHistory = new(Stopwatch.Frequency);
     private Routing routing = new([], true, "");
-    internal Telemetry State => ProtectMappedView(Volatile.Read(ref state));
+    internal Telemetry State => Volatile.Read(ref state);
     internal bool Busy => worker is { IsCompleted: false };
-    internal bool CleanupUnconfirmed => Volatile.Read(ref mappedCleanupUnconfirmed)!=0 || worker is { IsCompleted: true } last &&
+    internal bool CleanupUnconfirmed => worker is { IsCompleted: true } last &&
         (!last.IsCompletedSuccessfully || !last.Result.Confirmed);
     internal bool ReleasingExternal => !Volatile.Read(ref externalClosed).IsCompleted;
 
@@ -58,15 +58,15 @@ internal sealed partial class Engine(InputReport inputReport = null, Action pref
     {
         if (Busy) return;
         setup ??= ChannelSetup.Default;
-        if(Volatile.Read(ref mappedCleanupUnconfirmed)!=0)
-        {inputReport?.Block(InputReport.Route(setup),InputFault.Cleanup);Publish(new("北通实验上轮清理未确认。不要再次启动，请安全退出并检查设备。"));return;}
+        // Retired trial must never open a reader, vJoy, or substitute another route.
+        if(setup.Steering==ChannelSetup.Kp40MappedMotion || setup.HomeInput?.Kind==HomeInputKind.Kp40Mapped)
+        {inputReport?.Block(InputRunRoute.Unassigned,InputFault.ChooseSource);Publish(new("当前转向来源不受支持。请重新选择设备。"));return;}
         if (ReleasingExternal)
         {
             inputReport?.Block(InputReport.Route(setup), InputFault.BusyClosing);
             Publish(new("外设仍在关闭。请稍等，确认设备释放后再启动。", PreviousDrive: drivingHistory.Previous));
             return;
         }
-        if(setup.Steering==ChannelSetup.Kp40MappedMotion)setup=setup with{MappedEventEpoch=Interlocked.Read(ref mappedEventEpoch)};
         inputReport?.Begin(InputReport.Route(setup),setup.HomeInput);
         remote.Cancel();
         while (requests.TryDequeue(out _)) { }
@@ -112,11 +112,6 @@ internal sealed partial class Engine(InputReport inputReport = null, Action pref
             return new(true, true, true, "");
         }
 
-        if(setup.Steering==ChannelSetup.Kp40MappedMotion)
-        {
-            try{return RunMappedTrial(setup,token);}
-            finally{exclusion.ReleaseMutex();}
-        }
         VJoy output = null;
         IMotionSource motion = null;
         ExtensionBus external = null;

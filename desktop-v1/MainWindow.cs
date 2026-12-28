@@ -131,13 +131,13 @@ internal sealed partial class MainWindow : Window
     {
         showSample = true;
         sample = picture;
-        sampleMap = target=="home-kp40-mapped"?DeviceMap.Kp40Trial:target is "devices-phone" or "home-phone" or "pairing"
+        sampleMap = target is "devices-phone" or "home-phone" or "pairing"
             ? DeviceMap.Default.Add(Source.Phone).Assign(Role.Steering, Source.Phone).Assign(Role.Dashboard, Source.Phone)
             : target == "devices-empty" ? DeviceMap.Empty : store.Devices;
         draft = null;
         detailsOpen = false;
         pairingOpen = target == "pairing";
-        page = target switch { "devices-phone" or "devices-empty" => "devices", "pairing" or "home-phone" or "home-kp40-mapped" => "home", _ => target };
+        page = target switch { "devices-phone" or "devices-empty" => "devices", "pairing" or "home-phone" => "home", _ => target };
         Rebuild();
         if (trace is not null&&!Map.IsKp40Trial)
         {
@@ -749,12 +749,6 @@ internal sealed partial class MainWindow : Window
             StartInput(null);
             if (offerDashboard && Map.Dashboard == Source.Phone && phoneHost?.Connected != true)
                 OpenPhonePanel();
-        }
-        if(Map.IsKp40Trial)
-        {
-            if(chosen?.Kind!=HomeInputKind.Kp40Mapped||!EnableMappedNotifications())
-            { Block(InputFault.ChooseSource); Banner("需重新明确选择北通实验；设备通知未确认时不启动。");return; }
-            StartInput(null);return;
         }
         if (Map.Steering == Source.External) { StartAndOfferDashboard(); return; }
         if (!ServiceAccess.Admin)

@@ -80,7 +80,7 @@ jobs:
           }
           Invoke-P2WTest '--verify-g7-input' 'g7-input-smoke.txt'
           Invoke-P2WTest '--verify-g7-1004-ui' 'g7-1004-ui.txt'
-          Invoke-P2WTest '--verify-kp40-mapped-ui' 'kp40-mapped-main-ui.txt'
+          Invoke-P2WTest '--verify-retired-input-guard' 'retired-input-guard.txt'
           Invoke-P2WTest '--verify-input-report' 'input-report-smoke.txt'
           Invoke-P2WTest '--verify-game-catalog-ui' 'game-catalog-ui.txt'
           foreach ($name in 'cockpit-polish.txt','motion-v2.txt','draft-leave.txt','guide-progress-focus.txt','startup-update-notice.txt','phone-theme-wpf.txt') {
@@ -101,7 +101,7 @@ jobs:
           if ($guide.ExitCode -ne 0 -or (Get-Content -LiteralPath $guideReports[0].FullName -Raw) -notmatch '(?m)^PASS') { throw 'Guide verification failed' }
           if ((Get-FileHash -LiteralPath $env:P2W_RELEASE_ZIP -Algorithm SHA256).Hash -ne $env:P2W_RELEASE_SHA) { throw 'Archive changed during tests' }
           $manifest = Get-Content -LiteralPath artifacts/source-identity.json -Raw | ConvertFrom-Json
-          $manifest | Add-Member -NotePropertyName automatic_tests -NotePropertyValue @('G7 input and mapping persistence','Expanded WPF input report','WPF game catalogue and entry screenshots','WPF guarded vJoy setup (fixtures only)','8K probe report guard (synthetic)','WPF configuration locator and guided multi-game sharing','WPF categorized support feedback','WSS timeout/transport race (32 cases)','Input isolation recovery and external rule protection (fake driver)','WPF onboarding current-state guide','WPF FH4 Steam and Xbox target picker','WPF 1004 fallback picker and independent input capture','KP40 explicit read-only experimental picker, ratio, runtime observation versus actual writes, modal request/unique target receipt and retained output history (synthetic fixture)') -Force
+          $manifest | Add-Member -NotePropertyName automatic_tests -NotePropertyValue @('G7 input and mapping persistence','Expanded WPF input report','WPF game catalogue and entry screenshots','WPF guarded vJoy setup (fixtures only)','8K probe report guard (synthetic)','WPF configuration locator and guided multi-game sharing','WPF categorized support feedback','WSS timeout/transport race (32 cases)','Input isolation recovery and external rule protection (fake driver)','WPF onboarding current-state guide','WPF FH4 Steam and Xbox target picker','WPF 1004 fallback picker and independent input capture','Retired input absent from UI, stale preferences preserved, injected route rejected before I/O') -Force
           $manifest | ConvertTo-Json | Set-Content -LiteralPath artifacts/source-identity.json -Encoding utf8
       - name: Run source-level G7 input and update rules
         shell: pwsh
@@ -134,7 +134,7 @@ jobs:
           dotnet run --project tests/Phone/PhoneTests.csproj -c Release --no-build -- --phone-steering-only
           if ($LASTEXITCODE -ne 0) { throw 'Legacy steering-only WSS regression failed' }
       - name: Verify the phone full-control browser contract (candidate only)
-        if: github.ref == 'refs/heads/release/v1.3.4-phone-full-control-candidate' || github.ref == 'refs/heads/release/v1.3.4-phone-v4-unified-candidate' || github.ref == 'refs/heads/release/v1.3.4-website-first-update-candidate' || github.ref == 'refs/heads/release/v1.3.4-modern-unified-candidate' || github.ref == 'refs/heads/release/v1.3.4-original-wheel-unified-candidate' || github.ref == 'refs/heads/release/v1.3.4-phone-haptic-feedback-diagnostics-candidate' || github.ref == 'refs/heads/release/v1.3.4-mechanical-heritage-final-candidate' || github.ref == 'refs/heads/release/v1.3.4-mechanical-room-no-ghost-candidate' || github.ref == 'refs/heads/lab/kp40-main-mapped-integration-candidate' || github.ref == 'refs/heads/lab/kp40-main-observable-candidate' || github.ref == 'refs/heads/release/v1.4.0-final-candidate' || github.ref == 'refs/heads/release/v1.4.0-motion-reference-trial' || github.ref == 'refs/heads/release/v1.4.0-cockpit-next-study' || github.ref == 'refs/heads/release/v1.4.0-pit-lane-final-candidate'
+        if: github.ref == 'refs/heads/release/v1.3.4-phone-full-control-candidate' || github.ref == 'refs/heads/release/v1.3.4-phone-v4-unified-candidate' || github.ref == 'refs/heads/release/v1.3.4-website-first-update-candidate' || github.ref == 'refs/heads/release/v1.3.4-modern-unified-candidate' || github.ref == 'refs/heads/release/v1.3.4-original-wheel-unified-candidate' || github.ref == 'refs/heads/release/v1.3.4-phone-haptic-feedback-diagnostics-candidate' || github.ref == 'refs/heads/release/v1.3.4-mechanical-heritage-final-candidate' || github.ref == 'refs/heads/release/v1.3.4-mechanical-room-no-ghost-candidate' || github.ref == 'refs/heads/lab/kp40-main-mapped-integration-candidate' || github.ref == 'refs/heads/lab/kp40-main-observable-candidate' || github.ref == 'refs/heads/release/v1.4.0-final-candidate' || github.ref == 'refs/heads/release/v1.4.0-motion-reference-trial' || github.ref == 'refs/heads/release/v1.4.0-cockpit-next-study' || github.ref == 'refs/heads/release/v1.4.0-pit-lane-final-candidate' || github.ref == 'refs/heads/release/v1.4.0-pit-lane-native-only-candidate'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'

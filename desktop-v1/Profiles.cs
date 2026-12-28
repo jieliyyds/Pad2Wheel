@@ -271,7 +271,7 @@ internal sealed class Profiles
 
     internal void SaveDevices(DeviceMap value, DeviceMap expected = null)
     {
-        if (value is not { Valid: true } || value.ContainsKp40Trial) throw new InvalidOperationException("设备或通道分配无效；实验方案仅本次使用，不写入已保存分配。");
+        if (value is not { Valid: true } || value.ContainsKp40Trial) throw new InvalidOperationException("设备或通道分配无效，请明确选择支持的来源。");
         using var guard = new Mutex(false, @"Local\OpenBot.Pad2Wheel.DeviceMappingWrite");
         bool held;
         try { held = guard.WaitOne(500); }
