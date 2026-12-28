@@ -69,7 +69,7 @@ internal sealed partial class MainWindow
         Height = 24
     };
 
-    private Border Symbol(Role role, Brush brush)
+    private Border Symbol(Role role, Brush brush,bool rack=false)
     {
         string data = role switch
         {
@@ -81,9 +81,9 @@ internal sealed partial class MainWindow
         };
         return new Border
         {
-            Background = CockpitPolish.Finish(colors.Recess),
-            BorderBrush = colors.Edge, BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
+            Background = rack&&!SystemParameters.HighContrast?Brushes.Transparent:CockpitPolish.Finish(colors.Recess),
+            BorderBrush = rack&&!SystemParameters.HighContrast?CockpitPolish.Tint(colors.Edge,76):colors.Edge, BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(rack?3:8),
             Child = LineIcon(data, brush)
         };
     }
@@ -111,10 +111,33 @@ internal sealed partial class MainWindow
         }
     }
 
+    // The study places the single primary instrument first; the input rack
+    // retains the same physical controls and spacious internal grid.
+    private Canvas RacePanel(double x,double width,bool hero)
+    {
+        if(SystemParameters.HighContrast)return Panel(canvas,x,112,width,690,highlight:hero);
+        var inner=new Canvas();
+        var panel=new CutPanel
+        {
+            Fill=PitLaneAtmosphere.PanelFill(colors,hero),
+            Line=PitLaneAtmosphere.PanelLine(colors,hero),
+            Highlight=hero?colors.Accent:null,
+            Child=inner
+        };
+        Add(canvas,panel,x,112,width,690);
+        return inner;
+    }
+
     private void Home()
     {
         ResetHomeMotion();angleForWheel=null;homeAngleExtra=0;
-        if(!SystemParameters.HighContrast)canvas.Background=PitLaneAtmosphere.Workspace(colors);
+        if(!SystemParameters.HighContrast)
+        {
+            canvas.Background=PitLaneAtmosphere.Workspace(colors);
+            Add(canvas,new Border{Background=PitLaneAtmosphere.Header(colors),IsHitTestVisible=false},0,0,1600,103);
+            Add(canvas,new Border{Background=CockpitPolish.Tint(colors.Edge,104),IsHitTestVisible=false},42,99,1516,1);
+            Add(canvas,new Border{Background=CockpitPolish.Tint(colors.Accent,210),IsHitTestVisible=false},42,98,116,2);
+        }
         PitTitle("01", "驾驶前检查", "");
         homeGuide = PitAction(canvas, "使用指引  ›", () =>
         {
@@ -126,8 +149,8 @@ internal sealed partial class MainWindow
         Add(canvas, serviceNote, 1173, 43, 148, 28);
         homeStart = PitAction(canvas, "连接设备", StartOrStop, 1335, 32, 223, 47, true);
         Identify(homeStart, "home-drive-start");
-        var inputs = Panel(canvas, 42, 112, 453, 690);
-        PitSection(inputs, "01", "输入来源");
+        var inputs = RacePanel(1105,453,false);
+        PitSection(inputs, "02", "输入来源");
         var assignments = PitAction(inputs, "查看分配  ›", () => Navigate("devices"), 297, 20, 131, 39);
         assignments.Background = assignments.BorderBrush = Brushes.Transparent;
         assignments.Foreground = colors.Muted;
@@ -140,16 +163,16 @@ internal sealed partial class MainWindow
             bool split = parts.Length > 1 && path.Length > 28;
             var row = new Canvas { MinHeight = 68 + (split ? 21 * (parts.Length - 1) : 0) };
             list.Children.Add(row);
-            Add(row, new Border { Background = colors.Edge }, 0, 0, 380, 1);
-            var icon=Symbol(role,colors.Ink);
-            Add(row,icon,0,12,43,43);
-            var glow=new Border{CornerRadius=new CornerRadius(8),BorderThickness=new Thickness(1.5),Opacity=0,IsHitTestVisible=false};
-            Add(row,glow,0,12,43,43);
+            Add(row, new Border { Background = SystemParameters.HighContrast?colors.Edge:CockpitPolish.Tint(colors.Edge,124) }, 0, 0, 380, 1);
+            var icon=Symbol(role,colors.Ink,rack:true);
+            Add(row,icon,0,15,36,36);
+            var glow=new Border{CornerRadius=new CornerRadius(3),BorderThickness=new Thickness(1.3),Opacity=0,IsHitTestVisible=false};
+            Add(row,glow,0,15,36,36);
             pitRoleVisuals[role]=(icon,glow);
-            Add(row, Text(RoleName(role), 17, strong: true), 59, 8, 195, 27);
+            Add(row, Text(RoleName(role), 17, strong: true), 49, 8, 191, 27);
             var source = Text(split ? string.Join("\n", parts) : path, 14, colors.Muted);
             source.ToolTip = path;
-            Add(row, source, 59, 34, 315, row.MinHeight - 38);
+            Add(row, source, 49, 34, 327, row.MinHeight - 38);
             pitLabels[role] = Text("", 14, colors.Muted, align: TextAlignment.Right);
             Add(row, pitLabels[role], 245, 10, 133, 24);
         }
@@ -169,6 +192,8 @@ internal sealed partial class MainWindow
             }
         };
         Add(inputs, new Border { Background = colors.Edge }, 26, 435, 400, 1);
+        if(!SystemParameters.HighContrast)
+            Add(inputs,new Border{Background=PitLaneAtmosphere.RackPlate(colors),CornerRadius=new CornerRadius(5),IsHitTestVisible=false},18,446,417,82);
         foreach (bool braking in new[] { false, true })
         {
             int x = braking ? 240 : 26;
@@ -198,11 +223,11 @@ internal sealed partial class MainWindow
         StretchPanel(inputs);
         Lower(inputs, 420);
 
-        var stage = Panel(canvas, 513, 112, 1045, 690, highlight:true);
+        var stage = RacePanel(42,1045,true);
         stageAtmosphere=new PitLaneAtmosphere(colors);
         Add(stage,stageAtmosphere,1,1,1043,688);
         Grow(stageAtmosphere);
-        PitSection(stage, "02", "转向检查");
+        PitSection(stage, "01", "转向检查");
         rangeInfo = Text("", 16, colors.Muted, true, align: TextAlignment.Right);
         deadzoneInfo = Text("", 16, colors.Muted, true, align: TextAlignment.Right);
         limitsInfo = Text("", 14, colors.Muted);
@@ -251,7 +276,7 @@ internal sealed partial class MainWindow
         };
         Add(stage, statusStrip = new Border
         {
-            Background = colors.Recess,
+            Background = SystemParameters.HighContrast?colors.Recess:colors.Canvas,
             CornerRadius = new CornerRadius(4),
             BorderBrush = colors.Accent,
             BorderThickness = new Thickness(3, 0, 0, 0)
@@ -379,8 +404,9 @@ internal sealed partial class MainWindow
                 pitRoleTones[role]=state.Tone;
                 var visual=pitRoleVisuals[role];
                 bool neutral=state.Tone.Length==0;
-                visual.icon.Background=neutral||SystemParameters.HighContrast?CockpitPolish.Finish(colors.Recess):CockpitPolish.Tint(signalColor,26);
-                visual.icon.BorderBrush=neutral?colors.Edge:SystemParameters.HighContrast?signalColor:CockpitPolish.Tint(signalColor,112);
+                visual.icon.Background=SystemParameters.HighContrast?CockpitPolish.Finish(colors.Recess):neutral?Brushes.Transparent:CockpitPolish.Tint(signalColor,15);
+                visual.icon.BorderBrush=SystemParameters.HighContrast?(neutral?colors.Edge:signalColor):
+                    neutral?CockpitPolish.Tint(colors.Edge,76):CockpitPolish.Tint(signalColor,65);
                 if(visual.icon.Child is System.Windows.Shapes.Path path)path.Stroke=neutral?colors.Ink:signalColor;
                 visual.glow.Background=Brushes.Transparent;
                 visual.glow.BorderBrush=CockpitPolish.Tint(colors.Ready,155);

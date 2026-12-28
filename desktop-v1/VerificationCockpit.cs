@@ -69,6 +69,10 @@ internal static partial class Verification
             var layoutStage=layoutPage.Children.OfType<CutPanel>().Select(p=>(Canvas)p.Child)
                 .Single(p=>p.Children.OfType<Gauge>().Any());
             var view=(FrameworkElement)win.Content;
+            var leftPilot=(CutPanel)layoutStage.Parent;
+            var rightRack=layoutPage.Children.OfType<CutPanel>().Single(p=>!ReferenceEquals(p,leftPilot));
+            Require(Canvas.GetLeft(leftPilot)==42&&leftPilot.Width==1045&&Canvas.GetLeft(rightRack)==1105&&rightRack.Width==453,
+                "RACE CONTROL: single dominant instrument left, original full input/control rack right");
             var layoutStatus=layoutStage.Children.OfType<Border>().First(b=>b.Width==869&&b.Height==83);
             foreach(var (width,height) in new[]{(1600,900),(1440,900),(900,570)})
             {
@@ -97,6 +101,10 @@ internal static partial class Verification
                     using(var img=File.Create(Path.Combine(folder,$"game-entry-cockpit-room-{width}x{height}-{label}.png")))encoder.Save(img);
                     Rect Bounds(FrameworkElement element,FrameworkElement ancestor)=>
                         element.TransformToAncestor(ancestor).TransformBounds(new Rect(element.RenderSize));
+                    Rect pilotBounds=Bounds(leftPilot,view),rackBounds=Bounds(rightRack,view);
+                    Require(pilotBounds.Right<rackBounds.Left&&pilotBounds.Left>=0&&rackBounds.Right<=width+.1&&
+                        pilotBounds.Width/rackBounds.Width>2.29,
+                        "true client viewport preserves both whole cockpit columns without clipping or overlap");
                     Rect dial=Bounds(g,layoutStage), digits=Bounds(number,layoutStage),
                         hint=Bounds(caption,layoutStage), card=Bounds(layoutStatus,layoutStage);
                     var atmosphere=layoutStage.Children.OfType<PitLaneAtmosphere>().Single();

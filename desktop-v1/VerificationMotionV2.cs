@@ -192,7 +192,7 @@ internal static partial class Verification
             var firstRoad=Walk(win.Content as DependencyObject).OfType<PitRoad>().Single();
             var firstStage=Walk(win.Content as DependencyObject).OfType<PitLaneAtmosphere>().Single();
             Require(firstStage.State==0&&firstStage.Starts==0&&!firstStage.InFlight&&!firstStage.IsHitTestVisible&&!firstStage.Focusable,
-                "quiet first-launch PIT LANE stage is decorative and creates no fake connection");
+                "quiet first-launch RACE CONTROL stage is decorative and creates no fake connection");
             Require(!firstRoad.CueActive&&!firstRoad.TrailActive&&firstRoad.CueStarts==0,"no fabricated flow on first launch");
             Require(ReferenceEquals(first.Cue,first.Guide)&&first.Ceremony.CurrentScene==MotionInk.Scene.None,
                 "first launch calls out guide, no false online burst");
@@ -444,7 +444,7 @@ internal static partial class Verification
                 {
                     dc.DrawImage(raw,new Rect(0,0,1600,1000));
                     dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(225,13,15,19)),null,new Rect(1050,950,515,35),5,5);
-                    var caption=new FormattedText("PIT LANE  /  模拟输入  /  "+label,
+                    var caption=new FormattedText("RACE CONTROL  /  模拟输入  /  "+label,
                         System.Globalization.CultureInfo.InvariantCulture,FlowDirection.LeftToRight,
                         new Typeface("Microsoft YaHei UI"),16,Brushes.White,1);
                     dc.DrawText(caption,new Point(1062,957));
