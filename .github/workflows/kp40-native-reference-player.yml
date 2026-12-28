@@ -1,0 +1,85 @@
+name: KP40 approximate player capture candidate package
+on:
+  push:
+    branches: ['lab/kp40-native-reference-player-v1']
+permissions:
+  contents: read
+jobs:
+  player-capture:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify isolated source original guard and both offline validators
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $base='62cd55fa4f9898f1449d4b0c346006d455d078f2'
+          if ((git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) {throw 'Wrong source'}
+          git merge-base --is-ancestor $base HEAD
+          if ($LASTEXITCODE -ne 0) {throw 'Wrong source parent'}
+          git diff --exit-code HEAD
+          if ($LASTEXITCODE -ne 0) {throw 'Dirty source'}
+          $allowed=@('lab-kp40-raw/native_reference_capture.h','lab-kp40-raw/native_reference_capture_win.inc','lab-kp40-raw/probe.cpp','tools/kp40-approximate-player-analyze.py','tools/test-kp40-approximate-player.py','tools/kp40-player-cue-fixture.cpp','lab-kp40-raw/PLAYER-APPROXIMATE-REFERENCE.md','.github/workflows/kp40-native-reference-player.yml')
+          foreach ($f in @(git diff --name-only $base HEAD)) {if ($f -notin $allowed){throw "Unexpected file $f"}}
+          python tools/check-kp40-native-reference-source.py
+          if ($LASTEXITCODE -ne 0) {throw 'Original query guard changed'}
+          python tools/test-kp40-approximate-player.py
+          if ($LASTEXITCODE -ne 0) {throw 'Offline reference failed'}
+      - name: Compile player capture and real own-window no-device cue fixture
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          mkdir candidate
+          echo #define KP40_BUILD L"%GITHUB_SHA%" > lab-kp40-raw\build_identity.h
+          cl /nologo /EHsc /std:c++17 /MT /O2 /W4 /utf-8 /DUNICODE /D_UNICODE /DKP40_REFERENCE_CAPTURE_INTERNAL /DKP40_REFERENCE_PLAYER_APPROX lab-kp40-raw\probe.cpp /Fe:candidate\KP40-Native-Capture.exe /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib setupapi.lib cfgmgr32.lib hid.lib xinput.lib comdlg32.lib bcrypt.lib wtsapi32.lib
+          if errorlevel 1 exit /b 1
+          cl /nologo /EHsc /std:c++17 /MT /O2 /W4 /utf-8 /DUNICODE /D_UNICODE tools\kp40-player-cue-fixture.cpp /Fe:player-cue-fixture.exe /link /SUBSYSTEM:CONSOLE user32.lib gdi32.lib setupapi.lib cfgmgr32.lib hid.lib xinput.lib comdlg32.lib bcrypt.lib wtsapi32.lib
+          if errorlevel 1 exit /b 1
+          player-cue-fixture.exe
+          if errorlevel 1 exit /b 1
+      - name: Package one explicitly invoked data capture, no drivers or game installation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $launcher=@'
+          @echo off
+          cd /d "%~dp0"
+          "%~dp0KP40-Native-Capture.exe" --kp40-reference-player
+          exit /b %errorlevel%
+          '@
+          [IO.File]::WriteAllText((Join-Path $pwd 'candidate\Start-KP40-Capture.cmd'),$launcher,[Text.Encoding]::ASCII)
+          $readme=@'
+          北通鲲鹏40 · 原生体感数据采集（仅一次，不是驾驶版）
+          
+          1. 保持原装2.4G接收器和上次版本、上次设置不变。只连这一只手柄，正常退出北通软件、游戏和Pad2Wheel。不升级、不改配置、不装卸驱动。
+          2. 画一个竖直十字作方向参考；手柄面向自己，顶部朝上。完整解压后双击 Start-KP40-Capture.cmd，勾选版本并开始，按屏幕提示操作。先向右转1/4圈，再继续完整1圈（共约450°，不要翻面），然后反向回正；左边相同；最后静置10秒。看到下一条提示再做，不按按钮。无法完成直接取消，不必再跑。
+          3. 把同目录自动保存的 KP40-内部原生参考-*.txt 发给开发者。无须自己分析。可选：如果方便，手机只录手柄、手和纸上的方向标记（不录脸、桌面、私人信息）；没有视频也可以。
+          
+          本次仅收匿名六字段和主机读取时序，角度由纸参考和圈数近似估计，不是独立物理计量。不会驾驶、装驱动、修改设备或自动上传。能否真实900°还要分析，未保证成功。
+          '@
+          [IO.File]::WriteAllText((Join-Path $pwd 'candidate\README-请先阅读.txt'),$readme,[Text.UTF8Encoding]::new($true))
+          if ((Get-ChildItem candidate -File).Count -ne 3) {throw 'Unexpected package content'}
+          $exe=Get-Item -LiteralPath 'candidate\KP40-Native-Capture.exe'
+          $exeHash=(Get-FileHash $exe -Algorithm SHA256).Hash
+          $p=Start-Process -FilePath $exe.FullName -PassThru
+          if (!$p.WaitForExit(5000)) {throw 'Direct invocation unexpectedly stayed open'}
+          if ($p.ExitCode -ne 93) {throw 'Explicit invocation guard missing'}
+          New-Item -ItemType Directory -Path output | Out-Null
+          $zip=Join-Path $pwd 'output\KP40-Native-Capture-Once-Windows-x64.zip'
+          Compress-Archive -Path candidate\* -DestinationPath $zip -CompressionLevel Optimal
+          $hash=(Get-FileHash $zip -Algorithm SHA256).Hash
+          "$hash  $(Split-Path $zip -Leaf)" | Set-Content -LiteralPath "$zip.sha256" -Encoding ASCII
+          [ordered]@{source=(git rev-parse HEAD).Trim();tree=(git rev-parse 'HEAD^{tree}').Trim();base='62cd55fa4f9898f1449d4b0c346006d455d078f2';exe_sha256=$exeHash;exe_bytes=$exe.Length;zip_sha256=$hash;zip_bytes=(Get-Item $zip).Length;native_hardware_qualified=$false;approximate_reference_only=$true;driving=$false;device_query_executed=$false;publication=$false} | ConvertTo-Json | Set-Content -LiteralPath output\manifest.json -Encoding UTF8
+          Get-Content output\manifest.json
+      - name: Retain experimental download artifact (not Release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: KP40-Native-Capture-Once-Windows-x64
+          path: output/*
+          retention-days: 7
+          if-no-files-found: error

@@ -11,6 +11,24 @@ struct Spec{unsigned duration;bool hold;const wchar_t* cue;};
 // Operator MUST use independent, synchronized mechanical angle/orientation
 // reference; cues alone never count as actual angles. Six static faces plus
 // roll multi-turn at two speeds and independent pitch/yaw excitation.
+#ifdef KP40_REFERENCE_PLAYER_APPROX
+// Approximate paper/turn-count evidence, not independent angle calibration.
+constexpr std::array<Spec,13> Plan={{
+ {2300,true,L"中心0°：正常竖握，面朝自己，停稳，松开所有按钮。"},
+ {2500,false,L"慢慢向右转1/4圈（约90°），到右边。"},
+ {2300,true,L"保持右边约90°，完全停稳。"},
+ {6500,false,L"继续同方向向右转完整1圈，加前面的1/4圈共约450°，不要翻面或回转。"},
+ {2300,true,L"保持当前位置，约+450°，停稳。"},
+ {4000,false,L"向左反转1整圈再1/4圈，回到原来的0°中心。"},
+ {2300,true,L"中心0°，停稳不要动。"},
+ {2500,false,L"慢慢向左转1/4圈（约90°），到左边。"},
+ {2300,true,L"保持左边约90°，停稳。"},
+ {6500,false,L"继续同方向向左转完整1圈，加前面的1/4圈共约-450°，不要翻面或回转。"},
+ {2300,true,L"保持当前位置，约-450°，停稳。"},
+ {4000,false,L"向右反转1整圈再1/4圈，回到原来的0°中心。"},
+ {10000,true,L"回到中心0°后保持10秒不动，马上完成。"}
+}};
+#else
 constexpr std::array<Spec,25> Plan={{
  {1800,true,L"竖握中心0°：停稳。"},
  {2000,false,L"右滚转至+90°，缓慢连续转动。"},
@@ -38,10 +56,15 @@ constexpr std::array<Spec,25> Plan={{
  {1200,false,L"绕夹具Y轴转回中心。"},
  {1600,true,L"真实中心0°，完全停稳。"}
 }};
+#endif
 constexpr unsigned CountFor(unsigned ms){return (ms+100+MinPeriodMs-1)/MinPeriodMs+1;}
 constexpr unsigned PlanCount(){unsigned n=79;for(auto p:Plan)n+=CountFor(p.duration);return n;}
 constexpr unsigned PlanTime(){unsigned n=0;for(auto p:Plan)n+=p.duration;return n;}
+#ifdef KP40_REFERENCE_PLAYER_APPROX
+static_assert(PlanCount()==2136&&PlanCount()<MaxRequests&&PlanTime()==49800);
+#else
 static_assert(PlanCount()==2300&&PlanCount()<MaxRequests&&PlanTime()==52400);
+#endif
 struct Row {unsigned ordinal;int phase,mode;double request,retired,reply;Raw raw;bool duplicate;};
 struct Phase {int id;double ack{-1},end{-1},observed{-1};const char* status{"incomplete"};};
 struct Record {
@@ -60,6 +83,9 @@ struct Record {
    log<<L"KP40REF_BEGIN,1,"<<attempts<<L","<<writes<<L","<<replies<<L","<<(closed?1:0)<<L"\r\n";
    log<<std::fixed<<std::setprecision(6);
    log<<L"KP40REF_CLOCK,host_relative_ms,host_origin_qpc_ms="<<origin<<L",device_sample_sequence=absent,device_sample_timestamp=absent\r\n";
+#ifdef KP40_REFERENCE_PLAYER_APPROX
+   log<<L"KP40REF_PLAN,approx_roll_v1,operator_cues_are_not_measured_angles\r\n";
+#endif
    for(auto& p:phases){
      auto rel=[&](double x){return x<0||origin<0?-1.:x-origin;};
      log<<L"KP40REF_PHASE,"<<p.id<<L","<<rel(p.ack)<<L","<<rel(p.end)<<L","<<rel(p.observed)<<L",";
