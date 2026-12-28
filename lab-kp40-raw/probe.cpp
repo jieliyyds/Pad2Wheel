@@ -38,6 +38,9 @@ extern "C" {
 #include "passive_pedals.h"
 #include "capture_flow.h"
 #include "v8_flow.h"
+#ifdef KP40_REFERENCE_CAPTURE_INTERNAL
+#include "native_reference_capture.h"
+#endif
 #include <iomanip>
 #if __has_include("build_identity.h")
 #include "build_identity.h"
@@ -45,7 +48,11 @@ extern "C" {
 #define KP40_BUILD L"local-unversioned"
 #endif
 
+#ifdef KP40_REFERENCE_CAPTURE_INTERNAL
+static constexpr const wchar_t *Title=L"北通鲲鹏40 · 开发方独立物理参考采集（未发布）";
+#else
 static constexpr const wchar_t *Title=L"北通鲲鹏40 · V8 转向输入验证";
+#endif
 static constexpr UINT MSG_TEXT=WM_APP+1, MSG_DONE=WM_APP+2, MSG_APPROVE=WM_APP+3, MSG_HELP=WM_APP+4, MSG_HELP_HIDE=WM_APP+5, MSG_STAGE_READY=WM_APP+6;
 static HWND mainWindow{},intro{},progress{},dataBox{},wheelPreview{},versionCheck{},startButton{},cancelButton{},skipButton{},copyButton{},saveButton{},helpText{},helpCheck{},helpWait{};
 static HANDLE cancelEvent{},decisionEvent{},helperEvent{},stageEvent{};
@@ -722,6 +729,9 @@ static bool SendPermitted(bool consent,bool cancelled,int attempts,bool sameSlot
     return consent&&!cancelled&&attempts>=0&&attempts<3&&sameSlot&&!otherProgram;
 }
 #include "stream_win.inc"
+#ifdef KP40_REFERENCE_CAPTURE_INTERNAL
+#include "native_reference_capture_win.inc"
+#endif
 static void ReportDone(std::wostringstream& log){
     auto value=new std::wstring(log.str());
     if(!PostMessageW(mainWindow,MSG_DONE,0,(LPARAM)value))delete value;
@@ -991,7 +1001,11 @@ static void Run(){
        <<L"源码提交="<<KP40_BUILD<<L"\r\n"
        <<L"玩家自述已核对手柄固件1.2.2/接收器1.1.8（USB REV0100 不等于固件版本）。\r\n"
        <<L"只测已启用的原有官方体感映射；经单独确认才允许对唯一接口发送有限0x35读取，最多2360次/120秒，起始间隔不小于25ms，且上次完整写退役至本次逻辑起点至少25ms。无工厂/固件/配对/配置/驱动操作，不输出vJoy。\r\n"
+#ifdef KP40_REFERENCE_CAPTURE_INTERNAL
+       <<L"内部参考采集：仅本地报告包括匿名六字段及相对主机请求/退役/回应时刻，设备采样序号/时间戳缺失；不含设备/进程路径、PID、序列号。该报告不是原生角度，更不是驾驶支持。\r\n";
+#else
        <<L"所有数据仅为汇总（含窗口均值/峰值/跨度及明确失败原因），不含设备或进程路径、PID、序列号、逐帧样本或原始帧。后台帮助仅定位原有官方主窗并等待正常退出，不结束任何进程。\r\n";
+#endif
     unsigned attempts=0;
     log<<std::fixed<<std::setprecision(3);
     auto done=[&](const wchar_t* reason){PreviewOff();previewConsent=false;log<<L"普通LX/扳机实际绘制次数="<<previewPaints.load()<<L"；原生相对候选绘制次数="<<rawPaints.load()<<L"。\r\n";log<<reason<<L"\r\n";if(!lastGate.empty())log<<L"门禁详细原因="<<lastGate<<L"\r\n";log<<L"状态查询尝试次数="<<attempts<<L"（最多2360；不保证每次写入成功）\r\n";ReportDone(log);};
@@ -1034,6 +1048,11 @@ static void Run(){
     if(!h){Fail(Code(L"TargetHidExclusiveOpenError",GetLastError()));done(L"厂商接口独占访问失败；不抢占其他软件，不查询。");return;}
     if(!Recheck(id,h.value)){done(L"独占句柄的设备身份或描述符变更，不查询。");return;}
     NativeStream stream(id,h.value);
+#ifdef KP40_REFERENCE_CAPTURE_INTERNAL
+    // Existing official mapping gate is historical transport protection only.
+    // No mapped preview or mapped/physical driving in this internal run.
+    PreviewOff();previewConsent=false;
+#endif
     auto finish=[&](const wchar_t* explanation,bool considerPassive=false,bool shortClean=false){
       PreviewRawOff();skipAllowed=false;skipRequested=0;
       attempts=stream.budget.attempts;stream.Totals(log);
@@ -1050,6 +1069,9 @@ static void Run(){
         log<<(closed?L"安全结束：已关闭独占句柄。\r\n":L"Windows未确认独占句柄关闭，请发送报告后关闭程序，不要重复运行。\r\n");
       }
       log<<L"没有任何额外设备命令，不调整或保存玩家配置。当前证据仅为主机响应及物理候选，固件0x35返回缓存，缺少设备帧序号/传感器时间戳，不能证明每次传输均为新传感器样本。\r\n";
+#ifdef KP40_REFERENCE_CAPTURE_INTERNAL
+      stream.reference.Log(log,stream.budget.attempts,stream.budget.writes,stream.budget.replies,closed);
+#endif
       const kp40_v6::ExitEvidence exit{considerPassive&&stream.coverageOnlyStop&&nativeStop==L"RampQualityInsufficient_NoNextLevel",
           closed,Cancelled(),ioPoisoned.load(),approved.load(),stream.budget.inflight,stream.budget.stopped,
           stream.budget.attempts,stream.budget.writes,stream.budget.replies,stream.priorUnexpected,stream.rejected};
@@ -1070,6 +1092,13 @@ static void Run(){
       }
       done(explanation);
     };
+#ifdef KP40_REFERENCE_CAPTURE_INTERNAL
+    if(!stream.Ramp(log)){finish(L"连续通信阶梯未全部通过；保留原始候选证据，不继续。");return;}
+    if(!CollectInternalReference(stream,log)){finish(L"独立参考采集未完成；保留已接受匿名六字段和明确失败原因，不重试。");return;}
+    if(!stream.FullGuard()||!stream.IdleUntil(QpcMs()+300)){finish(L"最后被动静默检查未通过，不继续。");return;}
+    stream.budget.Stop();
+    finish(L"内部匿名参考采集完成；仍缺独立设备采样时序，未验证原生驾驶，需离线分析。");return;
+#else
     if(!stream.Ramp(log)){finish(L"连续通信阶梯未全部通过；已禁止进一步查询；无需重复运行。",true);return;}
     log<<L"有限连续通信阶梯达标；分阶段以候选频率观察，不代表实机长期速率安全或真实采样率。\r\n";
     bool direction=false,normalized=false;
@@ -1080,6 +1109,7 @@ static void Run(){
     // exclusive handle. A pure movement quality miss may only allow XInput.
     stream.budget.Stop();
     finish(L"原生观察完成；独立油刹门禁未通过，未继续。",false,true);
+#endif
 
 }
 static int SelfTest(){
@@ -1284,7 +1314,12 @@ static void DrawPreview(DRAWITEMSTRUCT& draw){
 
 }
 static bool WriteReport(const std::wstring& name,DWORD disposition){
+#ifdef KP40_REFERENCE_CAPTURE_INTERNAL
+    // 2360 fixed anonymous rows plus phase metadata fit beneath 512k UTF-16 chars.
+    if(finalReport.empty()||finalReport.size()>512*1024)return false;
+#else
     if(finalReport.empty()||finalReport.size()>200*1024)return false;
+#endif
     Handle f(CreateFileW(name.c_str(),GENERIC_WRITE,0,nullptr,disposition,FILE_ATTRIBUTE_NORMAL,nullptr));
     if(!f)return false;
     DWORD n{};const unsigned short bom=0xFEFF;
@@ -1306,7 +1341,11 @@ static std::wstring AutoSave(){
     if(dir.back()!=L'\\')dir+=L'\\';
     SYSTEMTIME t{};GetLocalTime(&t);wchar_t stamp[80]{};
     if(swprintf_s(stamp,L"%04u%02u%02u-%02u%02u%02u",(unsigned)t.wYear,(unsigned)t.wMonth,(unsigned)t.wDay,(unsigned)t.wHour,(unsigned)t.wMinute,(unsigned)t.wSecond)<0)return L"";
+#ifdef KP40_REFERENCE_CAPTURE_INTERNAL
+    const std::wstring base=std::wstring(L"KP40-内部原生参考-")+stamp;
+#else
     const std::wstring base=std::wstring(L"KP40-转向诊断-V8-")+stamp;
+#endif
     for(int k=0;k<10;++k){
       const std::wstring file=dir+base+(k?L"-"+std::to_wstring(k):L"")+L".txt";
       if(WriteReport(file,CREATE_NEW))return file;
@@ -1315,7 +1354,12 @@ static std::wstring AutoSave(){
     return L"";
 }
 static void Save(){
-    wchar_t name[MAX_PATH]=L"KP40-转向诊断-V8.txt";OPENFILENAMEW o{};o.lStructSize=sizeof(o);o.hwndOwner=mainWindow;
+#ifdef KP40_REFERENCE_CAPTURE_INTERNAL
+    wchar_t name[MAX_PATH]=L"KP40-内部原生参考.txt";
+#else
+    wchar_t name[MAX_PATH]=L"KP40-转向诊断-V8.txt";
+#endif
+    OPENFILENAMEW o{};o.lStructSize=sizeof(o);o.hwndOwner=mainWindow;
     o.lpstrFile=name;o.nMaxFile=MAX_PATH;o.lpstrFilter=L"文本文件\0*.txt\0\0";o.lpstrDefExt=L"txt";o.Flags=OFN_OVERWRITEPROMPT|OFN_PATHMUSTEXIST;
     if(!GetSaveFileNameW(&o))return;
     bool ok=WriteReport(name,CREATE_ALWAYS);
@@ -1338,9 +1382,17 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
     case WM_CREATE:{
         mainWindow=hwnd;
         font=CreateFontW(-17,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");
+#ifdef KP40_REFERENCE_CAPTURE_INTERNAL
+        intro=Ctrl(L"STATIC",L"仅开发方已准备独立角度夹具与时间参考时运行。保留原有安全预检，不更改设置、不输出游戏；只连接这只接收器，关闭其他程序并保持窗口前台。",0,20,18,650,64);
+#else
         intro=Ctrl(L"STATIC",L"只运行解压出的这一个EXE。保持原有体感→左摇杆映射。退出 iControl、游戏、Pad2Wheel，只连接这只接收器。测试中保持本窗口在前台。",0,20,18,650,64);
+#endif
         versionCheck=Ctrl(L"BUTTON",L"与上次版本一致：手柄1.2.2 / 接收器1.1.8（未升级）",BS_AUTOCHECKBOX,20,79,650,32,5);
+#ifdef KP40_REFERENCE_CAPTURE_INTERNAL
+        progress=Ctrl(L"STATIC",L"确认独立真实角度和时间记录已准备。按夹具参考与提示动作；任一窗口不合格即停止，匿名逐帧证据仅保存在本地。",0,20,116,650,53);
+#else
         progress=Ctrl(L"STATIC",L"勾选并开始。平放等待自动通信检查；正常竖握，看到提示再向指定方转，转到停稳。全部结束后自动生成报告，不用重跑。",0,20,116,650,53);
+#endif
         dataBox=Ctrl(L"EDIT",L"报告将在本窗口显示。",ES_MULTILINE|ES_READONLY|WS_VSCROLL|ES_AUTOVSCROLL,20,175,650,185,0,WS_EX_CLIENTEDGE);
         wheelPreview=Ctrl(L"STATIC",L"",SS_OWNERDRAW,20,175,650,185,8,0);
         if(wheelPreview)ShowWindow(wheelPreview,SW_HIDE);
@@ -1421,8 +1473,12 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
     case MSG_HELP_HIDE:HideHelp();return 0;
     case MSG_APPROVE:
         if(!Cancelled()){
+#ifdef KP40_REFERENCE_CAPTURE_INTERNAL
+            int answer=MessageBoxW(hwnd,L"仅开发方有独立机械角度夹具及时间参考时运行。原有安全预检通过。是否授权本次有限0x35读取（最多2360次/120秒），并在本地匿名报告保留六字段及相对主机请求/退役/回应时刻？设备采样时间/序号仍缺失，不改配置、不输出游戏、不发送报告。按独立夹具和提示操作，任一失败即停止，不重试。\n请在确认夹具、参考记录和时钟同步已经准备好后选择是；否则取消。",Title,MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2);
+#else
             int answer=MessageBoxW(hwnd,L"原有左摇杆体感映射已确认。是否允许本次向唯一接口阶梯式读取0x35（最多2360次、120秒、每秒最多40次请求；真实连续性仍待验证）？\n不改配置、不进工厂、不输出方向盘；遇首次读取异常立即停止。请保持本窗口前台；按提示操作，随时可取消。\n通信达标后正常竖握：中间→右→回正→左→回正，约1秒转到指定位置后停稳，每段最多4.5秒。只在原始关联和静稳证据达标时显示本轮ACC相对位移百分比，不是物理角度。未达质量条件且安全关闭独占句柄后，仅独立只读XInput油刹；不代表原生并行。只跑一次。",
                 Title,MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2);
+#endif
             approved=answer==IDYES&&!Cancelled();
         }
         if(!approved)SetEvent(cancelEvent);SetEvent(decisionEvent);return 0;
@@ -1601,6 +1657,10 @@ static int VerifySingleInstance(){
     return 0;
 }
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR args,int show){
+#ifdef KP40_REFERENCE_CAPTURE_INTERNAL
+    // No accidental double-click, no vendor selftest, no player launch.
+    if(!args||wcscmp(args,L"--internal-kp40-reference-capture")!=0)return 93;
+#endif
     if(args&&wcscmp(args,L"--selftest")==0)return SelfTest();
     if(args&&wcscmp(args,L"--verify-owned-window")==0)return VerifyOwnedWindow();
     if(args&&wcscmp(args,L"--verify-stage-prompts")==0)return VerifyStagePrompts();

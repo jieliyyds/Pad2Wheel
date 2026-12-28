@@ -67,6 +67,9 @@ class NativeStream {
     bool wallStarted{};
 public:
     kp40_v5::Budget budget{};
+#ifdef KP40_REFERENCE_CAPTURE_INTERNAL
+    kp40_ref::Record reference{};
+#endif
     unsigned priorOther{},responseOther{},priorUnexpected{},rejected{};double lastEmptyMs{-1};bool coverageOnlyStop{};
     explicit NativeStream(const Identity& i,HANDLE handle,bool precise=true):id(i),h(handle),timer(precise){}
     bool Precise()const{return timer.Precise();}
@@ -167,6 +170,9 @@ public:
           XINPUT_GAMEPAD pad{};DWORD packet{};
           if(!FastGuard(&pad,&packet,false))return false;
           if(!budget.Reply(Dec(p[14]),now)){++rejected;return Halt(L"StreamReplyModeOrBudgetChanged");}
+#ifdef KP40_REFERENCE_CAPTURE_INTERNAL
+          if(!reference.Add(budget.replies,budget.mode,start,completed,now,sample))return Halt(L"InternalReferenceRecorderRejected");
+#endif
           if(expectedLatest>=0&&now>expectedLatest){++rejected;return Halt(L"StreamGapAfterReply");}
           out={now,now-start,sample,pad.bLeftTrigger,pad.bRightTrigger,packet,cost,pad.sThumbLX};
           PreviewOrdinary(pad, QpcMs());return true;
@@ -177,6 +183,9 @@ public:
         using namespace kp40_v5;
         for(size_t index=0;index<Ramps.size();++index){
             const auto r=Ramps[index];Block block{};
+#ifdef KP40_REFERENCE_CAPTURE_INTERNAL
+            reference.tag=-1-(int)index;
+#endif
             if(!FullGuard())return false;
             if(!StageVisible(L"通信检查 "+std::to_wstring(index+1)+L"/5：手柄保持平放，松开所有按键。"))return Halt(L"RampPromptNotPresented");
             if(!IdleUntil(QpcMs()+300))return false;

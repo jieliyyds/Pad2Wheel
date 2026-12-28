@@ -1,0 +1,31 @@
+name: KP40 internal reference source and offline qualification
+on:
+  push:
+    branches: ['lab/kp40-native-reference-capture-v1']
+permissions:
+  contents: read
+jobs:
+  evidence-only:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Prove unchanged guard and validate synthetic evidence without device access
+        shell: pwsh
+        run: |
+          python tools/check-kp40-native-reference-source.py
+          if ($LASTEXITCODE -ne 0) { throw 'Capture guard scope differs' }
+          python tools/test-kp40-reference-validator.py
+          if ($LASTEXITCODE -ne 0) { throw 'Offline qualification failed' }
+      - name: Compile internal-only reference capture; never run or upload
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          echo #define KP40_BUILD L"%GITHUB_SHA%" > lab-kp40-raw\build_identity.h
+          cl /nologo /EHsc /std:c++17 /MT /O2 /W4 /utf-8 /DUNICODE /D_UNICODE /DKP40_REFERENCE_CAPTURE_INTERNAL lab-kp40-raw\probe.cpp /Fe:internal-compile-only.exe /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib setupapi.lib cfgmgr32.lib hid.lib xinput.lib comdlg32.lib bcrypt.lib wtsapi32.lib
+          if errorlevel 1 exit /b 1
+          del internal-compile-only.exe
