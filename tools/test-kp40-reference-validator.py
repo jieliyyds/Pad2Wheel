@@ -38,16 +38,17 @@ def fixture():
     for i,(a,b,_,_) in enumerate(starts):
         while t+18<=b:
             angle,v,g=reference(t+18);emit(i,t,angle,v,g);t+=33
-    report="\n".join([f"KP40REF_BEGIN,1,{len(rows)},{len(rows)},{len(rows)},1","KP40REF_CLOCK,host_relative_ms,device_sample_sequence=absent,device_sample_timestamp=absent",*phases,*(z[0] for z in rows),f"KP40REF_END,{len(rows)},{len(phases)}"])
+    report="\n".join([f"KP40REF_BEGIN,1,{len(rows)},{len(rows)},{len(rows)},1","KP40REF_CLOCK,host_relative_ms,host_origin_qpc_ms=100000.123456,device_sample_sequence=absent,device_sample_timestamp=absent",*phases,*(z[0] for z in rows),f"KP40REF_END,{len(rows)},{len(phases)}"])
     f=io.StringIO();w=csv.writer(f,lineterminator="\n");w.writerow(m.REF_FIELDS)
     for t in range(starts[0][0]-30,starts[-1][1]+30,10):
         angle,v,g=reference(t);w.writerow((t,*angle,*v,*g))
-    proof=dict(independent_mechanical_reference=True,clock_aligned_to_report_origin=True,reference_description="SYNTHETIC independent physical generator",alignment_uncertainty_ms=0)
+    proof=dict(independent_mechanical_reference=True,clock_aligned_to_report_origin=True,reference_description="SYNTHETIC independent physical generator",alignment_uncertainty_ms=0,host_origin_qpc_ms=100000.123456)
     return report,f.getvalue(),proof
 r,ref,proof=fixture()
 a=m.analyze(r,ref,proof)
 assert a["trace_complete"] and a["physical_trace_candidate"] and not a["hardware_qualified"],a
 assert m.analyze(r)["reason"]=="independent_reference_missing"
+assert not m.analyze(r,ref,{**proof,"host_origin_qpc_ms":0})["physical_trace_candidate"]
 assert not m.analyze(r.replace("device_sample_sequence=absent","device_sample_sequence=7"))["trace_complete"]
 assert not m.analyze(r.replace(r.splitlines()[0],r.splitlines()[0].rsplit(",",1)[0]+",0"))["trace_complete"]
 assert not m.analyze(r.replace(",PASS\n",",static_gyro_span\n",1))["trace_complete"]

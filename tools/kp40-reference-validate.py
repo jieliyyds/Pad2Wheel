@@ -19,7 +19,8 @@ def parse(text):
     need(len(lines)>3 and len(lines)<=2400,"missing_or_oversized_reference_section")
     data=list(csv.reader(lines));h=data[0];need(len(h)==6 and h[:2]==["KP40REF_BEGIN","1"],"bad_header")
     attempts,writes,replies,closed=map(int,h[2:]);need(0<=replies<=writes<=attempts<=2360 and closed in (0,1),"bad_counters")
-    need(data[1]==["KP40REF_CLOCK","host_relative_ms","device_sample_sequence=absent","device_sample_timestamp=absent"],"unexpected_clock_claim")
+    need(len(data[1])==5 and data[1][:2]==["KP40REF_CLOCK","host_relative_ms"] and data[1][2].startswith("host_origin_qpc_ms=") and data[1][3:]==["device_sample_sequence=absent","device_sample_timestamp=absent"],"unexpected_clock_claim")
+    origin=finite(data[1][2].split("=",1)[1]);need(origin>=0,"host_clock_origin_missing")
     rows=[];phases={};mode=None
     for a in data[2:-1]:
         if a[0]=="KP40REF_PHASE":
@@ -40,7 +41,7 @@ def parse(text):
         else: need(abs(t)<=EPS and not dupe,"origin_or_duplicate")
         rows.append(dict(i=ordinal,p=phase,t=t,w=w,r=r,raw=raw,dupe=dupe))
     need(data[-1]==["KP40REF_END",str(len(rows)),str(len(phases))] and len(rows)==replies,"end_counts")
-    return rows,phases,(attempts,writes,replies,closed)
+    return rows,phases,(attempts,writes,replies,closed),origin
 def span(samples,j):
     return max(s["raw"][j] for s in samples)-min(s["raw"][j] for s in samples)
 def gap(samples):
@@ -96,11 +97,12 @@ def structure(rows,phases,counters):
         active[i]=x
     return active,motion,{"raw_rows":len(rows),"same_six_field_transitions":sum(s["dupe"] for s in rows),"longest_identical_reference_ms":round(longest,3),"host_max_reference_gap_ms":round(gap(motion),3)}
 REF_FIELDS="ref_ms roll_deg pitch_deg yaw_deg wx_dps wy_dps wz_dps ax_g ay_g az_g".split()
-def load_ref(text,proof):
+def load_ref(text,proof,origin):
     # This assertion is not cryptographic validation: independent reference
     # calibration/time alignment must be reviewed by the developer.
     need(proof.get("independent_mechanical_reference") is True and proof.get("clock_aligned_to_report_origin") is True and
       isinstance(proof.get("reference_description"),str) and proof["reference_description"].strip() and
+      abs(finite(proof.get("host_origin_qpc_ms",float("inf")))-origin)<=.001 and
       0<=finite(proof.get("alignment_uncertainty_ms",float("inf")))<=10,"reference_qualification_missing")
     rr=csv.DictReader(io.StringIO(text));need(rr.fieldnames==REF_FIELDS,"reference_schema")
     rows=[tuple(finite(r[k]) for k in REF_FIELDS) for r in rr]
@@ -182,10 +184,10 @@ def fit_and_holdout(active,motion,refs):
 def analyze(report,ref=None,proof=None):
     result={"hardware_qualified":False,"device_clock":"absent","device_sequence":"absent","native_driving":"blocked","physical_trace_candidate":False,"trace_complete":False}
     try:
-        rows,phases,count=parse(report);active,motion,stats=structure(rows,phases,count)
-        result.update(stats);result["trace_complete"]=True
+        rows,phases,count,origin=parse(report);active,motion,stats=structure(rows,phases,count)
+        result.update(stats);result["trace_complete"]=True;result["host_origin_qpc_ms"]=origin
         if ref is None:raise EvidenceError("independent_reference_missing")
-        refs=load_ref(ref,proof or {});result.update(fit_and_holdout(active,motion,refs));result["physical_trace_candidate"]=True
+        refs=load_ref(ref,proof or {},origin);result.update(fit_and_holdout(active,motion,refs));result["physical_trace_candidate"]=True
         result["reason"]="device_sample_clock_and_sequence_absent_even_with_good_candidate"
     except (EvidenceError,ValueError,KeyError,TypeError,IndexError,OverflowError) as e:
         result["reason"]=str(e)

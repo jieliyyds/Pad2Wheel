@@ -58,8 +58,8 @@ struct Record {
  void End(double observed,const char* result){if(!phases.empty()){phases.back().observed=observed;phases.back().status=result;}}
  void Log(std::wostringstream& log,unsigned attempts,unsigned writes,unsigned replies,bool closed)const{
    log<<L"KP40REF_BEGIN,1,"<<attempts<<L","<<writes<<L","<<replies<<L","<<(closed?1:0)<<L"\r\n";
-   log<<L"KP40REF_CLOCK,host_relative_ms,device_sample_sequence=absent,device_sample_timestamp=absent\r\n";
    log<<std::fixed<<std::setprecision(6);
+   log<<L"KP40REF_CLOCK,host_relative_ms,host_origin_qpc_ms="<<origin<<L",device_sample_sequence=absent,device_sample_timestamp=absent\r\n";
    for(auto& p:phases){
      auto rel=[&](double x){return x<0||origin<0?-1.:x-origin;};
      log<<L"KP40REF_PHASE,"<<p.id<<L","<<rel(p.ack)<<L","<<rel(p.end)<<L","<<rel(p.observed)<<L",";
