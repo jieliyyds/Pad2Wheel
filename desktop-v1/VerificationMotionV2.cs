@@ -190,6 +190,9 @@ internal static partial class Verification
             win.Dispatcher.Invoke(()=>{},DispatcherPriority.ApplicationIdle);
             var first=win.VerifyMotionElements();
             var firstRoad=Walk(win.Content as DependencyObject).OfType<PitRoad>().Single();
+            var firstStage=Walk(win.Content as DependencyObject).OfType<PitLaneAtmosphere>().Single();
+            Require(firstStage.State==0&&firstStage.Starts==0&&!firstStage.InFlight&&!firstStage.IsHitTestVisible&&!firstStage.Focusable,
+                "quiet first-launch PIT LANE stage is decorative and creates no fake connection");
             Require(!firstRoad.CueActive&&!firstRoad.TrailActive&&firstRoad.CueStarts==0,"no fabricated flow on first launch");
             Require(ReferenceEquals(first.Cue,first.Guide)&&first.Ceremony.CurrentScene==MotionInk.Scene.None,
                 "first launch calls out guide, no false online burst");
@@ -207,11 +210,12 @@ internal static partial class Verification
             win.VerifyCockpitFrame(waiting);
             Mid(first.Ceremony,MotionInk.Scene.Scan,"real waiting-data spectral glints");Shot("04-waiting-scan");
             win.VerifyCockpitFrame(fresh);
-            Mid(first.Ceremony,MotionInk.Scene.Link,"actual input ready edge");Shot("05-connected");
+            Mid(first.Ceremony,MotionInk.Scene.Link,"actual input ready edge");
+            Require(firstStage.State==1&&firstStage.Starts==1,"real link changes the passive stage exactly once");Shot("05-connected");
             int once=first.Ceremony.Starts,sideOnce=firstRoad.CueStarts;
             Require(sideOnce==1,"real mechanical latch triggers one matching side flow");
             for(int i=0;i<12;i++)win.VerifyCockpitFrame(fresh);
-            Require(first.Ceremony.Starts==once&&firstRoad.CueStarts==sideOnce,"same link state not celebrated repeatedly");
+            Require(first.Ceremony.Starts==once&&firstRoad.CueStarts==sideOnce&&firstStage.Starts==1,"same link state not celebrated repeatedly");
             // A short loss/return in uncalibrated waiting must not start another
             // scan repeatedly. The physical state itself still updates now.
             win.VerifyCockpitFrame(waiting);
@@ -237,10 +241,12 @@ internal static partial class Verification
             Exact(early,win.VerifyCockpitFrame(early));
             Require(entity.EntityAngle==early.Angle&&entity.WheelPresented&&entity.WheelRevealInFlight,
                 "during the native reveal the entity follows the exact underlying angle");
-            Mid(first.Ceremony,MotionInk.Scene.Center,"confirmed centering lock");Shot("07-centered");
+            Mid(first.Ceremony,MotionInk.Scene.Center,"confirmed centering lock");
+            Require(firstStage.State==2,"confirmed center selects the standing visual stage");Shot("07-centered");
             var actual=win.VerifyCockpitFrame(live);
             Exact(live,actual);
-            Mid(first.Ceremony,MotionInk.Scene.Live,"output edge");Shot("08-live");
+            Mid(first.Ceremony,MotionInk.Scene.Live,"output edge");
+            Require(firstStage.State==3,"only actual output selects the live stage");Shot("08-live");
             Wait(()=>!entity.WheelRevealInFlight&&entity.RevealPhase>=1,
                 "actual native Gauge clock finishes and releases the assembly");
             var lost=live with{Fresh=false,Live=false,MotionReady=false,PadReady=false,ResumePending=true};
@@ -248,8 +254,11 @@ internal static partial class Verification
             Require(first.Ceremony.CurrentScene==MotionInk.Scene.None&&afterLoss.Angle=="—"&&afterLoss.Gas.Value==0
                 &&afterLoss.Brake.Value==0&&!afterLoss.Wheel.SignalLive&&!afterLoss.Wheel.WheelPresented&&
                 !firstRoad.CueActive&&!firstRoad.TrailActive,"loss cancels events, clears the actual wheel with no reference illustration");
+            Require(firstStage.State==0&&!firstStage.InFlight,"real loss drops ambient light and clears the finite clock immediately");
             Shot("09-disconnected");
             win.VerifyPage("home",live);
+            var rebuiltStage=Walk(win.Content as DependencyObject).OfType<PitLaneAtmosphere>().Single();
+            Require(rebuiltStage.State==3&&rebuiltStage.Starts==0&&!rebuiltStage.InFlight,"rebuild shows actual stage without fake celebration");
             Require(win.VerifyMotionElements().Ceremony.CurrentScene==MotionInk.Scene.None,
                 "rebuild of already-running state never replays success");
             win.VerifyPage("home",stopped);
@@ -281,6 +290,8 @@ internal static partial class Verification
             Shot("15-reduced");
             win.VerifyCockpitFrame(fresh);Exact(live,win.VerifyCockpitFrame(live));
             Require(reduced.Ceremony.CurrentScene==MotionInk.Scene.None,"reduced never animates success");
+            var reducedStage=Walk(win.Content as DependencyObject).OfType<PitLaneAtmosphere>().Single();
+            Require(reducedStage.State==3&&reducedStage.Starts==0&&!reducedStage.InFlight,"reduced stage has no decoration clocks");
             ChooseMode(MotionLook.Off);
             win.VerifyPage("home",stopped);
             win.UpdateLayout();win.Dispatcher.Invoke(()=>{},DispatcherPriority.ApplicationIdle);
@@ -291,6 +302,8 @@ internal static partial class Verification
             Exact(live,win.VerifyCockpitFrame(live));
             Require(off.Ceremony.CurrentScene==MotionInk.Scene.None&&off.Guide.IsEnabled,
                 "off retains exact input and normal buttons");
+            var offStage=Walk(win.Content as DependencyObject).OfType<PitLaneAtmosphere>().Single();
+            Require(offStage.State==3&&offStage.Starts==0&&!offStage.InFlight,"off stage is static and does not alter live input");
             // Entity validation independent of the fixed-scale marker. Off
             // and reduced must still expose the true wheel without ceremony.
             var offEntity=win.VerifyCockpitFrame(centered).Wheel;
@@ -431,7 +444,7 @@ internal static partial class Verification
                 {
                     dc.DrawImage(raw,new Rect(0,0,1600,1000));
                     dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(225,13,15,19)),null,new Rect(1050,950,515,35),5,5);
-                    var caption=new FormattedText("Original Mechanical  /  模拟输入  /  "+label,
+                    var caption=new FormattedText("PIT LANE  /  模拟输入  /  "+label,
                         System.Globalization.CultureInfo.InvariantCulture,FlowDirection.LeftToRight,
                         new Typeface("Microsoft YaHei UI"),16,Brushes.White,1);
                     dc.DrawText(caption,new Point(1062,957));
@@ -440,15 +453,17 @@ internal static partial class Verification
                 var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));
                 using var file=File.Create(Path.Combine(folder,$"game-entry-vector-wheel-study-{studyIndex++:D2}.png"));encoder.Save(file);
             }
+            var visualStage=Walk(win.Content as DependencyObject).OfType<PitLaneAtmosphere>().Single();
             Study("未连接");
             win.VerifyCockpitFrame(fresh);
             var artwork=win.VerifyMotionElements().Ceremony;
             var spectral=new Colorset(store.Settings).Ready;
             foreach(double phase in phases)
             {
-                artwork.VerificationFrame(MotionInk.Scene.Link,spectral,phase);Study("输入合位");
+                artwork.VerificationFrame(MotionInk.Scene.Link,spectral,phase);
+                visualStage.VerificationPhase(0,phase);Study("输入合位");
             }
-            artwork.Clear();
+            artwork.Clear();visualStage.FinishTransition();
             win.VerifyCockpitFrame(recenter);
             Study("右转 · 等待回中");
             var sampleWheel=win.VerifyCockpitFrame(centered).Wheel;
@@ -456,10 +471,11 @@ internal static partial class Verification
             {
                 artwork.VerificationFrame(MotionInk.Scene.Center,spectral,phase);
                 sampleWheel.VerificationWheelPhase(phase);
+                visualStage.VerificationPhase(1,phase);
                 Study("真回中 · 粒子合成方向盘");
             }
             sampleWheel.FinishWheelReveal();
-            artwork.Clear();
+            artwork.Clear();visualStage.FinishTransition();
             // Settled and explicit phase 1 must render the same fully opaque
             // wheel, proving the transient particle cloud does not linger.
             byte[] GaugePixels()
@@ -480,9 +496,10 @@ internal static partial class Verification
             Exact(live,win.VerifyCockpitFrame(live));
             foreach(double phase in phases)
             {
-                artwork.VerificationFrame(MotionInk.Scene.Live,spectral,phase);Study("允许输出");
+                artwork.VerificationFrame(MotionInk.Scene.Live,spectral,phase);
+                visualStage.VerificationPhase(2,phase);Study("允许输出");
             }
-            artwork.Clear();
+            artwork.Clear();visualStage.FinishTransition();
             // Same live UI, different genuine fixture angle. Demonstrate the
             // measured directional trail only when Windows motion is enabled.
             var moved=live with{Angle=-117.25,FrameAt=Stopwatch.GetTimestamp()};

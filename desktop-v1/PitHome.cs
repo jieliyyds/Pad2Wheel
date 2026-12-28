@@ -12,6 +12,7 @@ internal sealed partial class MainWindow
     private readonly Dictionary<Role, string> pitRoleTones = [];
     private TextBlock pitState, sessionCaption;
     private PitRoad road;
+    private PitLaneAtmosphere stageAtmosphere;
     private EffectBackdrop effects;
     private Border statusStrip, homeStatusGlow;
     private string lastHomeVisualState;
@@ -113,6 +114,7 @@ internal sealed partial class MainWindow
     private void Home()
     {
         ResetHomeMotion();angleForWheel=null;homeAngleExtra=0;
+        if(!SystemParameters.HighContrast)canvas.Background=PitLaneAtmosphere.Workspace(colors);
         PitTitle("01", "驾驶前检查", "");
         homeGuide = PitAction(canvas, "使用指引  ›", () =>
         {
@@ -197,6 +199,9 @@ internal sealed partial class MainWindow
         Lower(inputs, 420);
 
         var stage = Panel(canvas, 513, 112, 1045, 690, highlight:true);
+        stageAtmosphere=new PitLaneAtmosphere(colors);
+        Add(stage,stageAtmosphere,1,1,1043,688);
+        Grow(stageAtmosphere);
         PitSection(stage, "02", "转向检查");
         rangeInfo = Text("", 16, colors.Muted, true, align: TextAlignment.Right);
         deadzoneInfo = Text("", 16, colors.Muted, true, align: TextAlignment.Right);
@@ -357,6 +362,12 @@ internal sealed partial class MainWindow
             homeStart.Background = s.Running ? colors.Panel : colors.Solid;
             homeStart.Foreground = s.Running ? colors.Ink : colors.SelectedInk;
         }
+        // The optical stage is a passive view of the same existing status,
+        // never an alternate success/source gate. Loss/protection returns
+        // immediately; uncalibrated input never appears as drive output.
+        int atmosphere=guidance.Live?3:guidance.CenterReady?2:guidance.InputReady?1:0;
+        if(!s.Running||s.Ambiguous||s.ResumePending||!guidance.InputReady)atmosphere=0;
+        stageAtmosphere?.Show(atmosphere,!detailsOpen&&!pairingOpen&&InterfaceCueMode(this)==MotionLook.Full);
         RefreshHomeMotion(s,guidance);
         foreach (var (role, label) in pitLabels)
         {

@@ -172,6 +172,7 @@ internal sealed partial class MainWindow : Window
         Background = colors.Canvas;
         Foreground = colors.Ink;
         road = null;
+        stageAtmosphere=null;
         effects = null;
         gauge = null;
         if (trace?.Parent is Canvas oldHost) oldHost.Children.Remove(trace);

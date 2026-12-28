@@ -36,6 +36,7 @@ internal sealed partial class MainWindow
         homeCue?.SetHint(MotionLook.Off,null);
         homeCue=null;
         cockpitCeremony?.Clear();
+        stageAtmosphere?.FinishTransition();
         gauge?.ClearMotionDetail();
         gauge?.FinishWheelReveal();
         road?.ClearMotion();
