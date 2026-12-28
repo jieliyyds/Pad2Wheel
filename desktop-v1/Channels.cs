@@ -17,7 +17,7 @@ internal sealed record ChannelSetup(
     internal const string Off = "off";
     internal const string PhoneMotion = "phone-imu";
     internal const string G7ProMotion = "g7pro-imu";
-    // Engine owns this separate normalized lane; never pass it to IMotionSource/Frame.
+    // Historical lane ID, rejected at Engine.Start before any I/O.
     internal const string Kp40MappedMotion = "kp40-official-mapped-trial";
     internal const string XInputTriggers = "xinput-triggers";
     internal const string XInputButtons = "xinput-buttons";

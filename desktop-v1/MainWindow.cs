@@ -113,7 +113,6 @@ internal sealed partial class MainWindow : Window
         {
             timer.Stop();
             CloseUpdateUi();
-            DisableMappedNotifications();
             ClearInterfaceMotion();
             SubscribeRendering(false);
             if (hook is not null)
@@ -894,7 +893,6 @@ internal sealed partial class MainWindow : Window
     {
         var s = Snapshot;
         if (s is null) return;
-        if(mappedNotification!=0&&!engine.Busy)DisableMappedNotifications();
         RefreshDevices(s);
         RefreshPairing();
         if (page == "home")
@@ -1042,7 +1040,6 @@ internal sealed partial class MainWindow : Window
 
     private IntPtr WindowMessage(IntPtr handle, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        MappedWindowMessage(msg,wParam);
         if (msg == 0x0024)
             handled = SetMaximizedBounds(handle, lParam);
         else if (msg == 0x0312 && wParam.ToInt32() == HotkeyId)

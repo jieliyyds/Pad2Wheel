@@ -189,7 +189,7 @@ internal static partial class Verification
         // Exact lifetime lease, independent of current name matching. Windows
         // additionally exercises the real Routing/GameExecutable path check.
         var target=new Kp40MappedTarget(game.Id,112,"C:\\Games\\ForzaHorizon4.exe",9999);
-        // Actual Engine entry with a missing explicit identity: it must stop
+        // Actual Engine entry even with a complete obsolete identity: it must stop
         // before creating any native reader or driver. This also exercises the
         // default-on and mode-mismatch boundary independent of the WPF fixture.
         var refusedEngine=new Engine();

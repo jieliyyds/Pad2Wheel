@@ -22,7 +22,7 @@ internal sealed record DeviceMap(
     internal static readonly Role[] Roles = Enum.GetValues<Role>();
     internal static readonly DeviceMap Empty = new(1, 0, 0, 0, 0, 0);
     internal static readonly DeviceMap Default = new(1, Source.G7 | Source.Pad, Source.G7, Source.Pad, Source.Pad, 0);
-    // This explicit experiment is a temporary runtime plan, not a stored device scheme.
+    // Historical identifier used solely to reject obsolete preferences and test the retirement gate.
     internal static readonly DeviceMap Kp40Trial = new(1, Source.Kp40Mapped | Source.Pad, Source.Kp40Mapped, Source.Pad, Source.None, Source.None);
     internal bool IsKp40Trial => this == Kp40Trial;
     internal bool ContainsKp40Trial => ((Devices | Steering | Pedals | Buttons | Dashboard) & Source.Kp40Mapped) != 0;
