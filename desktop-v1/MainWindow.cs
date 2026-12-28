@@ -236,7 +236,7 @@ internal sealed partial class MainWindow : Window
                 item.Height=55;item.Margin=new Thickness(0,0,0,6);
                 var content=new StackPanel();
                 content.Children.Add(Text(Short(game.Name,35),16,item.Foreground,strong:true));
-                content.Children.Add(Text(status+"  |  "+dashboard,12,item.Foreground));
+                content.Children.Add(Text("控制："+status+"  |  "+dashboard,12,item.Foreground));
                 item.Content=content;
                 stack.Children.Add(item);
             }
@@ -537,7 +537,7 @@ internal sealed partial class MainWindow : Window
             var port=Action("复制端口",()=>CopyDashboardValue(RaceFeed.Port.ToString(System.Globalization.CultureInfo.InvariantCulture)));
             Identify(port,"dashboard-copy-port");
             Add(body,port,480,273,106,37);
-            Add(body,Text("在手机配对页勾选接收实时仪表并扫码，启动软件后切到地平线 4。实际收到游戏数据才显示速度、挡位和转速。",14,colors.Muted),24,323,560,55);
+            Add(body,Text("在手机配对页勾选接收实时仪表并扫码，在首页连接设备并启动，再切到地平线 4。实际收到数据才显示车速、挡位和转速。",14,colors.Muted),24,323,560,55);
         }
         else
             Add(body,Text("你仍可尝试手机转向和触控（需游戏接受虚拟方向盘）。未收到游戏数据时只显示输入，不显示虚构车速或挡位。本软件未自动修改游戏文件。",14,colors.Muted),24,219,560,70);
