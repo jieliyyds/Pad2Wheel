@@ -58,11 +58,11 @@ async function simulate(steering,dashboard=true,legacy=false) {
   for (const [gear,label] of [[0,'R'],[11,'N'],[5,'5']]) {
     message({...frame,race:{...race,gear}});
     assert.equal(fields.gear.textContent,label);assert.equal(fields.drive.hidden,false);
-    assert.equal(fields.speed.textContent,'184');assert.equal(fields.rpm.textContent,'6870 RPM');
+    assert.equal(fields.speed.textContent,'184');assert.equal(fields.rpm.textContent,'6870 RPM');assert.equal(fields.feed.textContent,'FH4  /  实时');
   }
   for (const state of ['paused','stale','busy','waiting',undefined]) {
     message({...frame,race:{...race,state}});
-    assert.equal(fields.drive.hidden,true);assert.equal(fields.speed.textContent,'—');
+    assert.equal(fields.drive.hidden,true);assert.equal(fields.speed.textContent,'—');assert.ok(!fields.feed.textContent.includes('实时'));
     assert.match(fields.rpm.textContent,/右转/);assert.equal(fields.sweep.style.strokeDasharray,'10 100');assert.equal(fields.angle.textContent,'45.0°');
   }
   message(frame);

@@ -229,13 +229,14 @@ internal sealed partial class MainWindow : Window
             foreach(var game in store.Games.Where(g=>(!existingOnly || store.HasSavedGame(g.Id)) && GameCatalog.Search(g,search.Text)))
             {
                 string status=GameCatalog.Status(game)+(game.Allowed?" · 已启用":" · 已关闭");
-                string tip=GameCatalog.Names(game)+"\n"+status;
+                string dashboard="仪表："+GameCatalog.DashboardLabel(game);
+                string tip=GameCatalog.Names(game)+"\n"+status+"\n"+dashboard;
                 if(game.Executable!=null)tip+="\n已选路径："+game.Executable;
                 var item=Action(game.Name,()=>{dialog.Close();if(existingOnly)Navigate(game.Id);else OpenGameTarget(game);},page==game.Id,nav:true,tip:tip);
                 item.Height=55;item.Margin=new Thickness(0,0,0,6);
                 var content=new StackPanel();
                 content.Children.Add(Text(Short(game.Name,35),16,item.Foreground,strong:true));
-                content.Children.Add(Text(status,12,item.Foreground));
+                content.Children.Add(Text(status+"  |  "+dashboard,12,item.Foreground));
                 item.Content=content;
                 stack.Children.Add(item);
             }
@@ -463,7 +464,9 @@ internal sealed partial class MainWindow : Window
         Identify(fallback, "game-guide");
         Add(setup, fallback, 0, 252, 649, 317);
         Grow(fallback);
-        Add(binding, Text("手动绑定参考 · 勾选仅作核对", 18, strong: true), 24, 9, 320);
+        Add(binding, Text("手动绑定参考 · 勾选仅作核对", 18, strong: true), 24, 9, 300);
+        Identify(PitAction(binding,"手机仪表",()=>DashboardGuide(game).ShowDialog(),326,8,119,37),"dashboard-game-guide");
+        Add(binding, Text("仪表："+GameCatalog.DashboardLabel(game), 12, colors.Muted), 24, 39, 424, 22);
         Add(binding, Text(forza ? "游戏内打开「设置 → 控制 → 方向盘」" : truck
             ? "进入控制设置，选择方向盘并分别绑定三条轴" :
             game.Id=="acevo" ? "保留 Xbox 原键位；优先只绑定 vJoy X 转向，油刹及换挡按需。" :
@@ -513,6 +516,39 @@ internal sealed partial class MainWindow : Window
         Add(binding, Text(help, 14, colors.Muted), 25, bottom, 571, helpHeight);
         Add(binding, Text("GameInput 备用通道的菜单/返回顺序与 XInput 不同，请在游戏内按实际键确认。", 13, colors.Warm), 25, bottom+helpHeight+2, 571, 42);
         if (game.Done != 0) Add(binding, Text("旧版勾选已保留为历史，请按动作重新核对。", 13, colors.Muted), 25, bottom+helpHeight+44, 460);
+    }
+
+    internal Window DashboardGuide(GameProfile game)
+    {
+        bool integrated = GameCatalog.TelemetryRoute(game?.Id) == GameCatalog.DashboardRoute.Integrated;
+        var dialog = Dialog("手机仪表与游戏配置", 610, integrated ? 430 : 340);
+        var body = (Canvas)dialog.Content;
+        Add(body, Text(game?.Name ?? "未选择游戏", 18, strong:true), 24, 66, 560, 36);
+        Add(body, Text("控制："+(game == null ? "未选择游戏" : GameCatalog.Status(game))+"　·　仪表："+GameCatalog.DashboardLabel(game), 14, colors.Muted), 24, 106, 560, 42);
+        Add(body, Text(GameCatalog.DashboardExplanation(game), 15), 24, 149, 560, 66);
+        if (integrated)
+        {
+            Add(body, Text("游戏设置 → HUD 和游戏玩法 → Data Out（数据输出）开启。将下面的本机地址与端口填入游戏，不是手机的 IP。", 14, colors.Muted), 24, 218, 562, 55);
+            Add(body, Text("IP　127.0.0.1", 16, strong:true), 24, 280, 188, 33);
+            var address = Action("复制 IP",()=>CopyDashboardValue("127.0.0.1"));
+            Identify(address,"dashboard-copy-ip");
+            Add(body,address,175,273,104,37);
+            Add(body, Text("端口　"+RaceFeed.Port, 16,strong:true), 300, 280, 170, 33);
+            var port=Action("复制端口",()=>CopyDashboardValue(RaceFeed.Port.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            Identify(port,"dashboard-copy-port");
+            Add(body,port,480,273,106,37);
+            Add(body,Text("在手机配对页勾选接收实时仪表并扫码，启动软件后切到地平线 4。实际收到游戏数据才显示速度、挡位和转速。",14,colors.Muted),24,323,560,55);
+        }
+        else
+            Add(body,Text("你仍可尝试手机转向和触控（需游戏接受虚拟方向盘）。未收到游戏数据时只显示输入，不显示虚构车速或挡位。本软件未自动修改游戏文件。",14,colors.Muted),24,219,560,70);
+        Add(body,Action("关闭",dialog.Close,true),480,integrated?380:291,106,36);
+        return dialog;
+    }
+
+    private void CopyDashboardValue(string value)
+    {
+        try { Clipboard.SetText(value); }
+        catch (Exception error) { Banner("复制失败，请手动填写："+value+"。"+Engine.Friendly(error)); }
     }
 
     private GameProfile Find(string id) => store.Games.First(g => g.Id == id);

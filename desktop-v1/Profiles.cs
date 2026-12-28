@@ -134,6 +134,40 @@ internal static class GameCatalog
         "ets2"=>"内置 · 待实测",
         _=>IsExpanded(game.Id)?"内置识别 · 未实测":"自定义 · 由你验证"
     };
+    // Native telemetry availability is not a Pad2Wheel integration or
+    // evidence that a game accepts our virtual wheel. Keep these independent.
+    internal enum DashboardRoute { Integrated, NativeUdp, NativeMemory, NativeUdpCommunity, NativeMemoryCommunity, Plugin, ExternalOnly, Investigate }
+    internal static DashboardRoute TelemetryRoute(string id) => id switch
+    {
+        "fh4" => DashboardRoute.Integrated,
+        "fh5" or "fh6" or "fm2023" or "beamng" or "f125" or "f124" or "f123" or "f122" or "f12021" or "f12020" or "eawrc" or "wrcg" => DashboardRoute.NativeUdp,
+        "ac" or "acc" or "acevo" or "iracing" or "raceroom" or "ams2" or "lmu" => DashboardRoute.NativeMemory,
+        "pcars2" => DashboardRoute.NativeMemoryCommunity,
+        "dirtrally" or "dirt2" or "dirt4" or "gridlegends" => DashboardRoute.NativeUdpCommunity,
+        "ets2" or "ats" or "rfactor2" => DashboardRoute.Plugin,
+        "nfsshift" or "nfsshift2" => DashboardRoute.ExternalOnly,
+        _ => DashboardRoute.Investigate
+    };
+    internal static string DashboardLabel(GameProfile game) => TelemetryRoute(game?.Id) switch
+    {
+        DashboardRoute.Integrated => "已接入",
+        DashboardRoute.NativeUdp or DashboardRoute.NativeMemory or DashboardRoute.NativeUdpCommunity or DashboardRoute.NativeMemoryCommunity => "有接口 · 未接入",
+        DashboardRoute.Plugin => "需插件 · 未接入",
+        DashboardRoute.ExternalOnly => "第三方案例 · 未接入",
+        _ => "待调查 · 未接入"
+    };
+    internal static string DashboardExplanation(GameProfile game) => TelemetryRoute(game?.Id) switch
+    {
+        DashboardRoute.Integrated => "目前仅地平线 4 已接入实时速度、挡位和转速。此项与手机转向、油门、刹车的控制功能分开。",
+        DashboardRoute.NativeUdp => "该游戏有原生 UDP 数据接口，但本软件尚未接入。",
+        DashboardRoute.NativeMemory => "该游戏有原生共享内存数据接口，但本软件尚未接入；具体游戏版本仍需验证。",
+        DashboardRoute.NativeUdpCommunity => "已有可复核的第三方原生 UDP 数据接口资料，本软件尚未接入。",
+        DashboardRoute.NativeMemoryCommunity => "已有可复核的第三方共享内存资料，本软件尚未接入。",
+        DashboardRoute.Plugin => "可研究通过游戏 SDK 或插件读取数据，本软件尚未接入。",
+        DashboardRoute.ExternalOnly => "已有第三方仪表案例，公开原生接口尚未确认，本软件尚未接入。",
+        _ => game?.Id == "nfsrivals" ? "原版游戏未提供原生方向盘支持，其他控制方式及仪表数据尚需研究。" :
+            "尚未确认可用的通用数据接口，不代表永远无法适配。"
+    };
     internal static string PlatformName(GamePlatform platform) => platform switch
     {
         GamePlatform.Steam => "Steam", GamePlatform.Xbox => "Xbox App / 微软商店",

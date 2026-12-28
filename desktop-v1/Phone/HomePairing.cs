@@ -118,7 +118,7 @@ internal sealed partial class MainWindow
         {
             var fh4 = new CheckBox
             {
-                Content = "接收 FH4 实时仪表  ·  可与内置握把反馈同时开启  ·  本机 UDP 127.0.0.1:31364",
+                Content = "接收地平线 4 实时仪表（当前仅此游戏）",
                 IsChecked = raceEnabled, Foreground = colors.Ink, FontSize = 15,
                 VerticalContentAlignment = VerticalAlignment.Center
             };
@@ -127,7 +127,10 @@ internal sealed partial class MainWindow
                 raceEnabled = fh4.IsChecked == true;
                 if (phoneHost != null) phoneHost.RaceEnabled = raceEnabled;
             };
-            Add(pairing, fh4, 25, 374, 875, 38);
+            Add(pairing, fh4, 25, 374, 410, 38);
+            var configuredGame=store.Games.FirstOrDefault(g=>g.Id==selected);
+            Add(pairing,Text("所选配置："+GameCatalog.DashboardLabel(configuredGame),14,colors.Muted),445,382,293,28);
+            Identify(PitAction(pairing,"游戏仪表设置",()=>DashboardGuide(configuredGame).ShowDialog(),750,374,178,38),"phone-dashboard-guide");
         }
         var back = Action(pairingFromDraft ? "返回设备分配" : "返回底座", () =>
         {

@@ -395,7 +395,7 @@ button:focus-visible,input:focus-visible,.touch-pedal:focus-visible{outline-colo
 <div id="angleLabel" class="caption">STEERING</div><div id="angle">—</div>
 <div id="msg" role="status">正在同步</div><button id="center" disabled>回中</button><div id="power"></div>
 </section>
-<footer><span id="stats">— Hz · — ms</span><span id="feed">暂无游戏数据</span></footer>
+<footer><span id="stats">— Hz · — ms</span><span id="feed">仅输入 · 无游戏数据</span></footer>
 </section>
 
 <section id="touch-cockpit" hidden aria-label="手机全控驾驶" data-ready="false">
@@ -1476,7 +1476,7 @@ function updateInstruments(race,pose=null){
   const fraction=live?Math.min(1,race.rpm/race.limit):0;
   $('arc').style.strokeDasharray=(100*fraction)+' 100';
   $('arc').style.stroke=fraction>=.94?'var(--brake)':fraction>=.82?'var(--hud-warning)':'var(--acid)';
-  $('feed').textContent=live?'FH4  /  实时':({paused:'游戏暂停',busy:'遥测端口不可用',stale:'游戏数据中断',waiting:'等待 FH4 数据'})[race?.state]||'暂无游戏数据';
+  $('feed').textContent=live?'FH4  /  实时':({paused:'游戏暂停 · 仅输入',busy:'数据端口不可用',stale:'游戏数据中断',waiting:'等待 FH4 数据',off:'仪表未开启'})[race?.state]||'仅输入 · 无游戏数据';
 }
 function clearInstruments(){
   updateInstruments(null);updatePedal('gas',0,false);updatePedal('brake',0,false);

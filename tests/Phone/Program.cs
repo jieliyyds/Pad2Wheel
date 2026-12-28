@@ -219,7 +219,7 @@ namespace G7Pro
             if (args is ["--update-check"]) {await TestUpdateCheck(); return;}
             if (args is ["--game-profile-share"]) { TestGameShare(); return; }
             if (args is ["--game-axes"]) {TestChanges(); return;}
-            if (args is ["--game-catalog"]) {TestGameCatalog(); return;}
+            if (args is ["--game-catalog"]) {TestGameCatalog(); TestDashboardCatalog(); return;}
             if (args is ["--g7-input"]) { TestG7Input(); return; }
             if (args is ["--lifecycle"]) { await TestLifecycle(); return; }
             TestPorts();
@@ -234,6 +234,7 @@ namespace G7Pro
             TestChanges();
             TestGameShare();
             TestGameCatalog();
+            TestDashboardCatalog();
             await TestUpdateCheck();
             Require(InputDiagnosticInventory.VerifyFixtures(), "Unknown controller VID/PID, PnP topology and privacy diagnostic fixtures");
             TestProviderContract();
@@ -251,6 +252,18 @@ namespace G7Pro
             await Handshake(true, false);
             await TestFullPhoneWss();
             Console.WriteLine("PASS: HTTPS, WSS, same-origin, pairing, replay/timeout, steering and independent dashboard.");
+        }
+
+        static void TestDashboardCatalog()
+        {
+            var games = new[] { Profiles.Forza, Profiles.Truck }.Concat(GameCatalog.Entries.Select(e=>e.Profile)).ToArray();
+            var routes=games.GroupBy(g=>GameCatalog.TelemetryRoute(g.Id)).ToDictionary(g=>g.Key,g=>g.Count());
+            Require(games.Length==44 && games.Select(g=>g.Id).Distinct().Count()==44,"44 unique dashboard guide rows");
+            Require(routes[GameCatalog.DashboardRoute.Integrated]==1 && GameCatalog.TelemetryRoute("fh4")==GameCatalog.DashboardRoute.Integrated,"only FH4 integrated");
+            Require(routes[GameCatalog.DashboardRoute.NativeUdp]+routes[GameCatalog.DashboardRoute.NativeMemory]+routes[GameCatalog.DashboardRoute.NativeUdpCommunity]+routes[GameCatalog.DashboardRoute.NativeMemoryCommunity]==24,"24 native routes, not integrated");
+            Require(routes[GameCatalog.DashboardRoute.Plugin]==3 && routes[GameCatalog.DashboardRoute.Investigate]+routes[GameCatalog.DashboardRoute.ExternalOnly]==16,"plugin and further-investigation groups");
+            Require(GameCatalog.DashboardLabel(null).Contains("未接入") && GameCatalog.TelemetryRoute("user-local")==GameCatalog.DashboardRoute.Investigate,"custom game defaults to unknown, never integrated");
+            Require(games.Where(g=>g.Id!="fh4").All(g=>GameCatalog.DashboardLabel(g).Contains("未接入")),"no game integration overclaim");
         }
 
         static void TestGameOutputEvidence()
