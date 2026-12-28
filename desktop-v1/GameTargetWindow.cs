@@ -64,7 +64,7 @@ internal sealed partial class MainWindow
             {
                 var labels=new StackPanel();
                 labels.Children.Add(Text(game.Name,17,strong:true));
-                labels.Children.Add(Text(GameCatalog.Status(game),12,colors.Muted));
+                labels.Children.Add(Text("控制："+GameCatalog.Status(game)+"  |  仪表："+GameCatalog.DashboardLabel(game),12,colors.Muted));
                 var option=Action("",()=>OpenGameTarget(game));
                 option.Content=labels;option.HorizontalContentAlignment=HorizontalAlignment.Left;
                 option.Height=57;option.Margin=new Thickness(0,0,0,7);Identify(option,"game-entry-"+game.Id);
@@ -74,7 +74,7 @@ internal sealed partial class MainWindow
         }
         input.TextChanged+=(_,_)=>Filter();
         Add(panel,Scroller(results),376,285,760,291);Filter();
-        Add(panel,Text("只选游戏不会开启白名单，也不代表兼容已实测。",12,colors.Muted),376,651,390);
+        Add(panel,Text("只选游戏不会开启白名单；控制与真实仪表分开验证。",12,colors.Muted),376,651,390);
         var skip=new CheckBox{Content="下次直接打开上次配置，不再显示迎新",IsChecked=store.Settings.SkipGameWelcome,
             Foreground=colors.Ink,FontSize=14,VerticalContentAlignment=VerticalAlignment.Center};
         Identify(skip,"game-entry-skip-future");

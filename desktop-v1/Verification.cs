@@ -110,8 +110,41 @@ internal static partial class Verification
             Require(landingQuery.Text==""&&!WalkTarget(entryPage).OfType<Button>().Any(x=>AutomationProperties.GetAutomationId(x)=="game-entry-fh4"),"fresh landing has explicit empty search without FH4 assumption");
             Render((FrameworkElement)window.Content,folder,"game-entry-01-empty.png");
             landingQuery.Text="地平线4";
-            Require(WalkTarget(entryPage).OfType<Button>().Any(x=>AutomationProperties.GetAutomationId(x)=="game-entry-fh4"),"landing Chinese search finds FH4");
+            var fh4Landing=WalkTarget(entryPage).OfType<Button>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-entry-fh4");
+            Require(Status(fh4Landing).Contains("控制：内置 · Steam 版曾实测") && Status(fh4Landing).Contains("仪表：已接入"),"first-add FH4 identifies independent control and integrated dashboard");
             Render((FrameworkElement)window.Content,folder,"game-entry-03-search-result.png");
+            landingQuery.Text="地平线";
+            Render((FrameworkElement)window.Content,folder,"game-entry-dashboard-comparison.png");
+            foreach(var game in store.Games)
+            {
+                landingQuery.Text=game.Name;
+                var resultRow=WalkTarget(entryPage).OfType<Button>().Single(x=>AutomationProperties.GetAutomationId(x)=="game-entry-"+game.Id);
+                var statusBlock=((StackPanel)resultRow.Content).Children.OfType<TextBlock>().Last();
+                Require(statusBlock.Text=="控制："+GameCatalog.Status(game)+"  |  仪表："+GameCatalog.DashboardLabel(game),"first-add status matches catalogue for "+game.Id);
+                ((FrameworkElement)window.Content).UpdateLayout();
+                var statusWidth=new FormattedText(statusBlock.Text,System.Globalization.CultureInfo.InvariantCulture,FlowDirection.LeftToRight,
+                    new Typeface(statusBlock.FontFamily,statusBlock.FontStyle,statusBlock.FontWeight,statusBlock.FontStretch),
+                    statusBlock.FontSize,statusBlock.Foreground,1).WidthIncludingTrailingWhitespace;
+                Require(statusWidth+32<=760 && resultRow.Height==57,"first-add status fits existing card for "+game.Id);
+            }
+            foreach (var game in new[]{store.Games.Single(g=>g.Id=="fh4"),store.Games.Single(g=>g.Id=="fh5"),store.Games.Single(g=>g.Id=="ets2")})
+            {
+                var guide=window.DashboardGuide(game);
+                try
+                {
+                    var guideBody=(Canvas)guide.Content;
+                    var copyIds=WalkTarget(guideBody).OfType<Button>().Select(AutomationProperties.GetAutomationId).ToArray();
+                    bool integrated=game.Id=="fh4";
+                    Require(copyIds.Contains("dashboard-copy-ip")==integrated && copyIds.Contains("dashboard-copy-port")==integrated,
+                        "only implemented game offers IP and port copying");
+                    Require(WalkTarget(guideBody).OfType<TextBlock>().Any(x=>x.Text.Contains("127.0.0.1"))==integrated &&
+                        WalkTarget(guideBody).OfType<TextBlock>().Any(x=>x.Text.Contains("31364"))==integrated,
+                        "only implemented game shows endpoint");
+                    RenderGameDialog(guide,folder,"game-entry-dashboard-guide-"+game.Id);
+                }
+                finally {guide.Close();}
+            }
+            landingQuery.Text="地平线4";
             var existing=window.GameChooser(true);
             var existingBody=(Canvas)existing.Content;
             var items=(StackPanel)existingBody.Children.OfType<ScrollViewer>().Single().Content;
