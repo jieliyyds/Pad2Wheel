@@ -1,0 +1,22 @@
+name: KP40 native physical offline only
+on:
+  push:
+    branches: ['lab/kp40-native-physical-offline-v1']
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.405'
+      - name: Verify known synthetic physical motion and reject unqualified device data
+        shell: pwsh
+        run: |
+          dotnet run --project tests/Phone/PhoneTests.csproj -c Release -- --kp40-native-offline
+          if ($LASTEXITCODE -ne 0) { throw 'Offline physical prototype failed' }

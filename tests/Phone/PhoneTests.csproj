@@ -24,5 +24,6 @@
     <Compile Include="../../m1-wheel/修正版-1.0.3/src/Controller.cs;../../m1-wheel/修正版-1.0.3/src/WheelMath.cs;../../m1-wheel/修正版-1.0.3/src/VJoy.cs;../../m1-wheel/修正版-1.0.3/src/MotionStream.cs" />
     <Compile Include="../../desktop-v1/Kp40Mapped/*.cs;../../desktop-v1/Kp40MappedForeground.cs;../../desktop-v1/Kp40MappedSession.cs;../../desktop-v1/Kp40MappedDriver.cs;../../desktop-v1/Engine.Kp40Mapped.cs;../../desktop-v1/VerificationKp40MappedCore.cs" />
     <EmbeddedResource Include="../../desktop-v1/Phone/index.html" LogicalName="G7Pro.Phone.html" />
+      <Compile Include="../../lab-kp40-native/Kp40NativeEvidenceFeed.cs;../../lab-kp40-native/Kp40NativeOfflineVerification.cs" />
   </ItemGroup>
 </Project>
