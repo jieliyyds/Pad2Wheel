@@ -13,7 +13,14 @@ internal sealed class PitLaneAtmosphere : FrameworkElement
     internal const double LightRailY=57,LightRailSoftWidth=4;
     private readonly Colorset colors;
     private readonly Color panel, recess, ink, muted, accent;
-    private readonly Pen glint,glintHalo;
+    private readonly Pen glint,glintHalo,railStrong,railSoft,whiteRail,ringCore,ringGlow;
+    private readonly Brush ember;
+    private RectangleGeometry stageClip;
+    private double driveTurn,driveGas,driveBrake,driveTravel,lastAngle;
+    private long lastSample;
+    private bool anchored;
+    internal bool DriveVisible=>Math.Abs(driveTurn)>0||driveGas>0||driveBrake>0;
+    internal (double Turn,double Gas,double Brake) DriveValues=>(driveTurn,driveGas,driveBrake);
     private DrawingGroup shell;
     private DrawingGroup[] scenes;
     private Size cached;
@@ -33,8 +40,14 @@ internal sealed class PitLaneAtmosphere : FrameworkElement
         muted=ColorOf(colors.Muted);accent=ColorOf(colors.Accent);
         glint=Stroke(Mix(ink,accent,.22),colors.Light?(byte)120:(byte)178,1.2);
         glintHalo=Stroke(accent,colors.Light?(byte)24:(byte)38,7);
+        railStrong=Stroke(accent,207,2.4);
+        railSoft=Stroke(accent,48,14);
+        whiteRail=Stroke(Mix(ink,accent,.22),231,1.3);
+        ringCore=Stroke(Mix(accent,ink,.13),150,1.2);
+        ringGlow=Stroke(accent,38,10);
+        ember=Paint(Alpha(Mix(accent,ink,.21),200));
         IsHitTestVisible=false;Focusable=false;ClipToBounds=true;
-        Unloaded+=(_,_)=>FinishTransition();
+        Unloaded+=(_,_)=>{FinishTransition();ClearDrive();};
     }
     private static Color ColorOf(Brush brush)=>((SolidColorBrush)brush).Color;
     private static Color Mix(Color a,Color b,double q)=>CockpitPolish.Mix(a,b,q);
@@ -95,16 +108,16 @@ internal sealed class PitLaneAtmosphere : FrameworkElement
         allow=allow&&!SystemParameters.HighContrast;
         if(next==state)
         {
-            if(!allow)FinishTransition();
+            if(!allow){FinishTransition();ClearDrive();}
             return;
         }
         int from=state;
         FinishTransition();
         state=next;previous=next;
-        if(from<0||next<from||!allow){InvalidateVisual();return;}
+        if(from<0||next<from||!allow){ClearDrive();InvalidateVisual();return;}
         previous=from;
         int token=++generation;Starts++;
-        var clock=new DoubleAnimation(0,1,TimeSpan.FromMilliseconds(next==3?620:520))
+        var clock=new DoubleAnimation(0,1,TimeSpan.FromMilliseconds(next==2?1240:next==3?880:1020))
         { FillBehavior=FillBehavior.Stop };
         clock.Completed+=(_,_)=>{if(token==generation)FinishTransition();};
         BeginAnimation(ScenePhaseProperty,clock,HandoffBehavior.SnapshotAndReplace);
@@ -144,7 +157,7 @@ internal sealed class PitLaneAtmosphere : FrameworkElement
     {
         var size=new Size(w,h);
         if(shell!=null&&cached==size)return;
-        cached=size;
+        cached=size; stageClip=new RectangleGeometry(new Rect(0,0,w,h),15,15);stageClip.Freeze();
         double top=70,bottom=Math.Max(top+150,h-143),center=h*.5+8;
         double diameter=PitMetrics.Diameter(Math.Max(0,h-688));
         double vanish=center+diameter*.11;
@@ -253,13 +266,136 @@ internal sealed class PitLaneAtmosphere : FrameworkElement
         }
     }
 
+    // Passive, input-sampled optical accents. No timers, no fake speed, no
+    // output or calibration authority. A stale or disabled path clears at once.
+    internal void ClearDrive()
+    {
+        bool dirty=DriveVisible;
+        anchored=false;lastSample=0;driveTurn=driveGas=driveBrake=driveTravel=0;
+        if(dirty)InvalidateVisual();
+    }
+    internal void SampleDrive(bool valid,double angle,byte gas,byte brake,long now)
+    {
+        if(!valid||!double.IsFinite(angle)||SystemParameters.HighContrast)
+        {ClearDrive();return;}
+        double dt=anchored?(now-lastSample)/(double)System.Diagnostics.Stopwatch.Frequency:0;
+        bool wasVisible=DriveVisible;
+        double turn=0;
+        if(dt>0&&dt<=.25)
+            turn=Math.Clamp((angle-lastAngle)/Math.Max(dt,.016)/400,-1,1);
+        // Same timestamp may be observed from both UI paths, not a new sample.
+        if(!anchored||dt>0)
+        {
+            lastAngle=angle;lastSample=now;anchored=true;
+            if(dt>0)driveTurn=Math.Abs(turn)<.017?0:turn;
+        }
+        double newGas=gas/255d,newBrake=brake/255d;
+        bool changed=driveGas!=newGas||driveBrake!=newBrake||DriveVisible||wasVisible;
+        driveGas=newGas;driveBrake=newBrake;
+        if(dt>0&&dt<=.25&&DriveVisible)driveTravel=(driveTravel+dt*(.4+Math.Abs(driveTurn)*1.7+driveGas*.8+driveBrake*.7))%1;
+        if(changed||DriveVisible)InvalidateVisual();
+    }
+    private static Point Polar(Point c,double r,double a)=>new(c.X+Math.Cos(a)*r,c.Y+Math.Sin(a)*r);
+    private void Optic(DrawingContext dc,Point a,Point b,double alpha,bool white=false)
+    {
+        if(alpha<=.005||(b-a).Length<.15)return;
+        dc.PushOpacity(Math.Clamp(alpha,0,1));
+        dc.DrawLine(railSoft,a,b);dc.DrawLine(railStrong,a,b);
+        if(white)dc.DrawLine(whiteRail,a,b);
+        dc.Pop();
+    }
+    private void DrawIgnition(DrawingContext dc,double w,double h,double p)
+    {
+        // The high-impact choreography occupies the existing peripheral
+        // stage, behind the actual instrument. No extra dashboard marks.
+        double a=Math.Min(1,p*8)*Math.Min(1,(1-p)*5);
+        double ease=1-Math.Pow(1-p,3), cx=w*.5, cy=h*.5+8;
+        double radius=Math.Min(w*.22,h*.36);
+        var origin=new Point(cx,cy);
+        double bottom=Math.Max(cy+30,h-150);
+        for(int side=-1;side<=1;side+=2)
+        {
+            for(int j=0;j<6;j++)
+            {
+                double q=Math.Clamp((p-j*.045)*1.35,0,1);
+                double f=State==2?1-q:q;
+                double x0=cx+side*(radius*.83+j*5), y0=cy+radius*.16+j*8;
+                double x1=cx+side*(w*.47-j*w*.039), y1=bottom-j*4;
+                Point At(double v)=>new(x0+(x1-x0)*v,y0+(y1-y0)*v);
+                Optic(dc,At(Math.Max(0,f-.29)),At(Math.Min(1,f+.15)),a*(.75-j*.078),j%3==0);
+                // Architectural opposing upper rails respond in the same
+                // direction rather than a flash over the text/UI.
+                double g=Math.Clamp((p-j*.045)*1.45,0,1);
+                var upper=new Point(cx+side*(w*.45-j*w*.035),94+j*11);
+                var near=new Point(cx+side*(radius*.92+j*5),cy-42-j*7);
+                Point Up(double v)=>upper+(near-upper)*v;
+                Optic(dc,Up(Math.Max(0,g-.21)),Up(g),a*(.61-j*.058),j%3==0);
+            }
+        }
+        if(State==2||State==3)
+        {
+            // One expanding ripple follows the genuine centering/output
+            // event; three offset, dotted coronas dissolve into the room.
+            for(int band=0;band<3;band++)
+            {
+                double q=Math.Clamp((p-band*.105)*1.28,0,1);
+                double r=radius*(.78+.58*(1-Math.Pow(1-q,2)));
+                double fade=Math.Sin(Math.PI*q)*a*(1-band*.22);
+                if(fade<=.01)continue;
+                dc.PushOpacity(fade);
+                for(int tick=0;tick<34;tick++)
+                {
+                    // no bottom overlap with the existing status controls.
+                    double t=(tick*2*Math.PI/34)+band*.13;
+                    if(Math.Sin(t)>.72)continue;
+                    var start=Polar(origin,r,t);
+                    var end=Polar(origin,r+9+band*3,t+.02);
+                    dc.DrawLine(ringGlow,start,end);dc.DrawLine(ringCore,start,end);
+                    if(tick%4==0)dc.DrawEllipse(ember,null,end,1.7,1.7);
+                }
+                dc.Pop();
+            }
+        }
+        // Twin top-mounted soft light wave, outward on confirmation.
+        double span=w*.38,head=ease*span;
+        for(int side=-1;side<=1;side+=2)
+            Optic(dc,new Point(cx+side*Math.Max(0,head-90),LightRailY),
+                new Point(cx+side*head,LightRailY),a*.72,true);
+    }
+    private void DrawDrive(DrawingContext dc,double w,double h)
+    {
+        double cx=w*.5, cy=h*.5+8, radius=Math.Min(w*.22,h*.36);
+        for(int side=-1;side<=1;side+=2)
+        {
+            // Braking left, acceleration right. The only persistent
+            // luminosity is proportional to the actual held pedal.
+            double pedal=side<0?driveBrake:driveGas;
+            double turn=Math.Sign(driveTurn)==side?Math.Abs(driveTurn):0;
+            double strength=Math.Max(pedal,turn);
+            if(strength<=.005)continue;
+            for(int j=0;j<5;j++)
+            {
+                double q=(driveTravel+j*.17)%1;
+                double nearX=cx+side*(radius*.88+j*5);
+                double farX=cx+side*(w*.47-j*w*.037);
+                double nearY=cy+radius*.12+j*5, farY=h-159-j*6;
+                Point At(double v)=>new(nearX+(farX-nearX)*v,nearY+(farY-nearY)*v);
+                // Direction derives from measured turning; no movement
+                // when neutral and both pedals released.
+                if(side<0&&pedal>turn)q=1-q;
+                Optic(dc,At(Math.Max(0,q-.22)),At(Math.Min(1,q+.09)),strength*(.84-j*.10),j%2==0);
+                if(pedal>.005)
+                    Optic(dc,At(.02),At(.02+.88*pedal),pedal*.32,false);
+            }
+        }
+    }
+
     protected override void OnRender(DrawingContext dc)
     {
         if(SystemParameters.HighContrast||ActualWidth<20||ActualHeight<50)return;
         double w=ActualWidth,h=ActualHeight;
         EnsureLayers(w,h);
-        var clip=new RectangleGeometry(new Rect(0,0,w,h),15,15);clip.Freeze();
-        dc.PushClip(clip);
+        dc.PushClip(stageClip);
         dc.DrawDrawing(shell);
         double p=Phase,ease=p*p*(3-2*p);
         if(InFlight)
@@ -280,6 +416,8 @@ internal sealed class PitLaneAtmosphere : FrameworkElement
             }
         }
         else dc.DrawDrawing(scenes[State]);
+        if(InFlight) DrawIgnition(dc,w,h,p);
+        if(DriveVisible) DrawDrive(dc,w,h);
         dc.Pop();
     }
 }

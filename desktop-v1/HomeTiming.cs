@@ -45,7 +45,7 @@ internal sealed partial class MainWindow
         {
             double? ratio=s.Running&&s.Fresh?s.MappedPosition:null;
             gauge.ShowMapped(ratio,s.Live);gauge.ClearMotionDetail();
-            road?.Sample(null,false,false);effects?.Clear();
+            road?.Sample(null,false,false);effects?.Clear();stageAtmosphere?.ClearDrive();
             PositionWheelReadout(false);gauge.Opacity=ratio.HasValue?1:.65;
             Set(angleCaption,s.Live?"官方映射比例  /  虚拟三轴输出":"官方映射比例  /  非真实角度");
             Set(angle,ratio is double p&&double.IsFinite(p)?p.ToString("+0.0%;-0.0%;0.0%",CultureInfo.InvariantCulture):"—");
@@ -73,6 +73,9 @@ internal sealed partial class MainWindow
         gauge.Signal(s.Running && visible && s.Fresh, s.Live);
         if (finite&&!unavailable&&gauge.Angle!=degrees)gauge.Angle=degrees;
         long now=Stopwatch.GetTimestamp();
+        bool pedalReady=Map.Pedals!=Source.None;
+        stageAtmosphere?.SampleDrive(visualMotion&&linked&&s.Running&&s.Fresh&&visible&&!s.Ambiguous&&!s.ResumePending,
+            degrees,pedalReady?s.Throttle:(byte)0,pedalReady?s.Brake:(byte)0,now);
         gauge.ShowMotionDetail(movingDisplay&&s.Running&&visible&&s.Fresh,degrees,now);
         bool mayQueue=MotionLook.Key(store.Settings.Motion)==MotionLook.Full&&SystemParameters.ClientAreaAnimation&&
             !SystemParameters.HighContrast&&!detailsOpen&&!pairingOpen;

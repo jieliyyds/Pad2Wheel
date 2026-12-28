@@ -505,6 +505,25 @@ internal static partial class Verification
             var moved=live with{Angle=-117.25,FrameAt=Stopwatch.GetTimestamp()};
             Exact(moved,win.VerifyCockpitFrame(moved));
             Shot("vector-wheel-real-pose-synthetic");
+              // Independent optical signal test at deterministic timestamps:
+              // geometry reacts to actual measured delta and pedal channels;
+              // a stationary neutral sample and disconnection remove motion.
+              long opticAt=Stopwatch.GetTimestamp();
+              visualStage.ClearDrive();
+              visualStage.SampleDrive(true,0,0,0,opticAt);
+              Require(!visualStage.DriveVisible,"neutral first sample never manufactures motion");
+              visualStage.SampleDrive(true,-35,181,77,opticAt+Stopwatch.Frequency/20);
+              Require(visualStage.DriveVisible&&visualStage.DriveValues.Turn<0&&
+                   Math.Abs(visualStage.DriveValues.Gas-181/255d)<.00001&&Math.Abs(visualStage.DriveValues.Brake-77/255d)<.00001,
+                   "signed turning and independent real pedals drive only optical accents");
+              Shot("cinematic-real-signal-synthetic");
+              visualStage.SampleDrive(true,-35,0,0,opticAt+Stopwatch.Frequency/10);
+              Require(!visualStage.DriveVisible,"stationary neutral removes moving flow");
+              visualStage.SampleDrive(true,40,255,0,opticAt+Stopwatch.Frequency*3/20);
+              Require(visualStage.DriveVisible,"positive motion and gas light their lanes");
+              visualStage.SampleDrive(false,40,255,255,opticAt+Stopwatch.Frequency/5);
+              Require(!visualStage.DriveVisible,"loss instantly clears optical signals");
+
             // Actual WPF samples from the same in-place entity, no reconstructed
             // animation in post. Preserve the full real signed multi-turn angle.
             foreach(double v in new[]{0d,45,90,180,270,360,450,360,270,180,90,0,-90,-180,-270,-360,-450})

@@ -36,7 +36,7 @@ internal sealed partial class MainWindow
         homeCue?.SetHint(MotionLook.Off,null);
         homeCue=null;
         cockpitCeremony?.Clear();
-        stageAtmosphere?.FinishTransition();
+        stageAtmosphere?.FinishTransition();stageAtmosphere?.ClearDrive();
         gauge?.ClearMotionDetail();
         gauge?.FinishWheelReveal();
         road?.ClearMotion();
@@ -228,28 +228,32 @@ internal sealed partial class MainWindow
     // no profile changes, no hardware needed to judge the assembly.
     private void ShowWheelMotionPreview(Window owner)
     {
-        var dialog=Dialog("方向盘动效预览",562,530);
+        var dialog=Dialog("方向盘动效预览",920,650);
         dialog.Owner=owner;
         var body=(Canvas)dialog.Content;
-        Add(body,Text("模拟校准成功  /  不连接设备、不输出",14,colors.Muted),24,58,514,26);
+        Add(body,Text("模拟校准成功  /  不连接设备、不输出",14,colors.Muted),24,58,872,26);
+        var studyStage=new PitLaneAtmosphere(colors);
+        Add(body,studyStage,24,88,872,478);
+        studyStage.Show(0,false);
         var sample=new Gauge(colors){Range=900,Angle=0,IsHitTestVisible=false};
-        Add(body,sample,91,88,380,380);
+        Add(body,sample,250,117,420,420);
         var stopped=new Telemetry("模拟预览");
         int epoch=0;
         void Replay()
         {
             if(!CanAnimateInterface(dialog))return;
             long now=Stopwatch.GetTimestamp();
+            studyStage.Show(0,false);studyStage.Show(2,true);
             sample.ShowWheel(stopped with{Running=true,Stage=3,CenterEpoch=epoch},false,true,true,now);
             sample.ShowWheel(stopped with{Running=true,Stage=4,CenterEpoch=++epoch,Angle=0},true,true,true,now);
         }
         bool played=false;
         dialog.ContentRendered+=(_,_)=>{if(!played){played=true;Replay();}};
-        dialog.Deactivated+=(_,_)=>sample.FinishWheelReveal();
-        dialog.Closed+=(_,_)=>sample.FinishWheelReveal();
-        PitAction(body,"重播",Replay,24,478,124,36);
-        PitAction(body,"返回",dialog.Close,438,478,100,36);
-        Add(body,Text("保留原轮身 · 动效结束完全显形",12,colors.Muted),164,485,268,24);
+        dialog.Deactivated+=(_,_)=>{sample.FinishWheelReveal();studyStage.FinishTransition();};
+        dialog.Closed+=(_,_)=>{sample.FinishWheelReveal();studyStage.FinishTransition();};
+        PitAction(body,"重播",Replay,24,596,124,36);
+        PitAction(body,"返回",dialog.Close,796,596,100,36);
+        Add(body,Text("保留原轮身 · 动效结束完全显形",12,colors.Muted),164,603,600,24);
         dialog.ShowDialog();
     }
 

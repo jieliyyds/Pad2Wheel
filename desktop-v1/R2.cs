@@ -266,7 +266,7 @@ internal sealed class Gauge : FrameworkElement
     private void PlayWheelReveal()
     {
         FinishWheelReveal();int generation=++clockGeneration;revealStarts++;
-        var clock=new DoubleAnimation(0,1,TimeSpan.FromMilliseconds(880)){FillBehavior=FillBehavior.Stop};
+        var clock=new DoubleAnimation(0,1,TimeSpan.FromMilliseconds(1200)){FillBehavior=FillBehavior.Stop};
         clock.Completed+=(_,_)=>{if(generation==clockGeneration)FinishWheelReveal();};
         BeginAnimation(RevealPhaseProperty,clock,HandoffBehavior.SnapshotAndReplace);
     }
@@ -452,7 +452,7 @@ internal sealed class Gauge : FrameworkElement
         {
             double phase=RevealPhase;
             // Only a successful calibration authorizes this one entity. Its
-            // existing 880ms finite assembly starts with the actual wheel's
+            // 1200ms cinematic assembly starts with the actual wheel's
             // alpha-mask particles. Keep the opaque wheel exactly as shipped
             // after a short late crossfade, never interpolate its raw pose.
             double alpha=phase>=1?1:Math.Clamp((phase-.32)/.48,0,1);
