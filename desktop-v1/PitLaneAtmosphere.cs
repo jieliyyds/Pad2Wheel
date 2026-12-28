@@ -10,6 +10,7 @@ namespace G7Pro;
 // rising presentation milestone. Downward/loss/disable paths are immediate.
 internal sealed class PitLaneAtmosphere : FrameworkElement
 {
+    internal const double LightRailY=57,LightRailSoftWidth=4;
     private readonly Colorset colors;
     private readonly Color panel, recess, ink, muted, accent;
     private readonly Pen glint,glintHalo;
@@ -166,8 +167,8 @@ internal sealed class PitLaneAtmosphere : FrameworkElement
                 (.48,Alpha(ink,light?(byte)48:(byte)61)),(.82,Alpha(ink,light?(byte)24:(byte)18)),(1,Alpha(ink,0)));
             var beamSoft=Linear(new Point(0,.5),new Point(1,.5),
                 (0,Alpha(ink,0)),(.5,Alpha(ink,light?(byte)10:(byte)12)),(1,Alpha(ink,0)));
-            d.DrawLine(Stroke(beamSoft,9),P(.08,top+8),P(.92,top+8));
-            d.DrawLine(Stroke(beam,1.15),P(.08,top+8),P(.92,top+8));
+            d.DrawLine(Stroke(beamSoft,LightRailSoftWidth),P(.08,LightRailY),P(.92,LightRailY));
+            d.DrawLine(Stroke(beam,1.15),P(.08,LightRailY),P(.92,LightRailY));
             d.DrawEllipse(Radial(ink,light?(byte)13:(byte)17,.32),null,P(.5,top+22),w*.45,81);
 
             // Architectural side recesses and their thin trim. They stop

@@ -99,6 +99,13 @@ internal static partial class Verification
                         element.TransformToAncestor(ancestor).TransformBounds(new Rect(element.RenderSize));
                     Rect dial=Bounds(g,layoutStage), digits=Bounds(number,layoutStage),
                         hint=Bounds(caption,layoutStage), card=Bounds(layoutStatus,layoutStage);
+                    var atmosphere=layoutStage.Children.OfType<PitLaneAtmosphere>().Single();
+                    var header=layoutStage.Children.OfType<TextBlock>().Single(t=>t.Text=="转向检查");
+                    Rect field=Bounds(atmosphere,layoutStage),heading=Bounds(header,layoutStage);
+                    double railCoreTop=field.Top+PitLaneAtmosphere.LightRailY-.575;
+                    double railSoftBottom=field.Top+PitLaneAtmosphere.LightRailY+PitLaneAtmosphere.LightRailSoftWidth/2;
+                    Require(railCoreTop>=heading.Bottom-.01&&railSoftBottom<hint.Top,
+                        "fixed optical rail is below section header and clear of actual numeric caption");
                     double center=dial.Top+dial.Height/2;
                     double outer=dial.Height*PitMetrics.DialOuterRadius/PitMetrics.DialNative;
                     double wheelRadius=PitMetrics.WheelInkRadius(dial.Height);
