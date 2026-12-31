@@ -1,7 +1,7 @@
 name: Build isolated Vader5 native-input mini diagnostic
 on:
   push:
-    branches: ['lab/vader5-native-mini', 'lab/vader5-native-preflight-internal-20261231', 'lab/vader5-native-read-verified-internal-20261231']
+    branches: ['lab/vader5-native-mini', 'lab/vader5-native-preflight-internal-20261231', 'lab/vader5-native-read-verified-internal-20261231', 'lab/vader5-native-v4-player-20261231']
 permissions:
   contents: read
 jobs:
@@ -45,7 +45,7 @@ jobs:
             selftest='PASS policy/decoder groups incl. service-state classification and Win32 open-error reporting; native Windows no-device gate and actual UI start/auto-report smoke; exact three read query types; architecture, identity, CRC, tail-zero, topology, analog, static gravity, gap, phase duration and held-drop evidence; modern compact/padded ACK checksum gates'
           } | ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath artifacts/source-identity.json
       - name: Upload exact tested standalone diagnostic
-        if: github.ref_name == 'lab/vader5-native-mini'
+        if: github.ref_name == 'lab/vader5-native-mini' || github.ref_name == 'lab/vader5-native-v4-player-20261231'
         uses: actions/upload-artifact@v4
         with:
           name: Vader5-Native-Diagnostic-mini-candidate
