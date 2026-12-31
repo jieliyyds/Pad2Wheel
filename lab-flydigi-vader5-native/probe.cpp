@@ -191,14 +191,30 @@ static Architecture DecodeArchitecture(const Report&r,const IdentityInfo& m){
  return Architecture::Unknown;
 }
 struct ReportStatus {bool valid{},controller{},raw{},permission{},occupied{};};
-static ReportStatus DecodeStatus(const Report&r){if(!Ack(r,ReadCmd::Status))return {};for(size_t i=6;i<=10;++i)if(r[i]>1)return {};return {true,r[6]!=0,r[7]!=0,r[10]!=0,std::any_of(r.begin()+11,r.begin()+31,[](unsigned x){return x!=0;})};}
+static ReportStatus DecodeStatus(const Report&r,bool modern=false){
+ if(!Ack(r,ReadCmd::Status))return {};for(size_t i=6;i<=10;++i)if(r[i]>1)return {};
+ // Stock GPA6 7.2.2.8 uses claimed,0,0,0,third_party and 0 padding.
+ // It does not report raw enabled or a claim owner's name.
+ // Never interpret the reserved raw bit as disabled in modern firmware.
+ if(modern){
+  if(r[7]||r[8]||r[9]||std::any_of(r.begin()+11,r.begin()+31,[](unsigned x){return x!=0;}))return {};
+  return {true,false,false,r[10]!=0,r[6]!=0};
+ }
+ // Legacy 7.1.5.4 reports XInput/raw/keyboard/mouse/permission and owner text.
+ return {true,r[6]!=0,r[7]!=0,r[10]!=0,std::any_of(r.begin()+11,r.begin()+31,[](unsigned x){return x!=0;})};
+}
 static bool Checksum(const Report&r){unsigned x=0;for(size_t i=3;i<=31;++i)x+=r[i];return (x&255)==r[32];}
 static bool TailZero(const Report&r){return std::all_of(r.begin()+8,r.begin()+33,[](unsigned x){return x==0;});}
 struct Sample{Six motion{};unsigned lt{},rt{},buttons{},paddles{};};
 static Sample DecodeState(const Report&r){
  return {{{S16(r[18],r[19]),S16(r[20],r[21]),S16(r[22],r[23]),S16(r[24],r[25]),S16(r[26],r[27]),S16(r[28],r[29])}},r[16],r[17],(unsigned)(r[12]|r[13]<<8|r[14]<<16|((unsigned)r[15]<<24)),0};
 }
-static bool ValidFrame(const Report&r,bool strict){return !TailZero(r)&&(!strict||Checksum(r))&&!std::all_of(r.begin()+18,r.begin()+30,[](unsigned n){return n==0;});}
+enum Quality : unsigned { BadChecksum=1, ZeroTail=2, ZeroMotion=4 };
+static unsigned FrameQuality(const Report&r,bool strict){
+ return (strict&&!Checksum(r)?BadChecksum:0u)|(TailZero(r)?ZeroTail:0u)|
+        (std::all_of(r.begin()+18,r.begin()+30,[](unsigned n){return n==0;})?ZeroMotion:0u);
+}
+static bool ValidFrame(const Report&r,bool strict){return FrameQuality(r,strict)==0;}
 static bool ZeroSix(const Six& v){return std::all_of(v.begin(),v.end(),[](int x){return x==0;});}
 static bool NonzeroGyro(const Six& v){return v[0]||v[1]||v[2];}
 struct FreezeWatch{
@@ -269,20 +285,25 @@ static bool Query(HANDLE h,const Identity&id,ReadCmd cmd,unsigned& attempts,unsi
  return Fail(L"QueryTimeout_NoRetry");
 }
 struct Phase{const wchar_t* name;const wchar_t* hint;DWORD ms;};
-static constexpr std::array<Phase,13> phases={{
- {L"静止",L"摆正手柄，松开所有按键、扳机；保持静止",8000},
- {L"右转",L"像握方向盘一样向右缓慢转60°，停住",7000},
- {L"回中",L"缓慢回正",3000},
- {L"左转",L"像握方向盘一样向左缓慢转60°，停住",7000},
- {L"倾斜",L"回正、前倾、后仰，各45°，最后回正",8000},
- {L"水平转",L"手柄面朝上，再水平左右旋转各45°，回正",8000},
- {L"LT",L"静止，慢慢压左扳机到半程、到底、完全松开",8000},
- {L"RT",L"静止，慢慢压右扳机到半程、到底、完全松开",8000},
- {L"双扳机",L"同时压左右扳机至半程保持2秒，一起松开",8000},
- {L"按键",L"依次按下并松开 A、B、X、Y 和方向键",8000},
- {L"长按A",L"按住 A 不松手，直到下一步开始！",15000},
- {L"静置",L"松开所有键，保持静止，不动摇杆和扳机",14000},
- {L"后段复测",L"左右再转一下，各压放一次两个扳机",8000}
+// Independent 90-degree references followed by held-out 450-degree trials.
+// Physical marks help users count a full revolution; these remain human estimates.
+static constexpr std::array<Phase,16> phases={{
+ {L"静止",L"手柄竖直朝向自己，像握方向盘。放稳不动，松开按键。",8000},
+ {L"右90",L"向右转四分之一圈（90°），停在右侧，不回正。",5000},
+ {L"右90回中",L"沿原路慢慢向左转四分之一圈，回到起点并停住。",5000},
+ {L"左90",L"向左转四分之一圈（90°），停在左侧，不回正。",5000},
+ {L"左90回中",L"沿原路向右转四分之一圈，回到起点并停住。",5000},
+ {L"右450",L"向右转完整一圈，再转四分之一圈（450°），停住。",8000},
+ {L"右450回中",L"沿原路向左转一整圈加四分之一圈，回到起点并停住。",8000},
+ {L"左450",L"向左转完整一圈，再转四分之一圈（450°），停住。",8000},
+ {L"左450回中",L"沿原路向右转一整圈加四分之一圈，回到起点并停住。",8000},
+ {L"姿态",L"回正后，前倾、后仰，再将手柄面朝上左右转，最后回正。",8000},
+ {L"LT",L"手柄静止，只压左扳机：半程、到底、完全松开。",6000},
+ {L"RT",L"手柄静止，只压右扳机：半程、到底、完全松开。",6000},
+ {L"双扳机",L"左右扳机一起压到半程，保持2秒，一起松开。",6000},
+ {L"按键",L"按下再松开A、X，再按住A，直到下一步开始。",12000},
+ {L"静置",L"松开所有键，保持起点静止，不动摇杆和扳机。",10000},
+ {L"后段复测",L"左右再转一下，各压放一次两个扳机，结束时回正。",8000}
 }};
 struct StreamStats{
  unsigned malformed{},checksumBad{},tailZero{},zeroSix{},crcZeroMatched{},suspectDrops{},holdSeen{},holdRecovered{},phantomRt{},valid{};
@@ -290,31 +311,106 @@ struct StreamStats{
  bool Gap(ULONGLONG now){if(!last)return false;maxGap=std::max(maxGap,now-last);return now-last>250;}
  void Hold(bool held,ULONGLONG now){if(held){++holdSeen;if(!wasHold)holdStart=now;holdLongest=std::max(holdLongest,now-holdStart);if(dropPending&&now-holdGap<=100)++holdRecovered;dropPending=false;}else if(wasHold&&!dropPending){++suspectDrops;dropPending=true;holdGap=now;}wasHold=held;}
 };
-static bool Capture(HANDLE h,const Identity&id,size_t index,PhaseStats& stat,FreezeWatch& watch,StreamStats& all,bool strict){
+// Per-host-receipt evidence, never a claim of device sample time. Only decoded
+// state data is written. No full HID descriptors, serials, IDs or control replies.
+struct FrameJournal {
+ Handle file;
+ std::wstring name;
+ std::string buffer;
+ LARGE_INTEGER origin{},frequency{};
+ unsigned rows{};
+ unsigned long long totalBytes{};
+ bool writeFailed{};
+ long long lastTicks{-1};
+ static constexpr unsigned MaxRows=240000;
+ static constexpr unsigned long long MaxBytes=32ull*1024*1024;
+ bool Flush(){
+  if(writeFailed)return false;if(buffer.empty())return true;DWORD written=0;
+  if(!file||!WriteFile(file.value,buffer.data(),(DWORD)buffer.size(),&written,nullptr)||written!=buffer.size()){
+   writeFailed=true;return false;
+  }
+  totalBytes+=written;buffer.clear();return true;
+ }
+ bool Append(const std::string& line){
+  if(writeFailed||totalBytes+buffer.size()+line.size()>MaxBytes){writeFailed=true;return false;}
+  buffer+=line;return buffer.size()<16384||Flush();
+ }
+ bool Open(unsigned fw,unsigned receiver,unsigned connection,bool strict){
+  if(!QueryPerformanceFrequency(&frequency)||frequency.QuadPart<=0||!QueryPerformanceCounter(&origin))return false;
+  wchar_t path[32768]{};DWORD n=GetModuleFileNameW(nullptr,path,(DWORD)std::size(path));
+  if(n==0||n>=std::size(path))return false;std::wstring base(path,n);auto p=base.find_last_of(L'\\');if(p==std::wstring::npos)return false;base.resize(p+1);
+  SYSTEMTIME t{};GetLocalTime(&t);wchar_t stem[96]{};
+  swprintf_s(stem,L"Vader5-Report-%04u%02u%02u-%02u%02u%02u-%03u-frames.txt",t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute,t.wSecond,t.wMilliseconds);
+  name=stem;file.value=CreateFileW((base+name).c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+  if(!file){name.clear();return false;}
+  std::ostringstream x;
+  x<<"# P2W Vader5 Native Reference v1; positive phase angles are right; target endpoints are instructed not observed\r\n";
+  x<<"# fw_bcd="<<std::hex<<fw<<";receiver_fw_bcd="<<receiver<<std::dec<<";connection="<<connection<<";strict_checksum="<<(strict?1:0)<<";qpc_hz="<<frequency.QuadPart<<"\r\n";
+  x<<"# qpc_ticks is elapsed host arrival time; no device sample clock; quality bitmask 1=bad checksum(modern only),2=zero tail,4=zero sixaxis; frame,begin,end,malformed,other\r\n";
+  x<<"event,phase,qpc_ticks,host_us,len,quality,g17,g19,g21,a23,a25,a27,lt,rt,counter29,flags30,crc31,checksum_match,frozen_nonzero,gyro_unchanged,buttons\r\n";
+  return Append(x.str())&&Flush();
+ }
+ bool Stamp(long long& ticks,long long& us){
+  LARGE_INTEGER current{};if(!QueryPerformanceCounter(&current))return false;
+  ticks=current.QuadPart-origin.QuadPart;if(ticks<0||ticks<lastTicks)return false;
+  lastTicks=ticks;us=(long long)((long double)ticks*1000000.0L/frequency.QuadPart);return true;
+ }
+ bool Marker(const char* event,size_t phase,DWORD length=0){
+  long long ticks=0,us=0;if(rows++>=MaxRows||!Stamp(ticks,us))return false;
+  std::ostringstream x;x<<event<<','<<phase<<','<<ticks<<','<<us<<','<<length<<",,,,,,,,,,,,,,,,\r\n";
+  return Append(x.str())&&Flush();
+ }
+ bool State(size_t phase,DWORD n,const Report&r,const Sample&s,unsigned quality,bool stale,bool gyroSame){
+  long long ticks=0,us=0;if(rows++>=MaxRows||!Stamp(ticks,us))return false;
+  std::ostringstream x;x<<"frame,"<<phase<<','<<ticks<<','<<us<<','<<n<<','<<quality;
+  for(auto a:s.motion)x<<','<<a;
+  x<<','<<s.lt<<','<<s.rt<<','<<(unsigned)r[30]<<','<<(unsigned)r[31]<<','<<(unsigned)r[32]<<','<<(Checksum(r)?1:0)<<','<<(stale?1:0)<<','<<(gyroSame?1:0)<<','<<s.buttons<<"\r\n";
+  return Append(x.str());
+ }
+ bool Finish(const std::wstring& summary){
+  if(!file||writeFailed)return false;
+  int chars=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,summary.data(),(int)summary.size(),nullptr,0,nullptr,nullptr);
+  if(chars<=0)return false;std::string utf8((size_t)chars,'\0');
+  if(WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,summary.data(),(int)summary.size(),utf8.data(),chars,nullptr,nullptr)!=chars)return false;
+  return Append("# SUMMARY_BEGIN\r\n")&&Append(utf8)&&Append("\r\n# SUMMARY_END\r\n")&&Flush()&&FlushFileBuffers(file.value);
+ }
+ ~FrameJournal(){if(file)Flush();}
+};
+static bool Capture(HANDLE h,const Identity&id,size_t index,PhaseStats& stat,FreezeWatch& watch,StreamStats& all,bool strict,FrameJournal& journal){
  // Continuous read: no potentially slow PnP re-enumeration between phases. The open exclusive handle cannot retarget; device change notifications cancel.
  if(Cancelled())return Fail(L"CancelledOrTargetChanged");const auto&p=phases[index];auto begin=GetTickCount64(),lastUi=begin-1000;
+ if(!journal.Marker("begin",index))return Fail(L"FrameJournalStartFailed");
  while(GetTickCount64()-begin<p.ms){
   auto now=GetTickCount64();if(now-lastUi>=800){lastUi=now;auto left=p.ms-(std::min<ULONGLONG>)(p.ms,now-begin);Status(L"步骤 "+std::to_wstring(index+1)+L"/"+std::to_wstring(phases.size())+L" · "+std::to_wstring((left+999)/1000)+L"秒\r\n"+p.hint);}
   if(Cancelled())return Fail(L"CancelledOrTargetChanged");
   Report r{};DWORD n{};auto io=Transfer(h,r,false,id.layout.input,20,n);now=GetTickCount64();stat.elapsed=now-begin;
-  if(all.Gap(now))return Fail(L"ValidFrameGapOver250ms_NoReacquire");
-  if(io==Io::Timeout){if(!all.last&&now-begin>=250)return Fail(L"NoValidFrame");continue;}
+  const bool gap=all.Gap(now);
+  if(io==Io::Timeout){if(gap||(!all.last&&now-begin>=250))return Fail(L"ValidFrameGapOver250ms_NoReacquire");continue;}
   if(io!=Io::Complete)return Fail(L"StateReadError");
-  auto kind=Classify(r,n);if(kind==Packet::Malformed){++all.malformed;continue;}
-  if(kind==Packet::Reply)return Fail(L"UnexpectedControlReplyDuringTest");if(kind!=Packet::State)continue;
+  auto kind=Classify(r,n);if(kind==Packet::Malformed){++all.malformed;if(!journal.Marker("malformed",index,n))return Fail(L"FrameJournalWriteFailed");if(gap)return Fail(L"ValidFrameGapOver250ms_NoReacquire");continue;}
+  if(kind==Packet::Reply)return Fail(L"UnexpectedControlReplyDuringTest");
+  if(kind!=Packet::State){if(!journal.Marker("other",index,n))return Fail(L"FrameJournalWriteFailed");if(gap)return Fail(L"ValidFrameGapOver250ms_NoReacquire");continue;}
   if(!Checksum(r))++all.checksumBad;else if(r[32]==0&&!TailZero(r))++all.crcZeroMatched;if(TailZero(r))++all.tailZero;
   auto s=DecodeState(r);if(ZeroSix(s.motion))++all.zeroSix;
-  if(!ValidFrame(r,strict))continue;
-  all.last=now;++all.valid;bool stale=watch.Add(s.motion,now);stat.Add(s,stale,watch.gyroUnchanged);
-  if(index!=0&&index!=11&&index!=10){all.dropPending=false;all.wasHold=false;}
-  if(index==0||index==11){if(s.rt>8)++all.phantomRt;}
-  if(index==10){
+  auto quality=FrameQuality(r,strict);
+  bool stale=false,gyroSame=false;
+  if(!quality&&!gap){stale=watch.Add(s.motion,now);gyroSame=watch.gyroUnchanged;}
+  // Preserve rejected frames, duplicate values and raw counter/status bytes;
+  // invalid frames do not refresh valid-frame timing or motion statistics.
+  if(!journal.State(index,n,r,s,quality,stale,gyroSame))return Fail(L"FrameJournalWriteFailed");
+  if(gap)return Fail(L"ValidFrameGapOver250ms_NoReacquire");
+  if(quality)continue;
+  all.last=now;++all.valid;stat.Add(s,stale,gyroSame);
+  if(index!=13){all.dropPending=false;all.wasHold=false;}
+  if(index==0||index==14){if(s.rt>8)++all.phantomRt;}
+  if(index==13){
    bool held=(s.buttons&0x10)!=0; // body[11] bit4 A
    all.Hold(held,now);
   }
   if(stat.n>p.ms*20)return Fail(L"StateFlood");
  }
  stat.elapsed=GetTickCount64()-begin;
+ if(!journal.Marker("end",index))return Fail(L"FrameJournalEndFailed");
  return stat.n>=8||Fail(L"InsufficientValidFrames");
 }
 static void PhaseLine(std::wostringstream& log,const Phase& p,const PhaseStats& s){
@@ -325,15 +421,21 @@ static void PhaseLine(std::wostringstream& log,const Phase& p,const PhaseStats& 
     log<<L"  gyro正向计数="<<s.positive[0]<<L"/"<<s.positive[1]<<L"/"<<s.positive[2]<<L"；负向="<<s.negative[0]<<L"/"<<s.negative[1]<<L"/"<<s.negative[2]<<L"\r\n";
     if(s.n)log<<L"  LT="<<s.lt.low<<L".."<<s.lt.high<<L"（不同中间值="<<s.lt.mid<<L"；按后松开="<<(s.lt.releaseAfterPress?L"是":L"否")<<L"）；RT="<<s.rt.low<<L".."<<s.rt.high<<L"（不同中间值="<<s.rt.mid<<L"；按后松开="<<(s.rt.releaseAfterPress?L"是":L"否")<<L"）；同时压="<<s.both<<L"；同时中间值="<<s.bothMid<<L"；按钮掩码="<<Hex(s.seenButtons,5)<<L"；按钮变化="<<s.buttonChanges<<L"\r\n";
 }
-static void ReportDone(std::wostringstream& log){auto p=new std::wstring(log.str());if(!PostMessageW(mainWindow,MSG_DONE,0,(LPARAM)p))delete p;}
+struct CompletedReport {std::wstring summary; bool journalSaved{};};
+static void ReportDone(std::wostringstream& log,bool saved=false){auto p=new CompletedReport{log.str(),saved};if(!PostMessageW(mainWindow,MSG_DONE,0,(LPARAM)p))delete p;}
 
 static void Run(){
- lastError.clear();unsigned attempts=0,sent=0;StreamStats all{};std::wostringstream log;
- log<<L"Pad2Wheel • 黑武士5 Pro 原生输入独立诊断（内部候选）\r\n不修改配置、接管、驱动、配对、固件或输出。最多三个不同的只读查询，各一次；无维持会话操作。\r\n报告仅采集汇总、型号与固件，不含设备路径、MAC、序列号及原始帧。\r\n";
+ lastError.clear();unsigned attempts=0,sent=0;StreamStats all{};std::wostringstream log;FrameJournal journal;
+ log<<L"Pad2Wheel • 黑武士5 Pro 原生输入独立诊断（内部候选）\r\n不修改配置、接管、驱动、配对、固件或输出。最多三个不同的只读查询，各一次；无维持会话操作。\r\n报告包含型号、固件及候选六轴参考；若已获得原生流，逐帧CSV及摘要保存在同一个文本报告（仅六轴/扳机/按键/计数/状态/校验与主机接收时间，不含设备路径、MAC、序列号及控制回复）。\r\n";
  auto done=[&](const wchar_t* why){
   log<<L"\r\n有效帧="<<all.valid<<L"；异常头="<<all.malformed<<L"；校验不匹配="<<all.checksumBad<<L"；累加校验末字节0且匹配（真实线长无法确定）="<<all.crcZeroMatched<<L"；尾清零="<<all.tailZero<<L"；全零六轴="<<all.zeroSix<<L"；观察到的最长有效帧间隔ms="<<all.maxGap<<L"\r\n静置RT>8帧="<<all.phantomRt<<L"；长按A有效按住帧="<<all.holdSeen<<L"；最长连续按住ms="<<all.holdLongest<<L"；观察到松开变化="<<all.suspectDrops<<L"；100ms内重新按下="<<all.holdRecovered<<L"（玩家实际动作未知，仅作为疑似误释放）\r\n";
+  if(!journal.name.empty())log<<L"完整报告文件="<<journal.name<<L"；逐帧记录行="<<journal.rows<<L"\r\n";
+  else log<<L"未生成逐帧区（未进入捕获阶段或无法创建文件）。\r\n";
   log<<why<<L"\r\n";if(!lastError.empty())log<<L"原因="<<lastError<<L"\r\n";
-  log<<L"查询尝试="<<attempts<<L"/3；本结果不是游戏适配或正式支持证明。\r\n";ReportDone(log);
+  log<<L"查询尝试="<<attempts<<L"/3；本结果不是游戏适配或正式支持证明。\r\n";
+  bool complete=!journal.name.empty()&&journal.Finish(log.str());
+  if(!journal.name.empty()&&!complete)log<<L"完整报告写入可能不完整；程序将另存摘要。不需重测。请把两个报告都发给开发者。\r\n";
+  ReportDone(log,complete);
  };
  Handle lock(CreateMutexW(nullptr,FALSE,L"Global\\OpenBot.G7ProWheelM1.Control"));
  if(!lock){done(L"无法核实其他方向盘程序状态，未查询。");return;}
@@ -365,27 +467,29 @@ static void Run(){
  if(strict)log<<L"07版本三元组="<<U16(arch[6],arch[7])<<L"/"<<U16(arch[8],arch[9])<<L"/"<<U16(arch[10],arch[11])<<L"\r\n";
  if(!Query(h.value,id,ReadCmd::Status,attempts,sent,status)){done(L"现有报告状态无法确定，停止。");return;}
  if(strict&&!ModernAckChecksum(status,ReadCmd::Status)){done(L"现代状态回复累加校验未核实，停止。");return;}
- auto st=DecodeStatus(status);
+ auto st=DecodeStatus(status,strict);
  if(!st.valid){done(L"状态格式未验证；不推断接管。");return;}
- log<<L"普通控制报告="<<st.controller<<L"；raw="<<st.raw<<L"；第三方许可="<<st.permission<<L"；接管标记非空="<<st.occupied<<L"\r\n";
+ if(strict)log<<L"现代状态claimed="<<st.occupied<<L"；第三方许可="<<st.permission<<L"；raw开关及owner名称不在此回复中。\r\n";
+ else log<<L"旧协议普通控制报告="<<st.controller<<L"；raw="<<st.raw<<L"；第三方许可="<<st.permission<<L"；接管标记非空="<<st.occupied<<L"\r\n";
  if(st.occupied){done(L"已有接管者，停止，不争抢。");return;}
  unsigned post=0;if(!Observe(h.value,id,2000,post)){done(L"查询后被动观察异常。");return;}
  log<<L"查询后2秒可见EF格式帧="<<post<<L"\r\n";
- if(!post||!st.raw){done(L"既有原生流未确认。可能需会话启动；本工具未尝试，不要求改变设置。");return;}
+ if(!post||(!strict&&!st.raw)){done(L"既有原生流未确认；只读方式不能启动流。可能需单独授权的第三方临时原生会话，本工具未尝试，也未要求改变设置；请把报告送开发者，不需重复测试。");return;}
+ if(!journal.Open(m.fw,m.receiverFw,m.connection,strict)){done(L"无法创建完整报告，未开始动作。");return;}
  std::array<PhaseStats,phases.size()> stats{};FreezeWatch watch{};
  all.last=GetTickCount64();
- for(size_t i=0;i<phases.size();++i){bool ok=Capture(h.value,id,i,stats[i],watch,all,strict);PhaseLine(log,phases[i],stats[i]);if(!ok){done(L"已保留已有阶段的汇总；连接、时间或数据证据不完整，停止。");return;}}
- auto changed=ChangingFields({&stats[1],&stats[3],&stats[4],&stats[5]});
- bool gravity=stats[0].n&&stats[0].gravityNear>=stats[0].n*4/5&&stats[11].gravityNear>=stats[11].n*4/5;
- bool motion=gravity&&DirectionEvidence(stats[1],stats[3])&&PoseEvidence(stats[4])&&changed[0]==3&&changed[1]==3&&!watch.frozen;
- bool lt=stats[6].lt.Analog()&&stats[6].rt.high<=8,rt=stats[7].rt.Analog()&&stats[7].lt.high<=8;
- bool both=stats[8].bothMid>=3&&stats[8].lt.last<=8&&stats[8].rt.last<=8;
- bool keys=(stats[9].seenButtons&0x90)==0x90&&stats[9].buttonChanges>=4&&all.holdLongest>=10000&&stats[10].n&&all.holdSeen>=stats[10].n*7/10;
- bool late=stats[12].lt.high>8&&stats[12].rt.high>8&&(stats[12].Span(0)>20||stats[12].Span(1)>20||stats[12].Span(2)>20);
+ for(size_t i=0;i<phases.size();++i){bool ok=Capture(h.value,id,i,stats[i],watch,all,strict,journal);PhaseLine(log,phases[i],stats[i]);if(!ok){done(L"已保留已有阶段的汇总及逐帧数据；连接、时间或数据证据不完整，停止。");return;}}
+ auto changed=ChangingFields({&stats[1],&stats[3],&stats[5],&stats[7],&stats[9]});
+ bool gravity=stats[0].n&&stats[0].gravityNear>=stats[0].n*4/5&&stats[14].gravityNear>=stats[14].n*4/5;
+ bool motion=gravity&&DirectionEvidence(stats[1],stats[3])&&DirectionEvidence(stats[5],stats[7])&&PoseEvidence(stats[9])&&changed[0]==3&&changed[1]==3&&!watch.frozen;
+ bool lt=stats[10].lt.Analog()&&stats[10].rt.high<=8,rt=stats[11].rt.Analog()&&stats[11].lt.high<=8;
+ bool both=stats[12].bothMid>=3&&stats[12].lt.last<=8&&stats[12].rt.last<=8;
+ bool keys=(stats[13].seenButtons&0x90)==0x90&&stats[13].buttonChanges>=4&&all.holdLongest>=6500&&stats[13].n&&all.holdSeen>=stats[13].n/2;
+ bool late=stats[15].lt.high>8&&stats[15].rt.high>8&&(stats[15].Span(0)>20||stats[15].Span(1)>20||stats[15].Span(2)>20);
  bool clean=all.tailZero==0&&all.zeroSix==0&&all.malformed==0&&(!strict||all.checksumBad==0)&&all.suspectDrops==0&&all.holdRecovered==0&&all.phantomRt==0;
  log<<L"静止重力="<<gravity<<L"；左右/姿态/六字段变化="<<motion<<L"；LT独立="<<lt<<L"；RT独立="<<rt<<L"；双扳机="<<both<<L"；按键="<<keys<<L"；后段复测="<<late<<L"；异常未见="<<clean<<L"\r\n";
  log<<L"现代Win32固定33字节只能检查完整填充缓冲区的8位累加校验，不能证明线上真实31/32长度。旧版本不把累加校验缺失当错误。主机时间不是硬件延迟；原始六轴符号/量纲待确认；模拟中间值不是全物理线性验证。\r\n";
- done(motion&&lt&&rt&&both&&keys&&late&&clean?L"本轮候选输入证据完整，仍须开发者复核，未验证正式适配。":L"本轮有异常或部分证据不足，交开发者核查。");
+ done(motion&&lt&&rt&&both&&keys&&late&&clean?L"已采集候选原生数据及90/450动作参考；角度、圈数和游戏仍未核实，请发送报告。":L"本轮有异常或部分证据不足，交开发者核查。");
 }
 
 static int SelfTest(){
@@ -414,7 +518,7 @@ static int SelfTest(){
  PhaseStats stat;Sample s0{},s1{};s0.motion={0,0,0,0,0,4096};s1.motion={0,0,0,0,0,0};stat.Add(s0,false);stat.Add(s1,false);if(stat.gravityNear!=1||stat.zeros!=1)return 19;
  StreamStats stream;stream.last=60000;if(stream.Gap(60250)||!stream.Gap(60251)||!stream.Gap(61000)||stream.maxGap!=1000)return 20;
  FreezeWatch fw;Six zero{0,0,0,0,0,4096};if(fw.Add(zero,100)||fw.Add(zero,1000))return 21;
- DWORD duration=0;for(auto&p:phases)duration+=p.ms;if(duration<90000||duration>120000)return 22;
+ DWORD duration=0;for(auto&p:phases)duration+=p.ms;if(duration<90000||duration>120000||phases.size()!=16)return 22;
  StreamStats held;held.Hold(true,100);held.Hold(false,120);held.Hold(false,121);held.Hold(true,130);held.Hold(false,150);held.Hold(true,280);if(held.suspectDrops!=2||held.holdRecovered!=1||held.holdSeen!=3||held.holdLongest!=0)return 23;held.Hold(true,10280);if(held.holdLongest!=10000)return 24;
  
  Report ack=Request(ReadCmd::Architecture);ack[4]=1;ack[6]=22;ack[8]=110;ack[10]=10;
@@ -424,6 +528,49 @@ static int SelfTest(){
  ack[20]=1;if(ModernAckChecksum(ack,ReadCmd::Architecture))return 27;
  id[31]=0;id[32]=0;ck=0;for(size_t i=3;i<31;++i)ck+=id[i];id[31]=ck&255;if(!ModernAckChecksum(id,ReadCmd::Identity))return 28;
  id[31]^=1;if(ModernAckChecksum(id,ReadCmd::Identity))return 29;
+ if(FrameQuality(r,true)!=BadChecksum||FrameQuality(r,false)!=0)return 30;
+ if((FrameQuality(z,true)&(ZeroTail|ZeroMotion))!=(ZeroTail|ZeroMotion))return 31;
+ Report modern=Request(ReadCmd::Status);modern[4]=1;modern[10]=1;
+ auto modernStatus=DecodeStatus(modern,true);
+ if(!modernStatus.valid||!modernStatus.permission||modernStatus.raw||modernStatus.occupied)return 32;
+ modern[6]=1;if(!DecodeStatus(modern,true).occupied)return 33;
+ modern[7]=1;if(DecodeStatus(modern,true).valid)return 34;
+ FrameJournal journal;if(!QueryPerformanceFrequency(&journal.frequency)||journal.frequency.QuadPart<=0||!QueryPerformanceCounter(&journal.origin))return 35;
+ long long tickA=0,usA=0,tickB=0,usB=0;
+ if(!journal.Stamp(tickA,usA)||!journal.Stamp(tickB,usB)||tickB<tickA||usB<usA)return 36;
+ // Public 7.1.4.0 measured examples from TJLawInOrbit/tux-invader;
+ // decoder regressions only, never loosen actual 7.1.5.4/7.2.2.8 firmware gate.
+ struct Fixture {Report report;Six axes;unsigned lt,rt,counter,flags;bool checksum;};
+ const Fixture examples[]={
+  {Report{0,0x5a,0xa5,0xef,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x10,0x00,0x00,0xff,0x00,0x84,0x00,0xfa,0xff,0x16,0x00,0x1b,0xff,0x4d,0x02,0x3f,0x10,0x00,0x00,0x49},Six{132,-6,22,-229,589,4159},255,0,0,0,true},
+  {Report{0,0x5a,0xa5,0xef,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x20,0x00,0x00,0x00,0xff,0xae,0xff,0x7b,0xff,0xd5,0xff,0x50,0xff,0x69,0x02,0xbb,0x0f,0x00,0x00,0x8d},Six{-82,-133,-43,-176,617,4027},0,255,0,0,true},
+  {Report{0,0x5a,0xa5,0xef,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x05,0x00,0x01,0x00,0xfd,0xff,0x48,0x00,0x13,0x00,0x18,0x10,0x00,0x00,0x74},Six{5,1,-3,72,19,4120},0,0,0,0,true},
+  {Report{0,0x5a,0xa5,0xef,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0xfe,0xff,0xff,0xff,0xfb,0xff,0xff,0xff,0x00,0x10,0x00,0x00,0xf2},Six{0,-2,-1,-5,-1,4096},0,0,0,0,true},
+  {Report{0,0x5a,0xa5,0xef,0xc4,0xff,0x00,0x00,0x10,0x00,0x1c,0x00,0x00,0x10,0x00,0x00,0xff,0x00,0x5e,0x00,0xf1,0xff,0x5b,0x00,0xf9,0xff,0x1e,0x06,0x13,0x0f,0x73,0x00,0x00},Six{94,-15,91,-7,1566,3859},255,0,115,0,false},
+  {Report{0,0x5a,0xa5,0xef,0xc4,0xff,0x00,0x00,0x10,0x00,0x1c,0x00,0x00,0x20,0x00,0x00,0x00,0xff,0x4e,0x00,0xf9,0xff,0xf3,0xff,0xec,0xff,0x6f,0x07,0x86,0x0f,0x89,0x00,0x00},Six{78,-7,-13,-20,1903,3974},0,255,137,0,false},
+  {Report{0,0x5a,0xa5,0xef,0x2c,0x00,0x3c,0x00,0x10,0x00,0xf4,0xff,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0xff,0xff,0x02,0x00,0xfd,0xff,0x0c,0x10,0xc3,0x00,0x00},Six{0,0,-1,2,-3,4108},0,0,195,0,false},
+  {Report{0,0x5a,0xa5,0xef,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x01,0x00,0x02,0x00,0xff,0xff,0x04,0x00,0x03,0x00,0x0d,0x10,0xe6,0x00,0x00},Six{1,2,-1,4,3,4109},0,0,230,0,false}
+ };
+ for(const auto& f:examples){
+  auto d=DecodeState(f.report);if(Classify(f.report,33)!=Packet::State||d.motion!=f.axes||d.lt!=f.lt||d.rt!=f.rt||f.report[30]!=f.counter||f.report[31]!=f.flags||Checksum(f.report)!=f.checksum||FrameQuality(f.report,false)!=0||ValidFrame(f.report,true)!=f.checksum)return 37;
+ }
+ // Real Windows file path and encoding: write a tiny synthetic report in the
+ // EXE directory and delete only this uniquely created test artifact.
+ {
+  FrameJournal output;if(!output.Open(0x7228,0x0485,1,true))return 38;
+  auto sampleReport=examples[0].report;
+  bool ok=output.Marker("begin",0)&&output.State(0,33,sampleReport,DecodeState(sampleReport),0,false,false)&&output.Marker("end",0)&&output.Finish(L"自检摘要");
+  wchar_t path[32768]{};DWORD pathN=GetModuleFileNameW(nullptr,path,(DWORD)std::size(path));
+  if(!pathN||pathN>=std::size(path))return 39;std::wstring full(path,pathN);auto slash=full.find_last_of(L'\\');if(slash==std::wstring::npos)return 39;full.resize(slash+1);full+=output.name;
+  CloseHandle(output.file.value);output.file.value=INVALID_HANDLE_VALUE;
+  char bytes[4096]{};DWORD read=0;{
+   Handle readback(CreateFileW(full.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr));
+   ok=ok&&readback&&ReadFile(readback.value,bytes,sizeof(bytes),&read,nullptr)&&read>0;
+  }
+  std::string stored(bytes,read);
+  ok=ok&&stored.find("frame,0,")!=std::string::npos&&stored.find(",132,-6,22,-229,589,4159,255,0,0,0,73,1,0,0,")!=std::string::npos&&stored.find("# SUMMARY_BEGIN")!=std::string::npos&&stored.find("# SUMMARY_END")!=std::string::npos;
+  bool removed=DeleteFileW(full.c_str())!=FALSE;if(!ok||!removed)return 40;
+ }
  lastError.clear();return 0;
 }
 static int NativeNoDevice(){Handle event(CreateEventW(nullptr,TRUE,FALSE,nullptr));if(!event)return 1;cancelEvent=event.value;HidD_GetHidGuid(&hidGuid);Identity candidate;bool ready=Gate(candidate);return !ready&&lastError==L"NoVaderReceiver37D7_2401"?0:2;}
@@ -444,8 +591,8 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
     case WM_CREATE:{mainWindow=hwnd;dpi=(int)GetDpiForWindow(hwnd);if(dpi<=0)dpi=96;
         font=CreateFontW(-D(17),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");
         headerFont=CreateFontW(-D(21),0,0,0,FW_BOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");
-        Ctrl(L"STATIC",L"黑武士5 Pro · 2.4G 原生输入验证",0,22,15,690,31,0,0,headerFont);
-        intro=Ctrl(L"STATIC",L"① 仅连接黑武士5 Pro原装接收器，使用日常原装2.4G XInput连接，不插 USB 线。\r\n② 保持手柄现有板载配置。退出空间站、Pad2Wheel、Steam和其他手柄工具；不要更改体感映射或升级固件。\r\n③ 点开始，按画面引导操作约2分钟。本工具不会改你的配置或启用 vJoy。",0,22,51,700,106);
+        Ctrl(L"STATIC",L"黑武士5 Pro · 2.4G 原生角度参考 V1",0,22,15,690,31,0,0,headerFont);
+        intro=Ctrl(L"STATIC",L"① 仅连接黑武士5 Pro原装接收器，使用日常原装2.4G XInput连接，不插 USB 线。\r\n② 保持手柄现有板载配置。退出空间站、Pad2Wheel、Steam和其他手柄工具；不要更改体感映射或升级固件。\r\n③ 先观察两秒并核实原生流，确认后按画面做90/450度参考、扳机等操作约2分钟。画个十字当作起点，转450要一整圈加四分之一圈。不会改设置或启用vJoy。",0,22,51,700,106);
         progress=Ctrl(L"STATIC",L"准备好后，点击开始检测。",0,22,170,700,70,0,0,headerFont);
         dataBox=Ctrl(L"EDIT",L"检测结束后，完整报告会出现在这里。",ES_MULTILINE|ES_READONLY|WS_VSCROLL|ES_AUTOVSCROLL,22,247,700,205,0,WS_EX_CLIENTEDGE);
         startButton=Ctrl(L"BUTTON",L"开始检测",BS_DEFPUSHBUTTON,22,467,160,42,1);
@@ -462,7 +609,7 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
             if(worker.joinable())worker.join();finalReport.clear();SetWindowTextW(dataBox,L"");
             if(!notification){SetWindowTextW(progress,L"无法订阅设备变更，已拒绝查询。");if(uiNoDeviceTest)PostQuitMessage(4);return 0;}
             ResetEvent(cancelEvent);ResetEvent(decisionEvent);approved=false;active=true;SetWorking(true);
-            worker=std::thread([]{try{Run();}catch(...){auto t=new std::wstring(L"诊断异常结束。已停止后续请求；本报告无法确认尝试次数。");if(!PostMessageW(mainWindow,MSG_DONE,0,(LPARAM)t))delete t;}});return 0;
+            worker=std::thread([]{try{Run();}catch(...){auto t=new CompletedReport{L"诊断异常结束。已停止后续请求；本报告无法确认尝试次数。如已有完整报告片段，请一并发送，不需重测。",false};if(!PostMessageW(mainWindow,MSG_DONE,0,(LPARAM)t))delete t;}});return 0;
         }
         if(LOWORD(w)==2&&active.load()){SetEvent(cancelEvent);SetWindowTextW(progress,L"正在结束，请稍候…");return 0;}
         if(LOWORD(w)==3&&!active.load())Copy();if(LOWORD(w)==4&&!active.load())Save();return 0;
@@ -474,7 +621,7 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
             approved=a==IDYES&&!Cancelled();
         }
         if(!approved.load())SetEvent(cancelEvent);SetEvent(decisionEvent);return 0;
-    case MSG_DONE:{auto p=(std::wstring*)l;finalReport=*p;delete p;active=false;SetWindowTextW(dataBox,finalReport.c_str());bool saved=SaveAuto();SetWindowTextW(progress,saved?L"检测已结束。报告已自动保存在程序所在文件夹。\r\n将 Vader5-Report 开头的文件发给开发者即可。":L"检测已结束。未能自动保存；请点击复制报告或保存报告。\r\n不自动联网、不启用游戏输出。");SetWorking(false);if(uiNoDeviceTest){bool pass=saved&&Includes(finalReport,L"NoVaderReceiver37D7_2401")&&Includes(finalReport,L"查询尝试=0/3")&&!queryAttempted.load();PostQuitMessage(pass?0:3);}return 0;}
+    case MSG_DONE:{auto p=(CompletedReport*)l;finalReport=p->summary;bool compound=p->journalSaved;delete p;active=false;SetWindowTextW(dataBox,finalReport.c_str());bool saved=compound||SaveAuto();SetWindowTextW(progress,saved?L"检测已结束。报告已自动保存在程序所在文件夹。\r\n把本次 Vader5-Report 报告发给开发者即可。":L"检测已结束。未能自动保存摘要；请点击复制报告或保存报告。\r\n不自动联网、不启用游戏输出。");SetWorking(false);if(compound){EnableWindow(copyButton,FALSE);EnableWindow(saveButton,FALSE);}if(uiNoDeviceTest){bool pass=saved&&Includes(finalReport,L"NoVaderReceiver37D7_2401")&&Includes(finalReport,L"查询尝试=0/3")&&!queryAttempted.load();PostQuitMessage(pass?0:3);}return 0;}
     case WM_DEVICECHANGE:
         if(active.load()&&(w==DBT_DEVICEARRIVAL||w==DBT_DEVICEREMOVECOMPLETE)&&l){auto p=(DEV_BROADCAST_HDR*)l;if(p->dbch_devicetype==DBT_DEVTYP_DEVICEINTERFACE){auto d=(DEV_BROADCAST_DEVICEINTERFACE_W*)l;auto name=Up(d->dbcc_name);if(Includes(name,L"HID#VID_37D7&PID_2401"))SetEvent(cancelEvent);}}
         return TRUE;
