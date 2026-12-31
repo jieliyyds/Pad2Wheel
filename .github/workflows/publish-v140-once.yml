@@ -1,0 +1,147 @@
+name: Publish verified Pad2Wheel v1.4.0 as latest once
+on:
+  push:
+    branches: ['release-publish/v1.4.0']
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: pad2wheel-release-v1.4.0
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'jieliyyds/Pad2Wheel' && github.ref == 'refs/heads/release-publish/v1.4.0' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: jieliyyds/Pad2Wheel
+      TAG: v1.4.0
+      COMMIT: 3032ecd1ed51d390b0e748158d892037fdb26800
+      TREE: e120b0915d544fa3221a05b6362afe5ba88eb6ed
+      RUN: '52313569507'
+      ARTIFACT_ID: '18059090350'
+      ARTIFACT_NAME: Pad2Wheel-Windows-release-candidate
+      ARCHIVE: Pad2Wheel-v1.4.0-win-x64.zip
+      PUBLIC_ARCHIVE: Pad2Wheel-v1.4.0-win-x64.zip
+      EXPECTED_SHA: 1f3aa94c213715c2e3d67f3f0dfd6f09a05709b524a5c3d869b80a866c22c64a
+    steps:
+      - name: Download only the previously verified artifact and inspect identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$REPO"
+          gh api "$api/actions/runs/$RUN" | jq -e --arg c "$COMMIT" '
+            .head_sha == $c and .status == "completed" and .conclusion == "success"' >/dev/null
+          gh api "$api/actions/artifacts/$ARTIFACT_ID" | jq -e --arg n "$ARTIFACT_NAME" --arg c "$COMMIT" --argjson r "$RUN" --argjson id "$ARTIFACT_ID" '
+            .id == $id and .name == $n and .expired == false and
+            .workflow_run.id == $r and .workflow_run.head_sha == $c' >/dev/null
+          gh api "$api/actions/runs/$RUN/artifacts" --paginate | jq -s -e --arg n "$ARTIFACT_NAME" --argjson id "$ARTIFACT_ID" '
+            [.[].artifacts[] | select(.name == $n)] | length == 1 and .[0].id == $id' >/dev/null
+          mkdir -p "$RUNNER_TEMP/p2w-artifact"
+          gh run download "$RUN" --repo "$REPO" --name "$ARTIFACT_NAME" --dir "$RUNNER_TEMP/p2w-artifact"
+          cd "$RUNNER_TEMP/p2w-artifact"
+          test -f "$ARCHIVE"
+          test -f "$ARCHIVE.sha256"
+          test -f source-identity.json
+          jq -e --arg c "$COMMIT" --arg t "$TREE" --arg s "$EXPECTED_SHA" --arg n "$ARCHIVE" '
+            .source_commit == $c and .source_tree == $t and
+            (.artifact_sha256 | ascii_downcase) == $s and .artifact_name == $n and
+            (.informational_version == "1.4.0" or .informational_version == ("1.4.0+"+$c)) and
+            .publication == false and (.automatic_tests | length >= 20) and .hardware_verified == false' source-identity.json >/dev/null
+          actual="$(sha256sum -- "$ARCHIVE" | cut -d ' ' -f 1)"
+          [[ "$actual" == "$EXPECTED_SHA" ]]
+          # Validate checksum text with exact basename, then its digest independently.
+          python3 - <<'PY'
+          import os, pathlib, re
+          archive=os.environ['ARCHIVE']; expected=os.environ['EXPECTED_SHA']
+          checksum=pathlib.Path(archive+'.sha256').read_text(encoding='utf-8-sig').splitlines()
+          assert len(checksum)==1, 'Unexpected checksum line count'
+          m=re.fullmatch(r'([0-9a-fA-F]{64})[ \t]+\*?'+re.escape(archive),checksum[0])
+          assert m and m.group(1).lower()==expected, 'Checksum text mismatch'
+          PY
+          [[ "$(stat -c %s "$ARCHIVE")" == "79494733" ]]
+          unzip -tq "$ARCHIVE"
+          printf 'Verified original archive SHA256: %s\n' "$actual"
+      - name: Confirm candidate branch and unchanged stable main, then publish exact archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$REPO"
+          cd "$RUNNER_TEMP/p2w-artifact"
+          [[ "$(sha256sum -- "$ARCHIVE" | cut -d ' ' -f 1)" == "$EXPECTED_SHA" ]]
+          [[ "$(gh api "$api/git/ref/heads/release/v1.4.0-pit-lane-native-only-candidate" --jq .object.sha)" == "$COMMIT" ]]
+          [[ "$(gh api "$api/git/ref/heads/main" --jq .object.sha)" == "3d3aac8e1c79c52d666320c4ed62bb2a5261b5ea" ]]
+          [[ "$(gh api "$api/git/commits/$COMMIT" --jq .tree.sha)" == "$TREE" ]]
+          # Fail closed for auth/network/server errors, not just already-existing resources.
+          absent() {
+            local result
+            if result="$(gh api "repos/$REPO/$1" 2>&1)"; then
+              printf 'Refusing to overwrite existing %s\n' "$1" >&2
+              return 1
+            fi
+            if ! grep -Eq 'HTTP 404([[:space:])]|$)' <<<"$result"; then
+              printf 'Cannot verify absence of %s: %s\n' "$1" "$result" >&2
+              return 1
+            fi
+          }
+          absent "git/ref/tags/$TAG"
+          absent "releases/tags/$TAG"
+          cat > "$RUNNER_TEMP/p2w-v140-release-notes.md" <<'NOTES'
+          ## Pad2Wheel v1.4.0 · Windows x64
+          
+          [官网：功能演示、使用教程和下载](https://pad2wheel.jielidata.com/) · GitHub 提供源码、问题反馈和备用下载。
+          
+          ### 本次更新
+          - 全新 PIT LANE 座舱：六种统一桌面/手机主题，细化仪表、动效、连接及校准反馈。
+          - 手机全控驾驶：横持独立 180° 体感转向，默认滑动油门/刹车、手刹及换挡；保留手机转向、与手柄组合、独立仪表方案。
+          - 连接和触控保护：失焦、断流、布局改变及触控取消时清理输入；保留回中、前台白名单和停止输出保护。
+          - 游戏配置与排障：44 款参考预设、51 个可执行文件名；按平台定位配置、预览备份、自愿分享和诊断。FH4、ETS2 按选定轴处理；FH5 生成候选配置而非直接覆盖。参考预设不等于实机兼容。
+          - 检查更新优先官网，失败时回退 GitHub；由用户决定是否下载安装。
+          
+          ### 兼容与使用说明
+          - 普通 G7 Pro 原装 2.4G 方向盘模式与手机已有实机验证；G7 Pro 天王星 8K 目前为识别和检测，不提供 8K 驾驶支持。北通、飞智（包括黑武士、八爪鱼与冰原狼）未加入本次正式适配。
+          - 需 Windows x64 电脑、vJoy；手机和电脑在同一可信局域网配对，无需安装手机 App。生产版不提供手机震动、物理力反馈或扳机震动。Windows 11 x64 为当前验收平台，Windows 10 与其他硬件、游戏、商店版本仍以实际验证为准。
+          - 退出旧版，将 ZIP 完整解压至新目录并运行 Pad2Wheel.exe；保留原有设置，升级前可备份。连接设备、校准、回中后，按游戏内指南绑定 vJoy X/Y/Z。遇到问题可在软件内预览并导出诊断。
+          
+          [Windows 使用与排障](https://github.com/jieliyyds/Pad2Wheel/blob/3032ecd1ed51d390b0e748158d892037fdb26800/docs/WINDOWS-SETUP.md) · [手机配对](https://github.com/jieliyyds/Pad2Wheel/blob/3032ecd1ed51d390b0e748158d892037fdb26800/docs/STAGE1-PHONE.md) · [反馈问题](https://github.com/jieliyyds/Pad2Wheel/issues)
+          
+          本包与 [Windows 自动验收原包](https://github.com/jieliyyds/Pad2Wheel/actions/runs/52313569507) 字节一致；自动化使用测试数据/浏览器触控，不代表新增硬件或游戏通过真机验证。
+          NOTES
+          test "$ARCHIVE" = "$PUBLIC_ARCHIVE"
+          printf "%s  %s\n" "$EXPECTED_SHA" "$PUBLIC_ARCHIVE" > "$PUBLIC_ARCHIVE.sha256"
+          [[ "$(sha256sum -- "$PUBLIC_ARCHIVE" | cut -d ' ' -f 1)" == "$EXPECTED_SHA" ]]
+          # Atomically reserve this exact tag. POST creates only; never update/force an existing ref.
+          # If another publisher wins the race, this command fails and the workflow stops.
+          gh api --method POST "$api/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$COMMIT" --jq .object.sha | grep -Fx "$COMMIT"
+          [[ "$(gh api "$api/git/ref/tags/$TAG" --jq .object.sha)" == "$COMMIT" ]]
+          gh release create "$TAG" --repo "$REPO" --target "$COMMIT" --verify-tag --draft \
+            --title 'Pad2Wheel v1.4.0 · Windows x64' --notes-file "$RUNNER_TEMP/p2w-v140-release-notes.md" \
+            "$PUBLIC_ARCHIVE" "$PUBLIC_ARCHIVE.sha256"
+          # Confirm assets exist and their size/digest before making the draft public.
+          gh api "$api/releases" --paginate | jq -s -e --arg tag "$TAG" --arg n "$PUBLIC_ARCHIVE" --arg h "$EXPECTED_SHA" '
+            [ .[][] | select(.tag_name == $tag) ] | length == 1 and (.[0] | .draft == true and .prerelease == false and
+            ([.assets[].name] | sort) == ([$n,($n+".sha256")] | sort) and
+            ( [.assets[] | select(.name==$n)] | length == 1 and .[0].size == 79494733 and .[0].digest == ("sha256:"+$h) ))' >/dev/null
+          gh release edit "$TAG" --repo "$REPO" --draft=false --latest
+      - name: Verify published release and download assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$REPO"
+          [[ "$(gh api "$api/git/ref/tags/$TAG" --jq .object.sha)" == "$COMMIT" ]]
+          gh api "$api/releases/tags/$TAG" > "$RUNNER_TEMP/p2w-v140-release.json"
+          jq -e --arg tag "$TAG" --arg a "$PUBLIC_ARCHIVE" '
+            .tag_name == $tag and .draft == false and .prerelease == false and
+            ([.assets[].name] | sort) == ([$a,($a+".sha256")] | sort)' "$RUNNER_TEMP/p2w-v140-release.json" >/dev/null
+          [[ "$(gh api "$api/releases/latest" --jq .tag_name)" == "$TAG" ]]
+          mkdir -p "$RUNNER_TEMP/p2w-published"
+          gh release download "$TAG" --repo "$REPO" --pattern "$PUBLIC_ARCHIVE" --pattern "$PUBLIC_ARCHIVE.sha256" --dir "$RUNNER_TEMP/p2w-published"
+          cd "$RUNNER_TEMP/p2w-published"
+          [[ "$(sha256sum -- "$PUBLIC_ARCHIVE" | cut -d ' ' -f 1)" == "$EXPECTED_SHA" ]]
+          cmp -- "$PUBLIC_ARCHIVE.sha256" "$RUNNER_TEMP/p2w-artifact/$PUBLIC_ARCHIVE.sha256"
+          jq -r .html_url "$RUNNER_TEMP/p2w-v140-release.json"
+          # Advance main only by a non-forced fast-forward from its verified prior head.
+          [[ "$(gh api "$api/git/ref/heads/main" --jq .object.sha)" == "3d3aac8e1c79c52d666320c4ed62bb2a5261b5ea" ]]
+          gh api --method PATCH "$api/git/refs/heads/main" -f "sha=$COMMIT" -F force=false --jq .object.sha | grep -Fx "$COMMIT"
+          [[ "$(gh api "$api/git/ref/heads/main" --jq .object.sha)" == "$COMMIT" ]]
