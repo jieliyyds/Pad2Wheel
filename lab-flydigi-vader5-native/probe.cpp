@@ -2,6 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <winsvc.h>
 #include <cfgmgr32.h>
 extern "C" {
 #include <hidsdi.h>
@@ -99,7 +100,68 @@ static bool CheckTopology(const std::vector<NodeEvidence>& nodes,std::wstring& r
 static bool MultiString(const std::vector<wchar_t>& data,std::vector<std::wstring>& out){size_t pos=0;out.clear();while(pos<data.size()){auto it=std::find(data.begin()+pos,data.end(),L'\0');if(it==data.end())return false;size_t end=(size_t)(it-data.begin());if(end==pos)return true;out.emplace_back(data.data()+pos,end-pos);pos=end+1;}return false;}
 static bool PresentNodes(std::vector<std::wstring>& ids){for(int i=0;i<3;++i){ULONG chars{};auto rc=CM_Get_Device_ID_List_SizeW(&chars,nullptr,CM_GETIDLIST_FILTER_PRESENT);if(rc!=CR_SUCCESS)return Fail(Code(L"PnpListSize",rc));if(!chars||chars>1048576)return Fail(L"PnpListSizeUnexpected");std::vector<wchar_t> data(chars);rc=CM_Get_Device_ID_ListW(nullptr,data.data(),chars,CM_GETIDLIST_FILTER_PRESENT);if(rc==CR_BUFFER_SMALL)continue;if(rc!=CR_SUCCESS)return Fail(Code(L"PnpList",rc));return MultiString(data,ids)||Fail(L"PnpListMalformed");}return Fail(L"PnpListChanging");}
 static bool TargetInterfaces(std::wstring id,std::vector<std::wstring>& paths){for(int i=0;i<3;++i){ULONG chars{};auto rc=CM_Get_Device_Interface_List_SizeW(&chars,&hidGuid,id.data(),CM_GET_DEVICE_INTERFACE_LIST_PRESENT);if(rc!=CR_SUCCESS)return Fail(Code(L"TargetHidListSize",rc));if(!chars||chars>65536)return Fail(L"TargetHidListSizeUnexpected");std::vector<wchar_t> data(chars);rc=CM_Get_Device_Interface_ListW(&hidGuid,id.data(),data.data(),chars,CM_GET_DEVICE_INTERFACE_LIST_PRESENT);if(rc==CR_BUFFER_SMALL)continue;if(rc!=CR_SUCCESS)return Fail(Code(L"TargetHidList",rc));return MultiString(data,paths)||Fail(L"TargetHidListMalformed");}return Fail(L"TargetHidListChanging");}
-static bool BusyPrograms(){Handle snap(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0));if(!snap){Fail(Code(L"ProcessSnapshotError",GetLastError()));return true;}PROCESSENTRY32W p{};p.dwSize=sizeof(p);if(!Process32FirstW(snap.value,&p)){Fail(Code(L"ProcessListError",GetLastError()));return true;}do{auto s=Up(p.szExeFile);if(s==L"FLYDIGI SPACE STATION.EXE"||s==L"FLYDIGISPACESTATION.EXE"||s==L"FLYDIGIPCSPACE.EXE"){Fail(L"OfficialSpaceStationStillRunning");return true;}if(s==L"PAD2WHEEL.EXE"||s==L"G7PRO.EXE"||s==L"G7PRO.MOTION.EXE"){Fail(L"Pad2WheelStillRunning");return true;}if(s==L"STEAM.EXE"||s==L"REWASD.EXE"||s==L"HALOBATTERY.EXE"||s==L"XHAPTICS.EXE"||s==L"X-HAPTIC-ENGINE-FUSION.EXE"){Fail(L"OtherKnownHapticToolRunning");return true;}}while(Process32NextW(snap.value,&p));if(GetLastError()!=ERROR_NO_MORE_FILES){Fail(Code(L"ProcessListError",GetLastError()));return true;}return false;}
+// Read-only host preflight. Never stop, start, reconfigure or kill a service.
+enum class ServiceGate { Absent, Stopped, Active, Unknown };
+static ServiceGate ClassifyService(bool success,DWORD state,DWORD error){
+ if(!success)return error==ERROR_SERVICE_DOES_NOT_EXIST?ServiceGate::Absent:ServiceGate::Unknown;
+ switch(state){
+  case SERVICE_STOPPED:return ServiceGate::Stopped;
+  case SERVICE_START_PENDING:case SERVICE_STOP_PENDING:case SERVICE_RUNNING:
+  case SERVICE_CONTINUE_PENDING:case SERVICE_PAUSE_PENDING:case SERVICE_PAUSED:return ServiceGate::Active;
+  default:return ServiceGate::Unknown;
+ }
+}
+static ServiceGate SpaceStationServiceState(DWORD& error){
+ error=ERROR_SUCCESS;
+ SC_HANDLE manager=OpenSCManagerW(nullptr,nullptr,SC_MANAGER_CONNECT);
+ if(!manager){error=GetLastError();return ServiceGate::Unknown;}
+ struct ScHandle{SC_HANDLE h;~ScHandle(){if(h)CloseServiceHandle(h);}} mgr{manager};
+ const wchar_t* serviceName=L"Flydigi Space Station Service";
+ SC_HANDLE service=OpenServiceW(manager,serviceName,SERVICE_QUERY_STATUS);
+ if(!service){
+  error=GetLastError();
+  if(error==ERROR_SERVICE_DOES_NOT_EXIST){
+   // SCM's display name can differ from its registry/service key name.
+   wchar_t key[256]{};DWORD chars=(DWORD)std::size(key);
+   if(GetServiceKeyNameW(manager,serviceName,key,&chars)){
+    service=OpenServiceW(manager,key,SERVICE_QUERY_STATUS);
+    if(!service){error=GetLastError();return ServiceGate::Unknown;}
+   }else{error=GetLastError();return ClassifyService(false,0,error);}
+  }else return ServiceGate::Unknown;
+ }
+ ScHandle svc{service};SERVICE_STATUS_PROCESS status{};DWORD bytes{};
+ const BOOL ok=QueryServiceStatusEx(service,SC_STATUS_PROCESS_INFO,reinterpret_cast<LPBYTE>(&status),sizeof(status),&bytes);
+ error=ok?ERROR_SUCCESS:GetLastError();
+ return ClassifyService(ok!=FALSE,status.dwCurrentState,error);
+}
+static bool KnownOfficialProcess(const std::wstring&s){
+ return s==L"FLYDIGI SPACE STATION.EXE"||s==L"FLYDIGISPACESTATION.EXE"||s==L"FLYDIGIPCSPACE.EXE"||s==L"SPACESTATIONSERVICE.EXE";
+}
+static bool BusyPrograms(){
+ DWORD serviceError{};const auto service=SpaceStationServiceState(serviceError);
+ if(service==ServiceGate::Active){Fail(L"OfficialSpaceStationServiceActive");return true;}
+ // Unknown SCM access is not turned into permission to share or write: the
+ // exact existing exclusive-open and identity gates still have to succeed.
+ Handle snap(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0));
+ if(!snap){Fail(Code(L"ProcessSnapshotError",GetLastError()));return true;}
+ PROCESSENTRY32W p{};p.dwSize=sizeof(p);
+ if(!Process32FirstW(snap.value,&p)){Fail(Code(L"ProcessListError",GetLastError()));return true;}
+ do{
+  auto s=Up(p.szExeFile);
+  if(KnownOfficialProcess(s)){Fail(L"OfficialSpaceStationStillRunning");return true;}
+  if(s==L"PAD2WHEEL.EXE"||s==L"G7PRO.EXE"||s==L"G7PRO.MOTION.EXE"){Fail(L"Pad2WheelStillRunning");return true;}
+  if(s==L"STEAM.EXE"||s==L"REWASD.EXE"||s==L"HALOBATTERY.EXE"||s==L"XHAPTICS.EXE"||s==L"X-HAPTIC-ENGINE-FUSION.EXE"){Fail(L"OtherKnownHapticToolRunning");return true;}
+ }while(Process32NextW(snap.value,&p));
+ if(GetLastError()!=ERROR_NO_MORE_FILES){Fail(Code(L"ProcessListError",GetLastError()));return true;}
+ return false;
+}
+static std::wstring OpenFailure(const wchar_t* phase,DWORD error){
+ std::wstring reason=Code(phase,error);
+ if(error==ERROR_SHARING_VIOLATION)reason+=L"；设备接口仍被其他程序占用。";
+ else if(error==ERROR_ACCESS_DENIED)reason+=L"；Windows拒绝访问，不能判定是权限还是占用。";
+ else if(error==ERROR_FILE_NOT_FOUND||error==ERROR_DEVICE_NOT_CONNECTED||error==ERROR_PATH_NOT_FOUND)reason+=L"；接口暂不可用或已断开。";
+ return reason;
+}
 static bool LayoutAllowed(const Layout&,USHORT,USHORT,USHORT);
 static bool Descriptor(HANDLE h,Layout& out){
     HIDD_ATTRIBUTES a{};a.Size=sizeof(a);if(!HidD_GetAttributes(h,&a))return Fail(Code(L"HidAttributesError",GetLastError()));
@@ -586,18 +648,28 @@ static void Run(){
  auto got=WaitForSingleObject(lock.value,0);if(got!=WAIT_OBJECT_0&&got!=WAIT_ABANDONED){done(L"其他方向盘程序占用，未查询。");return;}
  struct Release{HANDLE h;~Release(){ReleaseMutex(h);}}release{lock.value};
  Identity id;Status(L"核实单一原装接收器及原生接口…");
- if(!Gate(id)){done(L"设备门禁未通过，未查询。");return;}
+ if(!Gate(id)){
+  if(lastError==L"OfficialSpaceStationServiceActive"||lastError==L"OfficialSpaceStationStillRunning")
+   done(L"空间站或其后台服务仍在运行，未读取或查询设备；关闭窗口不一定退出后台。无需反复测试，请保留此报告。");
+  else done(L"设备门禁未通过，未查询。");
+  return;
+ }
+ DWORD serviceError{};auto service=SpaceStationServiceState(serviceError);
+ log<<L"空间站后台服务状态="<<(service==ServiceGate::Absent?L"未安装":service==ServiceGate::Stopped?L"已停止":service==ServiceGate::Active?L"仍活动":L"无法确认")<<L"；状态查询错误码="<<serviceError<<L"\r\n";
+ if(service==ServiceGate::Active){Fail(L"OfficialSpaceStationServiceActive");done(L"空间站后台服务仍在运行，未读取或查询设备。");return;}
  log<<L"VID:PID=37D7:2401；FFEE:0000接收器标志；FFA0:0001；无编号 HID；33/33；USB REV="<<Hex(id.layout.revision,4)<<L"；MI="<<(Includes(id.path,L"MI_01")?L"01":L"02")<<L"\r\n";
  // Passive before consent; no device write. Close the metadata-selected read-only handle before RW open.
  unsigned pre=0;{
   Handle h(CreateFileW(id.path.c_str(),GENERIC_READ,0,nullptr,OPEN_EXISTING,FILE_FLAG_OVERLAPPED,nullptr));
-  if(!h||!Recheck(id,h.value)||!Observe(h.value,id,2000,pre)){done(L"被动观测无法完成，未查询。");return;}
+  if(!h){const DWORD error=GetLastError();Fail(OpenFailure(L"PassiveExclusiveOpenFailed",error));done(L"被动观测无法完成，未查询。");return;}
+  if(!Recheck(id,h.value)||!Observe(h.value,id,2000,pre)){done(L"被动观测无法完成，未查询。");return;}
  }
  log<<L"查询前2秒可见EF格式帧（未验证内容）="<<pre<<L"\r\n";
  PostMessageW(mainWindow,MSG_APPROVE,0,0);HANDLE choices[]={cancelEvent,decisionEvent};
  if(WaitForMultipleObjects(2,choices,FALSE,INFINITE)!=WAIT_OBJECT_0+1||!approved.load()||Cancelled()){done(L"未授权查询，已停止。");return;}
  Handle h(CreateFileW(id.path.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,FILE_FLAG_OVERLAPPED,nullptr));
- if(!h||!Recheck(id,h.value)){done(L"厂商接口无法独占打开或发生变化，未查询。");return;}
+ if(!h){const DWORD error=GetLastError();Fail(OpenFailure(L"ActiveExclusiveOpenFailed",error));done(L"厂商接口无法独占打开，未查询。");return;}
+ if(!Recheck(id,h.value)){done(L"厂商接口发生变化，未查询。");return;}
  Status(L"正在查询一次性身份、协议和现有报告状态…");
  Report identity{},arch{},status{};
  // Read identity first: never query additional commands on a contrary type.
@@ -808,6 +880,17 @@ static int SelfTest(){
   bool removed=DeleteFileW(full.c_str())!=FALSE;if(!ok||!removed)return 40;
  }
  if(!LeaseSelfTest())return 41;
+ if(ClassifyService(false,0,ERROR_SERVICE_DOES_NOT_EXIST)!=ServiceGate::Absent||
+    ClassifyService(true,SERVICE_STOPPED,0)!=ServiceGate::Stopped||
+    ClassifyService(true,SERVICE_RUNNING,0)!=ServiceGate::Active||
+    ClassifyService(true,SERVICE_START_PENDING,0)!=ServiceGate::Active||
+    ClassifyService(true,SERVICE_STOP_PENDING,0)!=ServiceGate::Active||
+    ClassifyService(true,SERVICE_PAUSED,0)!=ServiceGate::Active||
+    ClassifyService(true,0,0)!=ServiceGate::Unknown||
+    ClassifyService(false,0,ERROR_ACCESS_DENIED)!=ServiceGate::Unknown)return 42;
+ if(!KnownOfficialProcess(Up(L"SpaceStationService.exe"))||KnownOfficialProcess(Up(L"notSpaceStationService.exe")))return 43;
+ if(!Includes(OpenFailure(L"PassiveExclusiveOpenFailed",ERROR_SHARING_VIOLATION),L"code=32")||
+    !Includes(OpenFailure(L"ActiveExclusiveOpenFailed",ERROR_ACCESS_DENIED),L"code=5"))return 44;
  lastError.clear();return 0;
 }
 static int NativeNoDevice(){Handle event(CreateEventW(nullptr,TRUE,FALSE,nullptr));if(!event)return 1;cancelEvent=event.value;HidD_GetHidGuid(&hidGuid);Identity candidate;bool ready=Gate(candidate);return !ready&&lastError==L"NoVaderReceiver37D7_2401"?0:2;}

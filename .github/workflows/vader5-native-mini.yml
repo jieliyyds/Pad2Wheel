@@ -1,7 +1,7 @@
 name: Build isolated Vader5 native-input mini diagnostic
 on:
   push:
-    branches: ['lab/vader5-native-mini']
+    branches: ['lab/vader5-native-mini', 'lab/vader5-native-preflight-internal-20261231']
 permissions:
   contents: read
 jobs:
@@ -18,7 +18,7 @@ jobs:
           call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
           if errorlevel 1 exit /b 1
           mkdir artifacts
-          cl /nologo /EHsc /std:c++17 /MT /O2 /W4 /utf-8 /DUNICODE /D_UNICODE lab-flydigi-vader5-native\probe.cpp /Fe:artifacts\Vader5-Native-Diagnostic.exe /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib cfgmgr32.lib hid.lib comdlg32.lib
+          cl /nologo /EHsc /std:c++17 /MT /O2 /W4 /utf-8 /DUNICODE /D_UNICODE lab-flydigi-vader5-native\probe.cpp /Fe:artifacts\Vader5-Native-Diagnostic.exe /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib cfgmgr32.lib hid.lib comdlg32.lib advapi32.lib
           if errorlevel 1 exit /b 1
       - name: Run exact binary self-tests and Windows no-device guard
         shell: pwsh
@@ -42,9 +42,10 @@ jobs:
           @{
             source_commit=(git rev-parse HEAD).Trim(); tree=(git rev-parse 'HEAD^{tree}').Trim(); file=$file.Name
             bytes=$file.Length; sha256=$hash; hardware_verified=$false; publication=$false
-            selftest='PASS 29 policy/decoder groups; native Windows no-device gate and actual UI start/auto-report smoke; exact three read query types; architecture, identity, CRC, tail-zero, topology, analog, static gravity, gap, phase duration and held-drop evidence; modern compact/padded ACK checksum gates'
+            selftest='PASS policy/decoder groups incl. service-state classification and Win32 open-error reporting; native Windows no-device gate and actual UI start/auto-report smoke; exact three read query types; architecture, identity, CRC, tail-zero, topology, analog, static gravity, gap, phase duration and held-drop evidence; modern compact/padded ACK checksum gates'
           } | ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath artifacts/source-identity.json
       - name: Upload exact tested standalone diagnostic
+        if: github.ref_name == 'lab/vader5-native-mini'
         uses: actions/upload-artifact@v4
         with:
           name: Vader5-Native-Diagnostic-mini-candidate
