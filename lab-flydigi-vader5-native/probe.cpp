@@ -1,4 +1,4 @@
-// Independent Vader5 Pro passive diagnostic candidate. No device configuration operations.
+// Independent Vader5 Pro native reference candidate. No persistent device configuration operations.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -17,6 +17,7 @@ extern "C" {
 #include <cwctype>
 #include <cstdlib>
 #include <cstring>
+#include <cstdio>
 #include <cwchar>
 #include <string>
 #include <vector>
@@ -28,10 +29,10 @@ extern "C" {
 #include <cmath>
 
 static constexpr const wchar_t* Title=L"Pad2Wheel · 飞智黑武士5 Pro 原生六轴验证";
-static constexpr UINT MSG_TEXT=WM_APP+1, MSG_DONE=WM_APP+2, MSG_APPROVE=WM_APP+3;
+static constexpr UINT MSG_TEXT=WM_APP+1, MSG_DONE=WM_APP+2, MSG_APPROVE=WM_APP+3, MSG_SESSION_APPROVE=WM_APP+4;
 static HWND mainWindow{},intro{},progress{},dataBox{},startButton{},cancelButton{},copyButton{},saveButton{};
 static HANDLE cancelEvent{},decisionEvent{};
-static std::atomic<bool> active{false},approved{false},queryAttempted{false};
+static std::atomic<bool> active{false},approved{false},queryAttempted{false},sessionApproved{false},targetChanged{false};
 static std::thread worker;
 static bool uiNoDeviceTest=false;
 static HDEVNOTIFY notification{};
@@ -157,7 +158,7 @@ static bool Gate(Identity& out,const Identity* current=nullptr,HANDLE existing=I
 static bool Recheck(const Identity& x,HANDLE h){Identity y;return Gate(y,&x,h)&&(Same(x,y)||Fail(L"TargetIdentityChanged"));}
 
 enum class Packet { Malformed, State, Reply, Other };
-static Packet Classify(const Report&r,DWORD n){if(n!=33||r[0]!=0||r[1]!=0x5A||r[2]!=0xA5)return Packet::Malformed; if(r[3]==0xEF)return Packet::State;if(r[3]==1||r[3]==7||r[3]==0x10)return Packet::Reply;return Packet::Other;}
+static Packet Classify(const Report&r,DWORD n){if(n!=33||r[0]!=0||r[1]!=0x5A||r[2]!=0xA5)return Packet::Malformed; if(r[3]==0xEF)return Packet::State;if(r[3]==1||r[3]==7||r[3]==0x10||r[3]==0x1C)return Packet::Reply;return Packet::Other;}
 enum class ReadCmd:unsigned char { Architecture=7,Identity=1,Status=0x10 };
 static Report Request(ReadCmd c){Report r{};r[1]=0x5A;r[2]=0xA5;r[3]=(unsigned char)c;r[4]=2;return r;}
 static bool Allowed(ReadCmd c){return c==ReadCmd::Architecture||c==ReadCmd::Identity||c==ReadCmd::Status;}
@@ -254,17 +255,17 @@ static std::array<unsigned,2> ChangingFields(std::initializer_list<const PhaseSt
     std::array<unsigned,2> count{};for(size_t j=0;j<6;++j){int low=32767,high=-32768;for(auto p:motions)if(p&&p->n){low=std::min(low,p->lo[j]);high=std::max(high,p->hi[j]);}if(high>=low&&high-low>=(j<3?20:500))++count[j/3];}return count;
 }
 enum class Io{Complete,Timeout,Interrupted,Error};
-static Io Transfer(HANDLE h,Report& r,bool write,DWORD length,DWORD timeout,DWORD& n){
-    n=0;if(Cancelled())return Io::Interrupted;Handle event(CreateEventW(nullptr,TRUE,FALSE,nullptr));if(!event)return Io::Error;
+static Io Transfer(HANDLE h,Report& r,bool write,DWORD length,DWORD timeout,DWORD& n,bool cleanup=false){
+    n=0;if((Cancelled()&&!cleanup)||targetChanged.load())return Io::Interrupted;Handle event(CreateEventW(nullptr,TRUE,FALSE,nullptr));if(!event)return Io::Error;
     OVERLAPPED ov{};ov.hEvent=event.value;BOOL ok=write?WriteFile(h,r.data(),length,&n,&ov):ReadFile(h,r.data(),length,&n,&ov);
     if(ok)return Io::Complete;if(GetLastError()!=ERROR_IO_PENDING)return Io::Error;
-    HANDLE choices[]={cancelEvent,event.value};DWORD wait=WaitForMultipleObjects(2,choices,FALSE,timeout);
-    if(wait==WAIT_OBJECT_0+1)return GetOverlappedResult(h,&ov,&n,FALSE)?Io::Complete:Io::Error;
+    HANDLE choices[]={cancelEvent,event.value};DWORD wait=cleanup?WaitForSingleObject(event.value,timeout):WaitForMultipleObjects(2,choices,FALSE,timeout);
+    if(wait==(cleanup?WAIT_OBJECT_0:WAIT_OBJECT_0+1))return GetOverlappedResult(h,&ov,&n,FALSE)?Io::Complete:Io::Error;
     // Retire the outstanding IO before stack report/event are destroyed. No
     // resend after uncertain write. If completion wins cancel, classify it.
     CancelIoEx(h,&ov);if(WaitForSingleObject(event.value,1000)==WAIT_TIMEOUT)Status(L"正在等待 Windows 完成取消；不会继续发送查询。");
     BOOL retired=GetOverlappedResult(h,&ov,&n,TRUE);auto rc=retired?ERROR_SUCCESS:GetLastError();
-    if(Cancelled())return Io::Interrupted;if(retired)return Io::Complete;
+    if((Cancelled()&&!cleanup)||targetChanged.load())return Io::Interrupted;if(retired)return Io::Complete;
     return wait==WAIT_TIMEOUT&&rc==ERROR_OPERATION_ABORTED?Io::Timeout:Io::Error;
 }
 
@@ -284,6 +285,137 @@ static bool Query(HANDLE h,const Identity&id,ReadCmd cmd,unsigned& attempts,unsi
  }
  return Fail(L"QueryTimeout_NoRetry");
 }
+// Standard SDL 0x1C lease packet, not legacy 0x11 SetStatusFlags or modern
+// DInput toggling. No persistent config operation. Owner is unique per run.
+using OwnerName=std::array<unsigned char,20>;
+static OwnerName NewOwner(){
+ OwnerName owner{};LARGE_INTEGER now{};QueryPerformanceCounter(&now);
+ char text[21]{};sprintf_s(text,"P2W%08lX%08lX",(unsigned long)GetCurrentProcessId(),(unsigned long)now.LowPart);
+ for(size_t i=0;i<19;++i)owner[i]=(unsigned char)text[i];return owner;
+}
+static Report LeasePacket(const OwnerName& owner,bool claim){
+ Report r{};r[1]=0x5A;r[2]=0xA5;r[3]=0x1C;r[4]=23;r[5]=claim?1:0;
+ std::copy(owner.begin(),owner.end(),r.begin()+6);return r;
+}
+static bool LeaseAckModern(const Report&r){
+ return Classify(r,33)==Packet::Reply&&r[3]==0x1C&&r[4]==1&&r[5]==0&&r[6]==1&&r[7]==0&&
+        std::all_of(r.begin()+8,r.begin()+32,[](unsigned x){return x==0;})&&Checksum(r);
+}
+static bool LeaseAckLegacy(const Report&r){
+ // Legacy 0x1C payload is not asserted; status must echo our unique owner.
+ return Classify(r,33)==Packet::Reply&&r[3]==0x1C&&r[4]==1&&r[5]==0;
+}
+static bool LegacyOwnerEqual(const Report&r,const OwnerName& owner){
+ return std::equal(owner.begin(),owner.end(),r.begin()+11);
+}
+struct LeasePolicy {
+ bool modern{},attempted{},owned{},releaseAttempted{},released{},lost{};
+ unsigned renewals{};
+ bool CanStart(const Report&status,bool consent)const{
+  auto s=DecodeStatus(status,modern);return consent&&!attempted&&s.valid&&s.permission&&!s.occupied;
+ }
+ bool Proof(const Report&status,const OwnerName&owner)const{
+  auto s=DecodeStatus(status,modern);return s.valid&&s.permission&&s.occupied&&(modern||LegacyOwnerEqual(status,owner));
+ }
+ bool Begin(const Report&status,bool consent){if(!CanStart(status,consent))return false;attempted=true;return true;}
+ bool Confirm(const Report& status,const OwnerName& owner,bool ack){
+  if(!attempted||owned||lost)return false;
+  owned=Proof(status,owner)&&(ack||!modern);
+  // On legacy exact owner proves it is ours; if ACK absent use that only
+  // for safe cleanup, never to proceed to capture.
+  return owned&&ack;
+ }
+ bool CanRenew(const Report&status,const OwnerName&owner)const{
+  return owned&&!lost&&!releaseAttempted&&renewals<5&&Proof(status,owner);
+ }
+ bool CanRelease(const Report&status,const OwnerName&owner)const{
+  auto s=DecodeStatus(status,modern);
+  return owned&&!releaseAttempted&&s.valid&&s.occupied&&(modern||LegacyOwnerEqual(status,owner));
+ }
+};
+struct SessionLease {
+ HANDLE h;const Identity& id;std::wostringstream& log;
+ LeasePolicy policy{};OwnerName owner{NewOwner()};
+ unsigned commands{},statusQueries{};ULONGLONG renewedAt{};
+ bool closed{},claimAck{},restoreAck{},clearStatus{},renewalAckAmbiguous{};
+ using TestExchange=bool(*)(void*,const Report&,unsigned,Report&,bool);
+ TestExchange fake{};void* fakeContext{};
+ SessionLease(HANDLE handle,const Identity& identity,std::wostringstream& report,bool modern,TestExchange test=nullptr,void* context=nullptr):h(handle),id(identity),log(report),fake(test),fakeContext(context){policy.modern=modern;}
+ bool GateForSession(){return fake||Recheck(id,h);}
+ bool Exchange(Report request,unsigned expected,Report& reply,bool cleanup=false){
+  if(fake)return fake(fakeContext,request,expected,reply,cleanup);
+  if(targetChanged.load()||(!cleanup&&Cancelled()))return false;
+  // A cleanup write still uses the original exclusive handle; never reopen.
+  Layout current{};if(!Descriptor(h,current)||current.input!=id.layout.input||current.output!=id.layout.output||current.revision!=id.layout.revision)return false;
+  DWORD bytes=0;
+  if(Transfer(h,request,true,id.layout.output,350,bytes,cleanup)!=Io::Complete||bytes!=33)return false;
+  auto start=GetTickCount64();
+  while(GetTickCount64()-start<1500){
+   Report frame{};auto io=Transfer(h,frame,false,id.layout.input,25,bytes,cleanup);
+   if(io==Io::Timeout)continue;if(io!=Io::Complete)return false;
+   auto k=Classify(frame,bytes);
+   if(k==Packet::Malformed)return false;
+   if(k==Packet::Reply){if(frame[3]!=expected)return false;reply=frame;return true;}
+   // 0x11 state-change notice and ordinary EF stream are not ACK proof.
+  }
+  return false;
+ }
+ bool StatusNow(Report&status,bool cleanup=false){
+  if(statusQueries>=18)return false;++statusQueries;
+  if(!Exchange(Request(ReadCmd::Status),0x10,status,cleanup))return false;
+  return DecodeStatus(status,policy.modern).valid&&(!policy.modern||ModernAckChecksum(status,ReadCmd::Status));
+ }
+ bool AckFor(const Report&reply)const{return policy.modern?LeaseAckModern(reply):LeaseAckLegacy(reply);}
+ bool Claim(){
+  if(!sessionApproved.load()||!GateForSession())return Fail(L"SessionConsentOrIdentity");
+  Report before{},ack{},after{};
+  if(!StatusNow(before)||!policy.Begin(before,true))return Fail(L"SessionPermissionMissingOrOccupied");
+  ++commands;claimAck=Exchange(LeasePacket(owner,true),0x1C,ack)&&AckFor(ack);
+  // One fresh status read, no repeated claim even if ACK was lost.
+  bool known=StatusNow(after,Cancelled()&&!targetChanged.load());
+  bool confirmed=known&&policy.Confirm(after,owner,claimAck);
+  if(known&&!DecodeStatus(after,policy.modern).occupied){clearStatus=true;policy.released=true;}
+  log<<L"临时原生会话：请求一次；ACK="<<claimAck<<L"；状态确认="<<confirmed<<L"\r\n";
+  if(!confirmed)return Fail(L"SessionClaimUnconfirmed_NoRetry");
+  renewedAt=GetTickCount64();return true;
+ }
+ bool NeedRenew(DWORD phaseMs)const{return policy.owned&&(GetTickCount64()-renewedAt+phaseMs>=28000);}
+ bool Renew(){
+  Report status{},ack{},after{};
+  if(!GateForSession()||!StatusNow(status)||!policy.CanRenew(status,owner)){policy.lost=true;return Fail(L"SessionRenewOwnershipUnconfirmed");}
+  ++policy.renewals;++commands;
+  if(!Exchange(LeasePacket(owner,true),0x1C,ack)||!AckFor(ack)){
+   renewalAckAmbiguous=true;policy.lost=true;return Fail(L"SessionRenewAckUnconfirmed_NoRetry");
+  }
+  if(!StatusNow(after)||!policy.Proof(after,owner)){
+   policy.lost=true;renewalAckAmbiguous=true;return Fail(L"SessionRenewStatusUnconfirmed_NoRetry");
+  }
+  renewedAt=GetTickCount64();return true;
+ }
+ void Close() noexcept {
+  if(closed)return;closed=true;
+  try {
+   if(!policy.attempted)return;
+   if(policy.owned&&!targetChanged.load()){
+    Report before{},ack{},after{};
+    if(StatusNow(before,true)){
+     auto status=DecodeStatus(before,policy.modern);
+     if(status.valid&&!status.occupied){clearStatus=true;policy.released=true;}
+     else if(policy.CanRelease(before,owner)&&(!policy.modern||!renewalAckAmbiguous)){
+      policy.releaseAttempted=true;++commands;
+      restoreAck=Exchange(LeasePacket(owner,false),0x1C,ack,true)&&AckFor(ack);
+      bool known=StatusNow(after,true);
+      clearStatus=known&&!DecodeStatus(after,policy.modern).occupied;
+      policy.released=clearStatus&&restoreAck;
+     }
+    }
+   }
+   log<<L"临时会话控制请求="<<commands<<L"；状态查询="<<statusQueries<<L"；续期="<<policy.renewals<<L"；释放ACK="<<restoreAck<<L"；末次确认无人占用="<<clearStatus<<L"\r\n";
+   if(!policy.released)log<<L"临时会话的退出状态未完全确认；未重复写入、未强制释放他人。原生输入可能暂时受影响。请关闭本工具并等待恢复；现代固件预计由约60秒租约自然到期，旧固件具体时间未实测。若未恢复也请随报告告知开发者，不需反复测试。\r\n";
+  }catch(...){}
+ }
+ ~SessionLease(){Close();}
+};
 struct Phase{const wchar_t* name;const wchar_t* hint;DWORD ms;};
 // Independent 90-degree references followed by held-out 450-degree trials.
 // Physical marks help users count a full revolution; these remain human estimates.
@@ -425,10 +557,11 @@ struct CompletedReport {std::wstring summary; bool journalSaved{};};
 static void ReportDone(std::wostringstream& log,bool saved=false){auto p=new CompletedReport{log.str(),saved};if(!PostMessageW(mainWindow,MSG_DONE,0,(LPARAM)p))delete p;}
 
 static void Run(){
- lastError.clear();unsigned attempts=0,sent=0;StreamStats all{};std::wostringstream log;FrameJournal journal;
- log<<L"Pad2Wheel • 黑武士5 Pro 原生输入独立诊断（内部候选）\r\n不修改配置、接管、驱动、配对、固件或输出。最多三个不同的只读查询，各一次；无维持会话操作。\r\n报告包含型号、固件及候选六轴参考；若已获得原生流，逐帧CSV及摘要保存在同一个文本报告（仅六轴/扳机/按键/计数/状态/校验与主机接收时间，不含设备路径、MAC、序列号及控制回复）。\r\n";
+ lastError.clear();unsigned attempts=0,sent=0;StreamStats all{};std::wostringstream log;FrameJournal journal;SessionLease* lease=nullptr;
+ log<<L"Pad2Wheel • 黑武士5 Pro 原生输入独立诊断（内部候选）\r\n不修改持久配置、驱动、配对、固件或输出。先做三个不同只读查询，各一次；既有原生流不足时，可在许可已开启且无占用、第二次明确同意后单次申请临时原生会话，结束验证释放；不使用0x11或官方摇杆映射。\r\n报告包含型号、固件及候选六轴参考；若已获得原生流，逐帧CSV及摘要保存在同一个文本报告（仅六轴/扳机/按键/计数/状态/校验与主机接收时间，不含设备路径、MAC、序列号及控制回复）。\r\n";
  auto done=[&](const wchar_t* why){
   log<<L"\r\n有效帧="<<all.valid<<L"；异常头="<<all.malformed<<L"；校验不匹配="<<all.checksumBad<<L"；累加校验末字节0且匹配（真实线长无法确定）="<<all.crcZeroMatched<<L"；尾清零="<<all.tailZero<<L"；全零六轴="<<all.zeroSix<<L"；观察到的最长有效帧间隔ms="<<all.maxGap<<L"\r\n静置RT>8帧="<<all.phantomRt<<L"；长按A有效按住帧="<<all.holdSeen<<L"；最长连续按住ms="<<all.holdLongest<<L"；观察到松开变化="<<all.suspectDrops<<L"；100ms内重新按下="<<all.holdRecovered<<L"（玩家实际动作未知，仅作为疑似误释放）\r\n";
+  if(lease){auto originalError=lastError;lease->Close();lastError=originalError;}
   if(!journal.name.empty())log<<L"完整报告文件="<<journal.name<<L"；逐帧记录行="<<journal.rows<<L"\r\n";
   else log<<L"未生成逐帧区（未进入捕获阶段或无法创建文件）。\r\n";
   log<<why<<L"\r\n";if(!lastError.empty())log<<L"原因="<<lastError<<L"\r\n";
@@ -474,11 +607,29 @@ static void Run(){
  if(st.occupied){done(L"已有接管者，停止，不争抢。");return;}
  unsigned post=0;if(!Observe(h.value,id,2000,post)){done(L"查询后被动观察异常。");return;}
  log<<L"查询后2秒可见EF格式帧="<<post<<L"\r\n";
- if(!post||(!strict&&!st.raw)){done(L"既有原生流未确认；只读方式不能启动流。可能需单独授权的第三方临时原生会话，本工具未尝试，也未要求改变设置；请把报告送开发者，不需重复测试。");return;}
- if(!journal.Open(m.fw,m.receiverFw,m.connection,strict)){done(L"无法创建完整报告，未开始动作。");return;}
+ if(!journal.Open(m.fw,m.receiverFw,m.connection,strict)){done(L"无法创建完整报告，未开始动作或申请临时会话。");return;}
+ SessionLease session(h.value,id,log,strict);lease=&session;
+ if(!post||(!strict&&!st.raw)){
+  if(!st.permission){done(L"既有原生流未确认且第三方许可未开启；未改任何配置。请把报告发给开发者，不需反复测试。");return;}
+  ResetEvent(decisionEvent);sessionApproved=false;
+  PostMessageW(mainWindow,MSG_SESSION_APPROVE,0,0);HANDLE decide[]={cancelEvent,decisionEvent};
+  if(WaitForMultipleObjects(2,decide,FALSE,INFINITE)!=WAIT_OBJECT_0+1||!sessionApproved.load()||Cancelled()){
+   done(L"未同意临时原生会话；未发送接管请求。");return;
+  }
+  if(!session.Claim()){done(L"临时原生会话未确认，停止；未重复申请。");return;}
+  unsigned acquired=0;if(!Observe(h.value,id,1000,acquired)||!acquired){done(L"临时会话后仍没有现成EF数据，停止并尝试验证释放。");return;}
+  log<<L"临时会话后的可见EF帧="<<acquired<<L"\r\n";
+ }
  std::array<PhaseStats,phases.size()> stats{};FreezeWatch watch{};
  all.last=GetTickCount64();
- for(size_t i=0;i<phases.size();++i){bool ok=Capture(h.value,id,i,stats[i],watch,all,strict,journal);PhaseLine(log,phases[i],stats[i]);if(!ok){done(L"已保留已有阶段的汇总及逐帧数据；连接、时间或数据证据不完整，停止。");return;}}
+ for(size_t i=0;i<phases.size();++i){
+  if(session.NeedRenew(phases[i].ms)){
+   Status(L"请保持当前位置不动，正在维持本次临时原生连接…");
+   if(!journal.Marker("renew_begin",i)||!session.Renew()||!journal.Marker("renew_end",i)){done(L"临时原生会话续期未确认，已保留本轮数据。");return;}
+   // Explicit control pause at a phase boundary only; never integrate across it.
+   all.last=GetTickCount64();watch=FreezeWatch{};
+  }
+  bool ok=Capture(h.value,id,i,stats[i],watch,all,strict,journal);PhaseLine(log,phases[i],stats[i]);if(!ok){done(L"已保留已有阶段的汇总及逐帧数据；连接、时间或数据证据不完整，停止。");return;}}
  auto changed=ChangingFields({&stats[1],&stats[3],&stats[5],&stats[7],&stats[9]});
  bool gravity=stats[0].n&&stats[0].gravityNear>=stats[0].n*4/5&&stats[14].gravityNear>=stats[14].n*4/5;
  bool motion=gravity&&DirectionEvidence(stats[1],stats[3])&&DirectionEvidence(stats[5],stats[7])&&PoseEvidence(stats[9])&&changed[0]==3&&changed[1]==3&&!watch.frozen;
@@ -492,6 +643,75 @@ static void Run(){
  done(motion&&lt&&rt&&both&&keys&&late&&clean?L"已采集候选原生数据及90/450动作参考；角度、圈数和游戏仍未核实，请发送报告。":L"本轮有异常或部分证据不足，交开发者核查。");
 }
 
+// Simulated transport exercises the *same* claim/renew/cleanup methods used
+// by the Windows candidate, including exact packets and both status layouts.
+// This is not a real-device 0x1C ACK or ownership validation.
+struct FakeLease {
+ bool modern{},permission{true},occupied{},loseClaimAck{},rejectClaim{},loseReleaseAck{},corruptClaimAck{},dropStatus{};
+ OwnerName owner{};unsigned claims{},releases{},status{},badRequests{};
+ static void SetChecksum(Report&r){unsigned sum=0;for(size_t i=3;i<32;++i)sum+=r[i];r[32]=(unsigned char)(sum&255);}
+ static bool Exchange(void*context,const Report& request,unsigned expected,Report&reply,bool){
+  auto& d=*static_cast<FakeLease*>(context);reply=Request(ReadCmd::Status);reply[4]=1;reply[5]=0;
+  if(expected==0x10){
+   ++d.status;if(request!=Request(ReadCmd::Status)){++d.badRequests;return false;}
+   if(d.dropStatus)return false;reply[6]=d.modern?d.occupied:!d.occupied;reply[7]=!d.modern&&d.occupied;reply[10]=d.permission;
+   if(!d.modern&&d.occupied)std::copy(d.owner.begin(),d.owner.end(),reply.begin()+11);
+   SetChecksum(reply);return true;
+  }
+  if(expected!=0x1C){++d.badRequests;return false;}
+  OwnerName requested{};std::copy(request.begin()+6,request.begin()+26,requested.begin());
+  if(request!=LeasePacket(requested,request[5]!=0)||request[5]>1||requested[0]==0){++d.badRequests;return false;}
+  bool okay=false;
+  if(request[5]){
+   ++d.claims;okay=!d.rejectClaim&&d.permission&&(!d.occupied||d.owner==requested);
+   if(okay){d.owner=requested;d.occupied=true;}
+  }else{
+   ++d.releases;okay=!d.occupied||d.owner==requested;if(okay){d.owner={};d.occupied=false;}
+  }
+  reply={};reply[1]=0x5A;reply[2]=0xA5;reply[3]=0x1C;reply[4]=1;reply[6]=okay?1:0;SetChecksum(reply);
+  if((request[5]&&d.loseClaimAck)||(!request[5]&&d.loseReleaseAck))return false;
+  if(request[5]&&d.corruptClaimAck)reply[32]^=1;
+  return true;
+ }
+};
+static bool LeaseSelfTest(){
+ Identity id{};std::wostringstream log;sessionApproved=true;targetChanged=false;
+ for(bool modern:{false,true}){
+  FakeLease a{};a.modern=modern;
+  {SessionLease l(INVALID_HANDLE_VALUE,id,log,modern,FakeLease::Exchange,&a);
+   if(!l.Claim()||!a.occupied||!l.policy.owned||a.claims!=1||!l.Renew()||a.claims!=2)return false;
+   l.Close();l.Close();if(!l.policy.released||a.occupied||a.releases!=1||a.badRequests||l.commands!=3)return false;}
+  FakeLease noPermission{};noPermission.modern=modern;noPermission.permission=false;
+  {SessionLease l(INVALID_HANDLE_VALUE,id,log,modern,FakeLease::Exchange,&noPermission);if(l.Claim()||noPermission.claims!=0)return false;l.Close();if(noPermission.releases)return false;}
+  FakeLease busy{};busy.modern=modern;busy.occupied=true;busy.owner[0]='X';
+  {SessionLease l(INVALID_HANDLE_VALUE,id,log,modern,FakeLease::Exchange,&busy);if(l.Claim()||busy.claims!=0)return false;l.Close();if(busy.releases||!busy.occupied)return false;}
+  FakeLease rejected{};rejected.modern=modern;rejected.rejectClaim=true;
+  {SessionLease l(INVALID_HANDLE_VALUE,id,log,modern,FakeLease::Exchange,&rejected);if(l.Claim()||rejected.claims!=1||rejected.occupied)return false;l.Close();if(rejected.releases||!l.clearStatus)return false;}
+  FakeLease missing{};missing.modern=modern;missing.loseClaimAck=true;
+  {SessionLease l(INVALID_HANDLE_VALUE,id,log,modern,FakeLease::Exchange,&missing);if(l.Claim()||missing.claims!=1||!missing.occupied)return false;l.Close();
+   // Legacy exact own owner allows release even with failed ACK; modern
+   // claimed bit without ACK cannot prove owner, so never guess release.
+   if(modern?(missing.releases!=0||!missing.occupied):(missing.releases!=1||missing.occupied))return false;}
+  FakeLease renewLost{};renewLost.modern=modern;
+  {SessionLease l(INVALID_HANDLE_VALUE,id,log,modern,FakeLease::Exchange,&renewLost);if(!l.Claim())return false;renewLost.loseClaimAck=true;if(l.Renew()||renewLost.claims!=2)return false;l.Close();
+   if(modern?(renewLost.releases||!renewLost.occupied):(renewLost.releases!=1||renewLost.occupied))return false;}
+  FakeLease releaseLost{};releaseLost.modern=modern;releaseLost.loseReleaseAck=true;
+  {SessionLease l(INVALID_HANDLE_VALUE,id,log,modern,FakeLease::Exchange,&releaseLost);if(!l.Claim())return false;l.Close();if(releaseLost.releases!=1||releaseLost.occupied||!l.clearStatus||l.policy.released)return false;}
+  FakeLease noConsent{};noConsent.modern=modern;sessionApproved=false;
+  {SessionLease l(INVALID_HANDLE_VALUE,id,log,modern,FakeLease::Exchange,&noConsent);if(l.Claim()||noConsent.claims||noConsent.status)return false;l.Close();}
+  sessionApproved=true;
+  FakeLease removed{};removed.modern=modern;
+  {SessionLease l(INVALID_HANDLE_VALUE,id,log,modern,FakeLease::Exchange,&removed);if(!l.Claim())return false;targetChanged=true;l.Close();targetChanged=false;if(removed.releases||l.policy.released)return false;}
+  FakeLease maxRenew{};maxRenew.modern=modern;
+  {SessionLease l(INVALID_HANDLE_VALUE,id,log,modern,FakeLease::Exchange,&maxRenew);if(!l.Claim())return false;for(int i=0;i<5;++i)if(!l.Renew())return false;
+   if(l.Renew()||maxRenew.claims!=6)return false;l.Close();if(maxRenew.releases!=1||maxRenew.occupied)return false;}
+ }
+ FakeLease bad{};bad.modern=true;bad.corruptClaimAck=true;
+ {SessionLease l(INVALID_HANDLE_VALUE,id,log,true,FakeLease::Exchange,&bad);if(l.Claim()||bad.claims!=1||!bad.occupied)return false;l.Close();if(bad.releases||l.policy.owned)return false;}
+ FakeLease switched{};switched.modern=false;
+ {SessionLease l(INVALID_HANDLE_VALUE,id,log,false,FakeLease::Exchange,&switched);if(!l.Claim())return false;switched.owner={};switched.owner[0]='X';if(l.Renew())return false;l.Close();if(switched.releases||!switched.occupied)return false;}
+ sessionApproved=false;targetChanged=false;return true;
+}
 static int SelfTest(){
  unsigned k=0;for(auto cmd:{ReadCmd::Identity,ReadCmd::Architecture,ReadCmd::Status}){auto r=Request(cmd);++k;if(!Allowed(cmd)||r[0]||r[1]!=0x5A||r[2]!=0xA5||r[3]!=(unsigned char)cmd||r[4]!=2||std::any_of(r.begin()+5,r.end(),[](unsigned n){return n!=0;}))return 1;}
  if(k!=3||Allowed((ReadCmd)0x11)||Allowed((ReadCmd)0x1C)||CommandBit(ReadCmd::Identity)!=1||CommandBit(ReadCmd::Architecture)!=2||CommandBit(ReadCmd::Status)!=4||CommandBit((ReadCmd)0x11)!=0)return 2;
@@ -571,6 +791,7 @@ static int SelfTest(){
   ok=ok&&stored.find("frame,0,")!=std::string::npos&&stored.find(",132,-6,22,-229,589,4159,255,0,0,0,73,1,0,0,")!=std::string::npos&&stored.find("# SUMMARY_BEGIN")!=std::string::npos&&stored.find("# SUMMARY_END")!=std::string::npos;
   bool removed=DeleteFileW(full.c_str())!=FALSE;if(!ok||!removed)return 40;
  }
+ if(!LeaseSelfTest())return 41;
  lastError.clear();return 0;
 }
 static int NativeNoDevice(){Handle event(CreateEventW(nullptr,TRUE,FALSE,nullptr));if(!event)return 1;cancelEvent=event.value;HidD_GetHidGuid(&hidGuid);Identity candidate;bool ready=Gate(candidate);return !ready&&lastError==L"NoVaderReceiver37D7_2401"?0:2;}
@@ -608,7 +829,7 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         if(LOWORD(w)==1&&!active.load()&&!queryAttempted.load()){
             if(worker.joinable())worker.join();finalReport.clear();SetWindowTextW(dataBox,L"");
             if(!notification){SetWindowTextW(progress,L"无法订阅设备变更，已拒绝查询。");if(uiNoDeviceTest)PostQuitMessage(4);return 0;}
-            ResetEvent(cancelEvent);ResetEvent(decisionEvent);approved=false;active=true;SetWorking(true);
+            ResetEvent(cancelEvent);ResetEvent(decisionEvent);approved=false;sessionApproved=false;targetChanged=false;active=true;SetWorking(true);
             worker=std::thread([]{try{Run();}catch(...){auto t=new CompletedReport{L"诊断异常结束。已停止后续请求；本报告无法确认尝试次数。如已有完整报告片段，请一并发送，不需重测。",false};if(!PostMessageW(mainWindow,MSG_DONE,0,(LPARAM)t))delete t;}});return 0;
         }
         if(LOWORD(w)==2&&active.load()){SetEvent(cancelEvent);SetWindowTextW(progress,L"正在结束，请稍候…");return 0;}
@@ -617,13 +838,19 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
     case MSG_APPROVE:
         if(uiNoDeviceTest){approved=false;SetEvent(cancelEvent);SetEvent(decisionEvent);return 0;}
         if(!Cancelled()){
-            int a=MessageBoxW(hwnd,L"已核实单一接收器厂商接口。允许本次分别查询型号固件、协议架构、当前报告状态（最多三条，各一次）？\r\n不切换模式、不接管、不改变任何设置。没有有效的既有原生数据流即停止。",Title,MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2);
+            int a=MessageBoxW(hwnd,L"已核实单一接收器厂商接口。允许本次分别查询型号固件、协议架构、当前报告状态（最多三条，各一次）？\r\n此处只读取，不改变设置。如果未有原生流且许可已开启，稍后另行询问是否短暂开启本次原生输入会话。",Title,MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2);
             approved=a==IDYES&&!Cancelled();
         }
         if(!approved.load())SetEvent(cancelEvent);SetEvent(decisionEvent);return 0;
+    case MSG_SESSION_APPROVE:
+        if(!Cancelled()&&!uiNoDeviceTest){
+            int a=MessageBoxW(hwnd,L"现有原生数据流未确认，但手柄已允许第三方接管。是否允许本次短暂申请原生六轴读取会话？\r\n仅本次使用；正常XInput输入可能暂时暂停。工具不会改持久设置、官方映射或固件，结束会验证释放。若退出状态无法确认，现代固件预计约60秒自然到期。\r\n不愿意可直接选否，程序仍保存报告。",Title,MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2);
+            sessionApproved=a==IDYES&&!Cancelled();
+        }
+        if(!sessionApproved.load())SetEvent(cancelEvent);SetEvent(decisionEvent);return 0;
     case MSG_DONE:{auto p=(CompletedReport*)l;finalReport=p->summary;bool compound=p->journalSaved;delete p;active=false;SetWindowTextW(dataBox,finalReport.c_str());bool saved=compound||SaveAuto();SetWindowTextW(progress,saved?L"检测已结束。报告已自动保存在程序所在文件夹。\r\n把本次 Vader5-Report 报告发给开发者即可。":L"检测已结束。未能自动保存摘要；请点击复制报告或保存报告。\r\n不自动联网、不启用游戏输出。");SetWorking(false);if(compound){EnableWindow(copyButton,FALSE);EnableWindow(saveButton,FALSE);}if(uiNoDeviceTest){bool pass=saved&&Includes(finalReport,L"NoVaderReceiver37D7_2401")&&Includes(finalReport,L"查询尝试=0/3")&&!queryAttempted.load();PostQuitMessage(pass?0:3);}return 0;}
     case WM_DEVICECHANGE:
-        if(active.load()&&(w==DBT_DEVICEARRIVAL||w==DBT_DEVICEREMOVECOMPLETE)&&l){auto p=(DEV_BROADCAST_HDR*)l;if(p->dbch_devicetype==DBT_DEVTYP_DEVICEINTERFACE){auto d=(DEV_BROADCAST_DEVICEINTERFACE_W*)l;auto name=Up(d->dbcc_name);if(Includes(name,L"HID#VID_37D7&PID_2401"))SetEvent(cancelEvent);}}
+        if(active.load()&&(w==DBT_DEVICEARRIVAL||w==DBT_DEVICEREMOVECOMPLETE)&&l){auto p=(DEV_BROADCAST_HDR*)l;if(p->dbch_devicetype==DBT_DEVTYP_DEVICEINTERFACE){auto d=(DEV_BROADCAST_DEVICEINTERFACE_W*)l;auto name=Up(d->dbcc_name);if(Includes(name,L"HID#VID_37D7&PID_2401")){targetChanged=true;SetEvent(cancelEvent);}}}
         return TRUE;
     case WM_CLOSE:if(active.load()){SetEvent(cancelEvent);SetWindowTextW(progress,L"正在结束，完成后再关闭。");return 0;}DestroyWindow(hwnd);return 0;
     case WM_DESTROY:if(notification)UnregisterDeviceNotification(notification);if(font)DeleteObject(font);if(headerFont)DeleteObject(headerFont);if(backdrop)DeleteObject(backdrop);if(fieldBrush)DeleteObject(fieldBrush);PostQuitMessage(0);return 0;
