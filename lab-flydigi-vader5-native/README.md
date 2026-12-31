@@ -18,3 +18,9 @@
 - **临时原生会话是独立、明确告知并经用户选择的实验路线，尚未真机验收**。旧7.1.5.4可见Windows第三方工具的0x10 owner和SDL接管状态；现代7.2.2.8出厂重建0x1C有明确owner、第三方许可、结果ACK及60000ms租约，公开SDL支持同一临时协议。禁止0x11（两固件语义不同）。使用自有唯一owner，申请仅一次，实际确认ACK和状态（旧版精确owner；新版claimed且严格校验ACK成功），在动作边界适时同名续期，最多5次；正常/取消退出均在原独占句柄上释放并读回状态。旧版必须确认所有可见控制/raw/键鼠/许可字段回到接管前；新版只可验证 claimed/permission，不能声称实际XInput游戏恢复。若释放后字段不一致，不自动写0x11更改或恢复。已占用、许可关闭、无第二次同意、坏校验、未知owner、设备变化均不争抢；若现代ACK丢失且状态不暴露owner，不盲发释放，记录退出未确认及租约预计自然到期。当前只验证公开源码、实机侧证及注入假传输对两固件成功/拒绝/占用/丢ACK/坏校验/设备移除/续期上限/释放的完整代码路径；未验证真实自定义owner的Win32 ACK/释放，不能承诺一次实机成功。
 - 开发者端 `analyze_reference.py` 不发给玩家：基于初始静置与±90采集拟合原始轴和比例，±450为独立留出，检验完整性、初/末静止漂移、回中与公开名义量纲。禁止跨坏帧、超过25ms主机间隔或维持会话暂停进行积分。合成±90/±450及坏帧拒绝自测已执行；人工参考和主机时间只能用于判断是否值得做下一步，不能当作精确900°证明。
 - [SDL](https://github.com/libsdl-org/SDL/blob/main/src/joystick/hidapi/SDL_hidapi_flydigi.c)；[7.2.2.8 Windows真机RF坏帧](https://github.com/mkaliaha/openflydigi/issues/13)；[xpad-flydigi](https://github.com/AlexandreFournier/xpad-flydigi#motion-sensors)。不复制状态写入或修改固件。
+
+## 内部预检与读取复核（未交付玩家）
+- 只读查询 Windows 服务状态，并识别 SpaceStationService.exe；后台仍活动时，在任何设备查询前提供一次人工预检机会，不自动启停服务、不改变服务启动类型、不提权，仍不成功则停止。
+- 默认独占打开，只在 Windows 返回共享冲突或拒绝访问时尝试标准 HID 共享访问一次，原设备拓扑与权限不变。共享控制前必须确认官方服务不存在或已停止、已知竞争进程退出，且只允许 37D7:2401 Type130 / 7.1.5.4 / receiver 0.4.6.7 的原装2.4G 候选继续。现代或其它型号不走共享接管。
+- 共享接口仍需明确会话同意，依旧先确认没有占用者，临时接管后需要精确自有 owner 回读，异常或外部状态变化停止；绝不抢占、自动反复重接。真实并发仲裁及恢复仍需实际设备验证，不能承诺900°。
+- Windows HID共享读取参考：libusb/hidapi 的 Windows backend、Vader5Hub 同固件真实设备的 HidStream.cs；后台服务竞争参考 Vader5Hub GUIDE、bohewu/vader5-pro-mapper 与 SDL 3.4.20，均不等于本程序实机验收。

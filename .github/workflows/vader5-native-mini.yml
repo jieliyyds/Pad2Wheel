@@ -1,7 +1,7 @@
 name: Build isolated Vader5 native-input mini diagnostic
 on:
   push:
-    branches: ['lab/vader5-native-mini', 'lab/vader5-native-preflight-internal-20261231']
+    branches: ['lab/vader5-native-mini', 'lab/vader5-native-preflight-internal-20261231', 'lab/vader5-native-read-verified-internal-20261231']
 permissions:
   contents: read
 jobs:

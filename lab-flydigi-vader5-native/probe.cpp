@@ -30,10 +30,10 @@ extern "C" {
 #include <cmath>
 
 static constexpr const wchar_t* Title=L"Pad2Wheel · 飞智黑武士5 Pro 原生六轴验证";
-static constexpr UINT MSG_TEXT=WM_APP+1, MSG_DONE=WM_APP+2, MSG_APPROVE=WM_APP+3, MSG_SESSION_APPROVE=WM_APP+4;
+static constexpr UINT MSG_TEXT=WM_APP+1, MSG_DONE=WM_APP+2, MSG_APPROVE=WM_APP+3, MSG_SESSION_APPROVE=WM_APP+4, MSG_PREFLIGHT_APPROVE=WM_APP+5;
 static HWND mainWindow{},intro{},progress{},dataBox{},startButton{},cancelButton{},copyButton{},saveButton{};
 static HANDLE cancelEvent{},decisionEvent{};
-static std::atomic<bool> active{false},approved{false},queryAttempted{false},sessionApproved{false},targetChanged{false};
+static std::atomic<bool> active{false},approved{false},queryAttempted{false},sessionApproved{false},targetChanged{false},preflightApproved{false};
 static std::thread worker;
 static bool uiNoDeviceTest=false;
 static HDEVNOTIFY notification{};
@@ -161,6 +161,16 @@ static std::wstring OpenFailure(const wchar_t* phase,DWORD error){
  else if(error==ERROR_ACCESS_DENIED)reason+=L"；Windows拒绝访问，不能判定是权限还是占用。";
  else if(error==ERROR_FILE_NOT_FOUND||error==ERROR_DEVICE_NOT_CONNECTED||error==ERROR_PATH_NOT_FOUND)reason+=L"；接口暂不可用或已断开。";
  return reason;
+}
+static bool SharedControlPreflight(){
+ DWORD error{};const auto state=SpaceStationServiceState(error);
+ if(state!=ServiceGate::Absent&&state!=ServiceGate::Stopped)
+  return Fail(Code(L"SharedControlNeedsKnownStoppedOfficialService",error));
+ return !BusyPrograms();
+}
+static bool CanTrySharedOpen(DWORD error){return error==ERROR_SHARING_VIOLATION||error==ERROR_ACCESS_DENIED;}
+static bool SharedLegacyIdentity(unsigned type,unsigned fw,unsigned connection,unsigned receiver){
+ return type==130&&fw==0x7154&&connection==2&&receiver==0x0467;
 }
 static bool LayoutAllowed(const Layout&,USHORT,USHORT,USHORT);
 static bool Descriptor(HANDLE h,Layout& out){
@@ -335,7 +345,8 @@ static bool Observe(HANDLE h,const Identity&id,unsigned ms,unsigned& frames){
  auto start=GetTickCount64();while(GetTickCount64()-start<ms){Report r{};DWORD n{};auto io=Transfer(h,r,false,id.layout.input,25,n);if(io==Io::Timeout)continue;if(io!=Io::Complete)return Fail(L"PassiveReadError");auto p=Classify(r,n);if(p==Packet::Reply)return Fail(L"UnexpectedExistingReply_OtherClient");if(p==Packet::Malformed)return Fail(L"PassiveMalformedFrame");if(p==Packet::State)++frames;}return true;
 }
 static unsigned CommandBit(ReadCmd c){return c==ReadCmd::Identity?1u:c==ReadCmd::Architecture?2u:c==ReadCmd::Status?4u:0u;}
-static bool Query(HANDLE h,const Identity&id,ReadCmd cmd,unsigned& attempts,unsigned& sent,Report& reply){
+static bool Query(HANDLE h,const Identity&id,ReadCmd cmd,unsigned& attempts,unsigned& sent,Report& reply,bool shared=false){
+ if(shared&&!SharedControlPreflight())return false;
  if(!Allowed(cmd)||(sent&CommandBit(cmd))||!approved.load()||attempts>=3||Cancelled()||!Recheck(id,h))return Fail(lastError.empty()?L"ReadRequestGate":lastError);
  unsigned pre=0;if(!Observe(h,id,100,pre))return false;
  auto req=Request(cmd);DWORD n{};++attempts;sent|=CommandBit(cmd);queryAttempted=true;
@@ -343,6 +354,7 @@ static bool Query(HANDLE h,const Identity&id,ReadCmd cmd,unsigned& attempts,unsi
  auto start=GetTickCount64();while(GetTickCount64()-start<1500){Report r{};auto io=Transfer(h,r,false,id.layout.input,30,n);
   if(io==Io::Timeout)continue;if(io!=Io::Complete)return Fail(L"QueryReadError");
   auto kind=Classify(r,n);if(kind==Packet::Malformed)return Fail(L"QueryMalformed");
+  if(shared&&kind==Packet::Other&&r[3]==0x11)return Fail(L"ExternalStatusChangedDuringSharedQuery");
   if(kind==Packet::Reply){if(r[3]!=(unsigned char)cmd)return Fail(L"UnexpectedOtherReply");reply=r;return true;}
  }
  return Fail(L"QueryTimeout_NoRetry");
@@ -398,17 +410,19 @@ struct LeasePolicy {
 struct SessionLease {
  HANDLE h;const Identity& id;std::wostringstream& log;
  LeasePolicy policy{};OwnerName owner{NewOwner()};
- unsigned commands{},statusQueries{};ULONGLONG renewedAt{};
+ unsigned commands{},statusQueries{};ULONGLONG renewedAt{};bool shared{};
  bool closed{},claimAck{},restoreAck{},clearStatus{},controlStateRestored{},renewalAckAmbiguous{};
  std::array<unsigned char,5> initialStatus{};
  using TestExchange=bool(*)(void*,const Report&,unsigned,Report&,bool);
  TestExchange fake{};void* fakeContext{};
  SessionLease(HANDLE handle,const Identity& identity,std::wostringstream& report,bool modern,TestExchange test=nullptr,void* context=nullptr):h(handle),id(identity),log(report),fake(test),fakeContext(context){policy.modern=modern;}
- bool GateForSession(){return fake||Recheck(id,h);}
+ bool GateForSession(){return fake||((!shared||(!policy.modern&&SharedControlPreflight()))&&Recheck(id,h));}
  bool Exchange(Report request,unsigned expected,Report& reply,bool cleanup=false){
   if(fake)return fake(fakeContext,request,expected,reply,cleanup);
   if(targetChanged.load()||(!cleanup&&Cancelled()))return false;
-  // A cleanup write still uses the original exclusive handle; never reopen.
+  if(shared&&!cleanup&&!SharedControlPreflight())return false;
+  // Cleanup uses only the original authenticated handle; never reopen.
+  // On shared legacy, pre-release status must echo the exact unique owner.
   Layout current{};if(!Descriptor(h,current)||current.input!=id.layout.input||current.output!=id.layout.output||current.revision!=id.layout.revision)return false;
   DWORD bytes=0;
   if(Transfer(h,request,true,id.layout.output,350,bytes,cleanup)!=Io::Complete||bytes!=33)return false;
@@ -581,7 +595,7 @@ struct FrameJournal {
  }
  ~FrameJournal(){if(file)Flush();}
 };
-static bool Capture(HANDLE h,const Identity&id,size_t index,PhaseStats& stat,FreezeWatch& watch,StreamStats& all,bool strict,FrameJournal& journal){
+static bool Capture(HANDLE h,const Identity&id,size_t index,PhaseStats& stat,FreezeWatch& watch,StreamStats& all,bool strict,FrameJournal& journal,bool shared=false){
  // Continuous read: no potentially slow PnP re-enumeration between phases. The open exclusive handle cannot retarget; device change notifications cancel.
  if(Cancelled())return Fail(L"CancelledOrTargetChanged");const auto&p=phases[index];auto begin=GetTickCount64(),lastUi=begin-1000;
  if(!journal.Marker("begin",index))return Fail(L"FrameJournalStartFailed");
@@ -594,6 +608,7 @@ static bool Capture(HANDLE h,const Identity&id,size_t index,PhaseStats& stat,Fre
   if(io!=Io::Complete)return Fail(L"StateReadError");
   auto kind=Classify(r,n);if(kind==Packet::Malformed){++all.malformed;if(!journal.Marker("malformed",index,n))return Fail(L"FrameJournalWriteFailed");if(gap)return Fail(L"ValidFrameGapOver250ms_NoReacquire");continue;}
   if(kind==Packet::Reply)return Fail(L"UnexpectedControlReplyDuringTest");
+  if(shared&&kind==Packet::Other&&r[3]==0x11)return Fail(L"UnexpectedExternalStatusNoticeDuringSharedCapture");
   if(kind!=Packet::State){if(!journal.Marker("other",index,n))return Fail(L"FrameJournalWriteFailed");if(gap)return Fail(L"ValidFrameGapOver250ms_NoReacquire");continue;}
   if(!Checksum(r))++all.checksumBad;else if(r[32]==0&&!TailZero(r))++all.crcZeroMatched;if(TailZero(r))++all.tailZero;
   auto s=DecodeState(r);if(ZeroSix(s.motion))++all.zeroSix;
@@ -649,39 +664,69 @@ static void Run(){
  struct Release{HANDLE h;~Release(){ReleaseMutex(h);}}release{lock.value};
  Identity id;Status(L"核实单一原装接收器及原生接口…");
  if(!Gate(id)){
-  if(lastError==L"OfficialSpaceStationServiceActive"||lastError==L"OfficialSpaceStationStillRunning")
-   done(L"空间站或其后台服务仍在运行，未读取或查询设备；关闭窗口不一定退出后台。无需反复测试，请保留此报告。");
-  else done(L"设备门禁未通过，未查询。");
-  return;
+  if(lastError==L"OfficialSpaceStationServiceActive"||lastError==L"OfficialSpaceStationStillRunning"){
+   // One guided preflight correction only, before opening any input handle
+   // or issuing commands. No automatic service/process changes.
+   log<<L"初次检查：空间站或后台服务仍活动。尚未查询设备。\r\n";
+   ResetEvent(decisionEvent);preflightApproved=false;
+   PostMessageW(mainWindow,MSG_PREFLIGHT_APPROVE,0,0);
+   HANDLE options[]={cancelEvent,decisionEvent};
+   if(WaitForMultipleObjects(2,options,FALSE,INFINITE)!=WAIT_OBJECT_0+1||!preflightApproved.load()||Cancelled()){
+    done(L"未继续后台预检；未读取或查询设备。");return;
+   }
+   if(!Gate(id)){done(L"再次预检仍未通过，未读取或查询设备；不再重试。");return;}
+   log<<L"一次性后台预检已通过。\r\n";
+  }else{done(L"设备门禁未通过，未查询。");return;}
  }
  DWORD serviceError{};auto service=SpaceStationServiceState(serviceError);
  log<<L"空间站后台服务状态="<<(service==ServiceGate::Absent?L"未安装":service==ServiceGate::Stopped?L"已停止":service==ServiceGate::Active?L"仍活动":L"无法确认")<<L"；状态查询错误码="<<serviceError<<L"\r\n";
  if(service==ServiceGate::Active){Fail(L"OfficialSpaceStationServiceActive");done(L"空间站后台服务仍在运行，未读取或查询设备。");return;}
  log<<L"VID:PID=37D7:2401；FFEE:0000接收器标志；FFA0:0001；无编号 HID；33/33；USB REV="<<Hex(id.layout.revision,4)<<L"；MI="<<(Includes(id.path,L"MI_01")?L"01":L"02")<<L"\r\n";
  // Passive before consent; no device write. Close the metadata-selected read-only handle before RW open.
- unsigned pre=0;{
+ unsigned pre=0;bool passiveShared=false;{
   Handle h(CreateFileW(id.path.c_str(),GENERIC_READ,0,nullptr,OPEN_EXISTING,FILE_FLAG_OVERLAPPED,nullptr));
-  if(!h){const DWORD error=GetLastError();Fail(OpenFailure(L"PassiveExclusiveOpenFailed",error));done(L"被动观测无法完成，未查询。");return;}
+  if(!h){
+   const DWORD error=GetLastError();log<<OpenFailure(L"PassiveExclusiveOpenFailed",error)<<L"\r\n";
+   if(!CanTrySharedOpen(error)||Cancelled()||BusyPrograms()){if(lastError.empty())Fail(OpenFailure(L"PassiveExclusiveOpenFailed",error));done(L"被动观测无法完成，未查询。");return;}
+   // Standard Windows HID read-only sharing, no writes, no elevated access.
+   h.value=CreateFileW(id.path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,FILE_FLAG_OVERLAPPED,nullptr);
+   if(!h){const DWORD err=GetLastError();Fail(OpenFailure(L"PassiveSharedOpenFailed",err));done(L"共享只读打开也失败，未查询。");return;}
+   passiveShared=true;
+  }
+  log<<L"被动打开方式="<<(passiveShared?L"共享只读":L"独占只读")<<L"\r\n";
   if(!Recheck(id,h.value)||!Observe(h.value,id,2000,pre)){done(L"被动观测无法完成，未查询。");return;}
  }
  log<<L"查询前2秒可见EF格式帧（未验证内容）="<<pre<<L"\r\n";
  PostMessageW(mainWindow,MSG_APPROVE,0,0);HANDLE choices[]={cancelEvent,decisionEvent};
  if(WaitForMultipleObjects(2,choices,FALSE,INFINITE)!=WAIT_OBJECT_0+1||!approved.load()||Cancelled()){done(L"未授权查询，已停止。");return;}
+ bool activeShared=false;
  Handle h(CreateFileW(id.path.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,FILE_FLAG_OVERLAPPED,nullptr));
- if(!h){const DWORD error=GetLastError();Fail(OpenFailure(L"ActiveExclusiveOpenFailed",error));done(L"厂商接口无法独占打开，未查询。");return;}
+ if(!h){
+  const DWORD error=GetLastError();log<<OpenFailure(L"ActiveExclusiveOpenFailed",error)<<L"\r\n";
+  if(!CanTrySharedOpen(error)||Cancelled()||!SharedControlPreflight()){if(lastError.empty())Fail(OpenFailure(L"ActiveExclusiveOpenFailed",error));done(L"厂商接口无法独占打开，未查询。");return;}
+  // Opening is not permission to claim; only identity/status queries below
+  // are allowed before exact legacy identity and explicit session consent.
+  h.value=CreateFileW(id.path.c_str(),GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,FILE_FLAG_OVERLAPPED,nullptr);
+  if(!h){const DWORD err=GetLastError();Fail(OpenFailure(L"ActiveSharedOpenFailed",err));done(L"共享接口也无法打开，未查询。");return;}
+  activeShared=true;
+ }
+ log<<L"查询打开方式="<<(activeShared?L"共享HID":L"独占HID")<<L"\r\n";
  if(!Recheck(id,h.value)){done(L"厂商接口发生变化，未查询。");return;}
  Status(L"正在查询一次性身份、协议和现有报告状态…");
  Report identity{},arch{},status{};
  // Read identity first: never query additional commands on a contrary type.
- if(!Query(h.value,id,ReadCmd::Identity,attempts,sent,identity)||!Ack(identity,ReadCmd::Identity)){done(L"身份回应未核实，不继续查询。");return;}
+ if(!Query(h.value,id,ReadCmd::Identity,attempts,sent,identity,activeShared)||!Ack(identity,ReadCmd::Identity)){done(L"身份回应未核实，不继续查询。");return;}
  auto m=DecodeIdentity(identity);log<<L"DeviceType="<<m.type<<L"；FW="<<Hex(m.fw,4)<<L"；接收器FW字段="<<Hex(m.receiverFw,4)<<L"；连接类型原码="<<m.connection<<L"\r\n";
  if(m.type!=130||!Bcd(m.fw)||(m.fw!=0x7154&&m.fw!=0x7228)||m.connection==0||m.connection>2){done(L"型号、固件或连接身份不符合候选条件。");return;}
+ if(activeShared&&!SharedLegacyIdentity(m.type,m.fw,m.connection,m.receiverFw)){
+  done(L"共享读取候选仅适用于已核对的旧协议机型和接收器版本；未进行后续查询或接管。");return;
+ }
  if(m.fw==0x7228&&!ModernAckChecksum(identity,ReadCmd::Identity)){done(L"现代身份回复累加校验未核实；不继续查询，不改变请求格式。 ");return;}
- if(!Query(h.value,id,ReadCmd::Architecture,attempts,sent,arch)){done(L"协议未确认，不推断旧架构。");return;}
+ if(!Query(h.value,id,ReadCmd::Architecture,attempts,sent,arch,activeShared)){done(L"协议未确认，不推断旧架构。");return;}
  auto family=DecodeArchitecture(arch,m);if(family==Architecture::Unknown){done(L"协议架构、版本或连接类型不匹配，停止。");return;}
  bool strict=family==Architecture::Modern;if(strict&&!ModernAckChecksum(arch,ReadCmd::Architecture)){done(L"现代架构回复累加校验未核实，停止。");return;}log<<L"协议="<<(strict?L"GPA6/现代，检查8位累加校验":L"旧7.1.x，回复和数据累加校验仅观察")<<L"\r\n";
  if(strict)log<<L"07版本三元组="<<U16(arch[6],arch[7])<<L"/"<<U16(arch[8],arch[9])<<L"/"<<U16(arch[10],arch[11])<<L"\r\n";
- if(!Query(h.value,id,ReadCmd::Status,attempts,sent,status)){done(L"现有报告状态无法确定，停止。");return;}
+ if(!Query(h.value,id,ReadCmd::Status,attempts,sent,status,activeShared)){done(L"现有报告状态无法确定，停止。");return;}
  if(strict&&!ModernAckChecksum(status,ReadCmd::Status)){done(L"现代状态回复累加校验未核实，停止。");return;}
  auto st=DecodeStatus(status,strict);
  if(!st.valid){done(L"状态格式未验证；不推断接管。");return;}
@@ -691,7 +736,7 @@ static void Run(){
  unsigned post=0;if(!Observe(h.value,id,2000,post)){done(L"查询后被动观察异常。");return;}
  log<<L"查询后2秒可见EF格式帧="<<post<<L"\r\n";
  if(!journal.Open(m.fw,m.receiverFw,m.connection,strict)){done(L"无法创建完整报告，未开始动作或申请临时会话。");return;}
- SessionLease session(h.value,id,log,strict);lease=&session;
+ SessionLease session(h.value,id,log,strict);session.shared=activeShared;lease=&session;
  if(!post||(!strict&&!st.raw)){
   if(!st.permission){done(L"既有原生流未确认且第三方许可未开启；未改任何配置。请把报告发给开发者，不需反复测试。");return;}
   ResetEvent(decisionEvent);sessionApproved=false;
@@ -706,13 +751,14 @@ static void Run(){
  std::array<PhaseStats,phases.size()> stats{};FreezeWatch watch{};
  all.last=GetTickCount64();
  for(size_t i=0;i<phases.size();++i){
+  if(activeShared&&!SharedControlPreflight()){done(L"外部程序或官方后台状态发生变化，停止，不争抢。");return;}
   if(session.NeedRenew(phases[i].ms)){
    Status(L"请保持当前位置不动，正在维持本次临时原生连接…");
    if(!journal.Marker("renew_begin",i)||!session.Renew()||!journal.Marker("renew_end",i)){done(L"临时原生会话续期未确认，已保留本轮数据。");return;}
    // Explicit control pause at a phase boundary only; never integrate across it.
    all.last=GetTickCount64();watch=FreezeWatch{};
   }
-  bool ok=Capture(h.value,id,i,stats[i],watch,all,strict,journal);PhaseLine(log,phases[i],stats[i]);if(!ok){done(L"已保留已有阶段的汇总及逐帧数据；连接、时间或数据证据不完整，停止。");return;}}
+  bool ok=Capture(h.value,id,i,stats[i],watch,all,strict,journal,activeShared);PhaseLine(log,phases[i],stats[i]);if(!ok){done(L"已保留已有阶段的汇总及逐帧数据；连接、时间或数据证据不完整，停止。");return;}}
  auto changed=ChangingFields({&stats[1],&stats[3],&stats[5],&stats[7],&stats[9]});
  bool gravity=stats[0].n&&stats[0].gravityNear>=stats[0].n*4/5&&stats[14].gravityNear>=stats[14].n*4/5;
  bool motion=gravity&&DirectionEvidence(stats[1],stats[3])&&DirectionEvidence(stats[5],stats[7])&&PoseEvidence(stats[9])&&changed[0]==3&&changed[1]==3&&!watch.frozen;
@@ -891,6 +937,17 @@ static int SelfTest(){
  if(!KnownOfficialProcess(Up(L"SpaceStationService.exe"))||KnownOfficialProcess(Up(L"notSpaceStationService.exe")))return 43;
  if(!Includes(OpenFailure(L"PassiveExclusiveOpenFailed",ERROR_SHARING_VIOLATION),L"code=32")||
     !Includes(OpenFailure(L"ActiveExclusiveOpenFailed",ERROR_ACCESS_DENIED),L"code=5"))return 44;
+ if(!CanTrySharedOpen(ERROR_SHARING_VIOLATION)||!CanTrySharedOpen(ERROR_ACCESS_DENIED)||
+    CanTrySharedOpen(ERROR_DEVICE_NOT_CONNECTED)||CanTrySharedOpen(ERROR_FILE_NOT_FOUND)||CanTrySharedOpen(ERROR_SUCCESS))return 45;
+ if(!SharedLegacyIdentity(130,0x7154,2,0x0467)||SharedLegacyIdentity(130,0x7228,1,0x0485)||
+    SharedLegacyIdentity(130,0x7154,1,0x0467)||SharedLegacyIdentity(130,0x7154,2,0x0468)||
+    SharedLegacyIdentity(131,0x7154,2,0x0467))return 46;
+ // Vendor identity layout checked against independently captured Windows
+ // 7.1.5.4/0.4.6.7 receiver response; unrelated bytes omitted.
+ Report legacy{};legacy[1]=0x5A;legacy[2]=0xA5;legacy[3]=1;legacy[4]=1;legacy[6]=130;legacy[7]=2;
+ legacy[16]=0x71;legacy[17]=0x54;legacy[18]=0x04;legacy[19]=0x67;
+ auto ident=DecodeIdentity(legacy);
+ if(!Ack(legacy,ReadCmd::Identity)||!SharedLegacyIdentity(ident.type,ident.fw,ident.connection,ident.receiverFw))return 47;
  lastError.clear();return 0;
 }
 static int NativeNoDevice(){Handle event(CreateEventW(nullptr,TRUE,FALSE,nullptr));if(!event)return 1;cancelEvent=event.value;HidD_GetHidGuid(&hidGuid);Identity candidate;bool ready=Gate(candidate);return !ready&&lastError==L"NoVaderReceiver37D7_2401"?0:2;}
@@ -934,10 +991,16 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         if(LOWORD(w)==2&&active.load()){SetEvent(cancelEvent);SetWindowTextW(progress,L"正在结束，请稍候…");return 0;}
         if(LOWORD(w)==3&&!active.load())Copy();if(LOWORD(w)==4&&!active.load())Save();return 0;
     case MSG_TEXT:{auto p=(std::wstring*)l;if(!Cancelled())SetWindowTextW(progress,p->c_str());delete p;return 0;}
+    case MSG_PREFLIGHT_APPROVE:
+        if(!Cancelled()&&!uiNoDeviceTest){
+            int a=MessageBoxW(hwnd,L"检测到飞智空间站后台仍在运行。关闭窗口不一定退出服务。\r\n如果你愿意，可在 Windows 服务中手动临时停止 Flydigi Space Station Service（不要禁用或修改启动类型），然后点击是继续一次预检；测试后自行恢复服务。\r\n不方便请选否，这次没有查询设备。工具不会替你停止或更改服务。",Title,MB_YESNO|MB_ICONINFORMATION|MB_DEFBUTTON2);
+            preflightApproved=a==IDYES&&!Cancelled();
+        }
+        if(!preflightApproved.load())SetEvent(cancelEvent);SetEvent(decisionEvent);return 0;
     case MSG_APPROVE:
         if(uiNoDeviceTest){approved=false;SetEvent(cancelEvent);SetEvent(decisionEvent);return 0;}
         if(!Cancelled()){
-            int a=MessageBoxW(hwnd,L"已核实单一接收器厂商接口。允许本次分别查询型号固件、协议架构、当前报告状态（最多三条，各一次）？\r\n此处只读取，不改变设置。如果未有原生流且许可已开启，稍后另行询问是否短暂开启本次原生输入会话。",Title,MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2);
+            int a=MessageBoxW(hwnd,L"已核实单一接收器厂商接口。允许本次分别查询型号固件、协议架构、当前报告状态（最多三条，各一次）？\r\n此处只读取，不改变设置；如果独占打开失败，可能使用标准共享接口，且仍限制为已核对的机型和固件。如果未有原生流且许可已开启，稍后另行询问是否短暂开启本次原生输入会话。",Title,MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2);
             approved=a==IDYES&&!Cancelled();
         }
         if(!approved.load())SetEvent(cancelEvent);SetEvent(decisionEvent);return 0;
