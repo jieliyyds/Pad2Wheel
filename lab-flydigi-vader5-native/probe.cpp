@@ -337,7 +337,8 @@ struct SessionLease {
  HANDLE h;const Identity& id;std::wostringstream& log;
  LeasePolicy policy{};OwnerName owner{NewOwner()};
  unsigned commands{},statusQueries{};ULONGLONG renewedAt{};
- bool closed{},claimAck{},restoreAck{},clearStatus{},renewalAckAmbiguous{};
+ bool closed{},claimAck{},restoreAck{},clearStatus{},controlStateRestored{},renewalAckAmbiguous{};
+ std::array<unsigned char,5> initialStatus{};
  using TestExchange=bool(*)(void*,const Report&,unsigned,Report&,bool);
  TestExchange fake{};void* fakeContext{};
  SessionLease(HANDLE handle,const Identity& identity,std::wostringstream& report,bool modern,TestExchange test=nullptr,void* context=nullptr):h(handle),id(identity),log(report),fake(test),fakeContext(context){policy.modern=modern;}
@@ -366,15 +367,24 @@ struct SessionLease {
   return DecodeStatus(status,policy.modern).valid&&(!policy.modern||ModernAckChecksum(status,ReadCmd::Status));
  }
  bool AckFor(const Report&reply)const{return policy.modern?LeaseAckModern(reply):LeaseAckLegacy(reply);}
+ bool RestoredStatus(const Report&status)const{
+  auto s=DecodeStatus(status,policy.modern);if(!s.valid||s.occupied)return false;
+  // Legacy exposes all five flags: confirm ordinary/raw/keyboard/mouse and
+  // third-party permission equal the fresh pre-claim state. Modern exposes
+  // only claimed and permission: do not pretend to verify XInput flags.
+  if(policy.modern)return status[10]==initialStatus[4];
+  return std::equal(initialStatus.begin(),initialStatus.end(),status.begin()+6);
+ }
  bool Claim(){
   if(!sessionApproved.load()||!GateForSession())return Fail(L"SessionConsentOrIdentity");
   Report before{},ack{},after{};
   if(!StatusNow(before)||!policy.Begin(before,true))return Fail(L"SessionPermissionMissingOrOccupied");
+  std::copy(before.begin()+6,before.begin()+11,initialStatus.begin());
   ++commands;claimAck=Exchange(LeasePacket(owner,true),0x1C,ack)&&AckFor(ack);
   // One fresh status read, no repeated claim even if ACK was lost.
   bool known=StatusNow(after,Cancelled()&&!targetChanged.load());
   bool confirmed=known&&policy.Confirm(after,owner,claimAck);
-  if(known&&!DecodeStatus(after,policy.modern).occupied){clearStatus=true;policy.released=true;}
+  if(known&&!DecodeStatus(after,policy.modern).occupied){clearStatus=true;controlStateRestored=RestoredStatus(after);policy.released=controlStateRestored;}
   log<<L"临时原生会话：请求一次；ACK="<<claimAck<<L"；状态确认="<<confirmed<<L"\r\n";
   if(!confirmed)return Fail(L"SessionClaimUnconfirmed_NoRetry");
   renewedAt=GetTickCount64();return true;
@@ -400,17 +410,18 @@ struct SessionLease {
     Report before{},ack{},after{};
     if(StatusNow(before,true)){
      auto status=DecodeStatus(before,policy.modern);
-     if(status.valid&&!status.occupied){clearStatus=true;policy.released=true;}
+     if(status.valid&&!status.occupied){clearStatus=true;controlStateRestored=RestoredStatus(before);policy.released=controlStateRestored;}
      else if(policy.CanRelease(before,owner)&&(!policy.modern||!renewalAckAmbiguous)){
       policy.releaseAttempted=true;++commands;
       restoreAck=Exchange(LeasePacket(owner,false),0x1C,ack,true)&&AckFor(ack);
       bool known=StatusNow(after,true);
       clearStatus=known&&!DecodeStatus(after,policy.modern).occupied;
-      policy.released=clearStatus&&restoreAck;
+      controlStateRestored=known&&RestoredStatus(after);
+      policy.released=clearStatus&&restoreAck&&controlStateRestored;
      }
     }
    }
-   log<<L"临时会话控制请求="<<commands<<L"；状态查询="<<statusQueries<<L"；续期="<<policy.renewals<<L"；释放ACK="<<restoreAck<<L"；末次确认无人占用="<<clearStatus<<L"\r\n";
+   log<<L"临时会话控制请求="<<commands<<L"；状态查询="<<statusQueries<<L"；续期="<<policy.renewals<<L"；释放ACK="<<restoreAck<<L"；末次确认无人占用="<<clearStatus<<L"；公开状态字段恢复="<<controlStateRestored<<L"（现代仅接管/许可，旧含控制/raw/键鼠；不是实际游戏恢复验证）\r\n";
    if(!policy.released)log<<L"临时会话的退出状态未完全确认；未重复写入、未强制释放他人。原生输入可能暂时受影响。请关闭本工具并等待恢复；现代固件预计由约60秒租约自然到期，旧固件具体时间未实测。若未恢复也请随报告告知开发者，不需反复测试。\r\n";
   }catch(...){}
  }
@@ -647,14 +658,14 @@ static void Run(){
 // by the Windows candidate, including exact packets and both status layouts.
 // This is not a real-device 0x1C ACK or ownership validation.
 struct FakeLease {
- bool modern{},permission{true},occupied{},loseClaimAck{},rejectClaim{},loseReleaseAck{},corruptClaimAck{},dropStatus{};
+ bool modern{},permission{true},occupied{},loseClaimAck{},rejectClaim{},loseReleaseAck{},corruptClaimAck{},dropStatus{},stickyRawOnRelease{};
  OwnerName owner{};unsigned claims{},releases{},status{},badRequests{};
  static void SetChecksum(Report&r){unsigned sum=0;for(size_t i=3;i<32;++i)sum+=r[i];r[32]=(unsigned char)(sum&255);}
  static bool Exchange(void*context,const Report& request,unsigned expected,Report&reply,bool){
   auto& d=*static_cast<FakeLease*>(context);reply=Request(ReadCmd::Status);reply[4]=1;reply[5]=0;
   if(expected==0x10){
    ++d.status;if(request!=Request(ReadCmd::Status)){++d.badRequests;return false;}
-   if(d.dropStatus)return false;reply[6]=d.modern?d.occupied:!d.occupied;reply[7]=!d.modern&&d.occupied;reply[10]=d.permission;
+   if(d.dropStatus)return false;reply[6]=d.modern?d.occupied:!d.occupied;reply[7]=!d.modern&&(d.occupied||(d.stickyRawOnRelease&&d.releases));reply[10]=d.permission;
    if(!d.modern&&d.occupied)std::copy(d.owner.begin(),d.owner.end(),reply.begin()+11);
    SetChecksum(reply);return true;
   }
@@ -695,6 +706,11 @@ static bool LeaseSelfTest(){
   FakeLease renewLost{};renewLost.modern=modern;
   {SessionLease l(INVALID_HANDLE_VALUE,id,log,modern,FakeLease::Exchange,&renewLost);if(!l.Claim())return false;renewLost.loseClaimAck=true;if(l.Renew()||renewLost.claims!=2)return false;l.Close();
    if(modern?(renewLost.releases||!renewLost.occupied):(renewLost.releases!=1||renewLost.occupied))return false;}
+  if(!modern){
+   FakeLease sticky{};sticky.stickyRawOnRelease=true;
+   {SessionLease l(INVALID_HANDLE_VALUE,id,log,false,FakeLease::Exchange,&sticky);if(!l.Claim())return false;l.Close();
+    if(sticky.releases!=1||sticky.occupied||!l.clearStatus||l.controlStateRestored||l.policy.released)return false;}
+  }
   FakeLease releaseLost{};releaseLost.modern=modern;releaseLost.loseReleaseAck=true;
   {SessionLease l(INVALID_HANDLE_VALUE,id,log,modern,FakeLease::Exchange,&releaseLost);if(!l.Claim())return false;l.Close();if(releaseLost.releases!=1||releaseLost.occupied||!l.clearStatus||l.policy.released)return false;}
   FakeLease noConsent{};noConsent.modern=modern;sessionApproved=false;
@@ -813,7 +829,7 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         font=CreateFontW(-D(17),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");
         headerFont=CreateFontW(-D(21),0,0,0,FW_BOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");
         Ctrl(L"STATIC",L"黑武士5 Pro · 2.4G 原生角度参考 V1",0,22,15,690,31,0,0,headerFont);
-        intro=Ctrl(L"STATIC",L"① 仅连接黑武士5 Pro原装接收器，使用日常原装2.4G XInput连接，不插 USB 线。\r\n② 保持手柄现有板载配置。退出空间站、Pad2Wheel、Steam和其他手柄工具；不要更改体感映射或升级固件。\r\n③ 先观察两秒并核实原生流，确认后按画面做90/450度参考、扳机等操作约2分钟。画个十字当作起点，转450要一整圈加四分之一圈。不会改设置或启用vJoy。",0,22,51,700,106);
+        intro=Ctrl(L"STATIC",L"① 仅用原装2.4G XInput接收器，不插线；不切换模式、不更改体感映射、不升级固件。\r\n② 若愿意临时读取，可先在空间站选择开启“允许第三方应用接管映射”，随后退出空间站、Steam及其他手柄工具。\r\n③ 画十字作起点，点开始。按提示做90/450参考（450为一整圈加四分之一圈），约2分钟。",0,22,51,700,106);
         progress=Ctrl(L"STATIC",L"准备好后，点击开始检测。",0,22,170,700,70,0,0,headerFont);
         dataBox=Ctrl(L"EDIT",L"检测结束后，完整报告会出现在这里。",ES_MULTILINE|ES_READONLY|WS_VSCROLL|ES_AUTOVSCROLL,22,247,700,205,0,WS_EX_CLIENTEDGE);
         startButton=Ctrl(L"BUTTON",L"开始检测",BS_DEFPUSHBUTTON,22,467,160,42,1);
