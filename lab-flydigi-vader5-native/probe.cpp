@@ -255,17 +255,20 @@ enum class Architecture { Unknown,Legacy,Modern };
 struct IdentityInfo {unsigned type{},fw{},connection{},receiverFw{};};
 static IdentityInfo DecodeIdentity(const Report&r){return {r[6],(unsigned)(r[16]<<8|r[17]),r[7],(unsigned)(r[18]<<8|r[19])};}
 static Architecture DecodeArchitecture(const Report&r,const IdentityInfo& m){
- if(m.type!=130||!Bcd(m.fw)||m.fw<0x7141)return Architecture::Unknown;
+ if(Classify(r,33)!=Packet::Reply||r[3]!=(unsigned char)ReadCmd::Architecture||m.type!=130||!Bcd(m.fw)||m.fw<0x7141)return Architecture::Unknown;
  // A successful 07 plus real GPA6 version tuple is required for modern.
  if(Ack(r,ReadCmd::Architecture)&&U16(r[6],r[7])==22&&U16(r[8],r[9])==110&&U16(r[10],r[11])==10&&m.fw==0x7228&&m.connection==1)return Architecture::Modern;
- // SDL explicitly uses legacy connection values on a negative architecture reply.
- // Only confirmed legacy family and consistent link may use this branch; timeout is never a negative reply.
- if(r[3]==7&&r[4]==0&&m.fw==0x7154&&m.connection==2)return Architecture::Legacy;
+ // An affirmative 01/00 is the SDL modern marker, never legacy even if
+ // the tuple is corrupt. A valid framed non-affirmative 07 merely permits
+ // the *read-only* status query on the exact independently observed legacy
+ // receiver/firmware/link; status must still validate before any consent.
+ // Query() rejects timeouts, wrong commands/lengths and malformed frames.
+ if(!Ack(r,ReadCmd::Architecture)&&SharedLegacyIdentity(m.type,m.fw,m.connection,m.receiverFw))return Architecture::Legacy;
  return Architecture::Unknown;
 }
 struct ReportStatus {bool valid{},controller{},raw{},permission{},occupied{};};
 static ReportStatus DecodeStatus(const Report&r,bool modern=false){
- if(!Ack(r,ReadCmd::Status))return {};for(size_t i=6;i<=10;++i)if(r[i]>1)return {};
+ if(Classify(r,33)!=Packet::Reply||!Ack(r,ReadCmd::Status))return {};for(size_t i=6;i<=10;++i)if(r[i]>1)return {};
  // Stock GPA6 7.2.2.8 uses claimed,0,0,0,third_party and 0 padding.
  // It does not report raw enabled or a claim owner's name.
  // Never interpret the reserved raw bit as disabled in modern firmware.
@@ -520,15 +523,23 @@ static constexpr std::array<Phase,16> phases={{
  {L"LT",L"手柄静止，只压左扳机：半程、到底、完全松开。",6000},
  {L"RT",L"手柄静止，只压右扳机：半程、到底、完全松开。",6000},
  {L"双扳机",L"左右扳机一起压到半程，保持2秒，一起松开。",6000},
- {L"按键",L"按下再松开A、X，再按住A，直到下一步开始。",12000},
+ {L"按键",L"先按下并松开A、X；看到长按提示才开始长按A。",12000},
  {L"静置",L"松开所有键，保持起点静止，不动摇杆和扳机。",10000},
  {L"后段复测",L"左右再转一下，各压放一次两个扳机，结束时回正。",8000}
 }};
 struct StreamStats{
  unsigned malformed{},checksumBad{},tailZero{},zeroSix{},crcZeroMatched{},suspectDrops{},holdSeen{},holdRecovered{},phantomRt{},valid{};
- ULONGLONG last{},maxGap{},holdGap{},holdStart{},holdLongest{};bool wasHold{},dropPending{};
+ ULONGLONG last{},maxGap{},holdGap{},holdStart{},holdLongest{};bool wasHold{},dropPending{},holdStarted{},holdStartedByDeadline{};
  bool Gap(ULONGLONG now){if(!last)return false;maxGap=std::max(maxGap,now-last);return now-last>250;}
  void Hold(bool held,ULONGLONG now){if(held){++holdSeen;if(!wasHold)holdStart=now;holdLongest=std::max(holdLongest,now-holdStart);if(dropPending&&now-holdGap<=100)++holdRecovered;dropPending=false;}else if(wasHold&&!dropPending){++suspectDrops;dropPending=true;holdGap=now;}wasHold=held;}
+ // First 4 seconds are the instructed A/X exercise; planned releases
+ // are not hold interruptions. From 4s on, require hold by 5.5s so
+ // a 6.5s continuous hold fits in the unchanged 12s phase.
+ void CaptureButtonHold(bool held,ULONGLONG now,ULONGLONG phaseElapsed){
+  if(phaseElapsed<4000)return;
+  if(held&&!holdStarted){holdStarted=true;holdStartedByDeadline=phaseElapsed<=5500;}
+  Hold(held,now);
+ }
 };
 // Per-host-receipt evidence, never a claim of device sample time. Only decoded
 // state data is written. No full HID descriptors, serials, IDs or control replies.
@@ -600,7 +611,7 @@ static bool Capture(HANDLE h,const Identity&id,size_t index,PhaseStats& stat,Fre
  if(Cancelled())return Fail(L"CancelledOrTargetChanged");const auto&p=phases[index];auto begin=GetTickCount64(),lastUi=begin-1000;
  if(!journal.Marker("begin",index))return Fail(L"FrameJournalStartFailed");
  while(GetTickCount64()-begin<p.ms){
-  auto now=GetTickCount64();if(now-lastUi>=800){lastUi=now;auto left=p.ms-(std::min<ULONGLONG>)(p.ms,now-begin);Status(L"步骤 "+std::to_wstring(index+1)+L"/"+std::to_wstring(phases.size())+L" · "+std::to_wstring((left+999)/1000)+L"秒\r\n"+p.hint);}
+  auto now=GetTickCount64();if(now-lastUi>=800||(index==13&&now-begin>=4000&&lastUi-begin<4000)){lastUi=now;auto left=p.ms-(std::min<ULONGLONG>)(p.ms,now-begin);Status(L"步骤 "+std::to_wstring(index+1)+L"/"+std::to_wstring(phases.size())+L" · "+std::to_wstring((left+999)/1000)+L"秒\r\n"+(index==13&&now-begin>=4000?L"现在按住A不松手，直到下一步。":p.hint));}
   if(Cancelled())return Fail(L"CancelledOrTargetChanged");
   Report r{};DWORD n{};auto io=Transfer(h,r,false,id.layout.input,20,n);now=GetTickCount64();stat.elapsed=now-begin;
   const bool gap=all.Gap(now);
@@ -625,11 +636,12 @@ static bool Capture(HANDLE h,const Identity&id,size_t index,PhaseStats& stat,Fre
   if(index==0||index==14){if(s.rt>8)++all.phantomRt;}
   if(index==13){
    bool held=(s.buttons&0x10)!=0; // body[11] bit4 A
-   all.Hold(held,now);
+   all.CaptureButtonHold(held,now,now-begin);
   }
   if(stat.n>p.ms*20)return Fail(L"StateFlood");
  }
  stat.elapsed=GetTickCount64()-begin;
+ if(all.Gap(GetTickCount64()))return Fail(L"ValidFrameGapOver250ms_NoReacquire");
  if(!journal.Marker("end",index))return Fail(L"FrameJournalEndFailed");
  return stat.n>=8||Fail(L"InsufficientValidFrames");
 }
@@ -646,9 +658,9 @@ static void ReportDone(std::wostringstream& log,bool saved=false){auto p=new Com
 
 static void Run(){
  lastError.clear();unsigned attempts=0,sent=0;StreamStats all{};std::wostringstream log;FrameJournal journal;SessionLease* lease=nullptr;
- log<<L"Pad2Wheel • 黑武士5 Pro 原生输入独立诊断（内部候选）\r\n不修改持久配置、驱动、配对、固件或输出。先做三个不同只读查询，各一次；既有原生流不足时，可在许可已开启且无占用、第二次明确同意后单次申请临时原生会话，结束验证释放；不使用0x11或官方摇杆映射。\r\n报告包含型号、固件及候选六轴参考；若已获得原生流，逐帧CSV及摘要保存在同一个文本报告（仅六轴/扳机/按键/计数/状态/校验与主机接收时间，不含设备路径、MAC、序列号及控制回复）。\r\n";
+ log<<L"Pad2Wheel • 黑武士5 Pro 原生输入独立诊断 V5（内部候选）\r\n不修改持久配置、驱动、配对、固件或输出。先做三个不同只读查询，各一次；既有原生流不足时，可在许可已开启且无占用、第二次明确同意后单次申请临时原生会话，结束验证释放；不使用0x11或官方摇杆映射。\r\n报告包含型号、固件及候选六轴参考；若已获得原生流，逐帧CSV及摘要保存在同一个文本报告（仅六轴/扳机/按键/计数/状态/校验与主机接收时间，不含设备路径、MAC、序列号及控制回复原文）。\r\n";
  auto done=[&](const wchar_t* why){
-  log<<L"\r\n有效帧="<<all.valid<<L"；异常头="<<all.malformed<<L"；校验不匹配="<<all.checksumBad<<L"；累加校验末字节0且匹配（真实线长无法确定）="<<all.crcZeroMatched<<L"；尾清零="<<all.tailZero<<L"；全零六轴="<<all.zeroSix<<L"；观察到的最长有效帧间隔ms="<<all.maxGap<<L"\r\n静置RT>8帧="<<all.phantomRt<<L"；长按A有效按住帧="<<all.holdSeen<<L"；最长连续按住ms="<<all.holdLongest<<L"；观察到松开变化="<<all.suspectDrops<<L"；100ms内重新按下="<<all.holdRecovered<<L"（玩家实际动作未知，仅作为疑似误释放）\r\n";
+  log<<L"\r\n有效帧="<<all.valid<<L"；异常头="<<all.malformed<<L"；校验不匹配="<<all.checksumBad<<L"；累加校验末字节0且匹配（真实线长无法确定）="<<all.crcZeroMatched<<L"；尾清零="<<all.tailZero<<L"；全零六轴="<<all.zeroSix<<L"；观察到的最长有效帧间隔ms="<<all.maxGap<<L"\r\n静置RT>8帧="<<all.phantomRt<<L"；长按A有效按住帧="<<all.holdSeen<<L"；按提示及时开始长按="<<all.holdStartedByDeadline<<L"；最长连续按住ms="<<all.holdLongest<<L"；观察到松开变化="<<all.suspectDrops<<L"；100ms内重新按下="<<all.holdRecovered<<L"（玩家实际动作未知，仅作为疑似误释放）\r\n";
   if(lease){auto originalError=lastError;lease->Close();lastError=originalError;}
   if(!journal.name.empty())log<<L"完整报告文件="<<journal.name<<L"；逐帧记录行="<<journal.rows<<L"\r\n";
   else log<<L"未生成逐帧区（未进入捕获阶段或无法创建文件）。\r\n";
@@ -717,12 +729,14 @@ static void Run(){
  // Read identity first: never query additional commands on a contrary type.
  if(!Query(h.value,id,ReadCmd::Identity,attempts,sent,identity,activeShared)||!Ack(identity,ReadCmd::Identity)){done(L"身份回应未核实，不继续查询。");return;}
  auto m=DecodeIdentity(identity);log<<L"DeviceType="<<m.type<<L"；FW="<<Hex(m.fw,4)<<L"；接收器FW字段="<<Hex(m.receiverFw,4)<<L"；连接类型原码="<<m.connection<<L"\r\n";
- if(m.type!=130||!Bcd(m.fw)||(m.fw!=0x7154&&m.fw!=0x7228)||m.connection==0||m.connection>2){done(L"型号、固件或连接身份不符合候选条件。");return;}
+ if(!SharedLegacyIdentity(m.type,m.fw,m.connection,m.receiverFw)&&!(m.type==130&&m.fw==0x7228&&m.connection==1)){done(L"型号、固件或连接身份不符合候选条件。");return;}
  if(activeShared&&!SharedLegacyIdentity(m.type,m.fw,m.connection,m.receiverFw)){
   done(L"共享读取候选仅适用于已核对的旧协议机型和接收器版本；未进行后续查询或接管。");return;
  }
  if(m.fw==0x7228&&!ModernAckChecksum(identity,ReadCmd::Identity)){done(L"现代身份回复累加校验未核实；不继续查询，不改变请求格式。 ");return;}
  if(!Query(h.value,id,ReadCmd::Architecture,attempts,sent,arch,activeShared)){done(L"协议未确认，不推断旧架构。");return;}
+ // Log only fixed command result bytes, no identifiers or raw payload.
+ log<<L"07架构回应=33字节Win32有效帧；状态首两字节="<<Hex(arch[4],2)<<L"/"<<Hex(arch[5],2)<<L"；现代肯定标记="<<Ack(arch,ReadCmd::Architecture)<<L"\r\n";
  auto family=DecodeArchitecture(arch,m);if(family==Architecture::Unknown){done(L"协议架构、版本或连接类型不匹配，停止。");return;}
  bool strict=family==Architecture::Modern;if(strict&&!ModernAckChecksum(arch,ReadCmd::Architecture)){done(L"现代架构回复累加校验未核实，停止。");return;}log<<L"协议="<<(strict?L"GPA6/现代，检查8位累加校验":L"旧7.1.x，回复和数据累加校验仅观察")<<L"\r\n";
  if(strict)log<<L"07版本三元组="<<U16(arch[6],arch[7])<<L"/"<<U16(arch[8],arch[9])<<L"/"<<U16(arch[10],arch[11])<<L"\r\n";
@@ -764,7 +778,7 @@ static void Run(){
  bool motion=gravity&&DirectionEvidence(stats[1],stats[3])&&DirectionEvidence(stats[5],stats[7])&&PoseEvidence(stats[9])&&changed[0]==3&&changed[1]==3&&!watch.frozen;
  bool lt=stats[10].lt.Analog()&&stats[10].rt.high<=8,rt=stats[11].rt.Analog()&&stats[11].lt.high<=8;
  bool both=stats[12].bothMid>=3&&stats[12].lt.last<=8&&stats[12].rt.last<=8;
- bool keys=(stats[13].seenButtons&0x90)==0x90&&stats[13].buttonChanges>=4&&all.holdLongest>=6500&&stats[13].n&&all.holdSeen>=stats[13].n/2;
+ bool keys=(stats[13].seenButtons&0x90)==0x90&&stats[13].buttonChanges>=4&&all.holdStartedByDeadline&&all.holdLongest>=6500&&stats[13].n&&all.holdSeen>=stats[13].n/2;
  bool late=stats[15].lt.high>8&&stats[15].rt.high>8&&(stats[15].Span(0)>20||stats[15].Span(1)>20||stats[15].Span(2)>20);
  bool clean=all.tailZero==0&&all.zeroSix==0&&all.malformed==0&&(!strict||all.checksumBad==0)&&all.suspectDrops==0&&all.holdRecovered==0&&all.phantomRt==0;
  log<<L"静止重力="<<gravity<<L"；左右/姿态/六字段变化="<<motion<<L"；LT独立="<<lt<<L"；RT独立="<<rt<<L"；双扳机="<<both<<L"；按键="<<keys<<L"；后段复测="<<late<<L"；异常未见="<<clean<<L"\r\n";
@@ -857,11 +871,35 @@ static int SelfTest(){
  if(!Checksum(z)||!TailZero(z)||ValidFrame(z,false)||ValidFrame(z,true))return 6;
  Report arch=Request(ReadCmd::Architecture);arch[4]=1;arch[6]=22;arch[8]=110;arch[10]=10;
  if(DecodeArchitecture(arch,{130,0x7228,1,0})!=Architecture::Modern||DecodeArchitecture(arch,{130,0x7228,0,0})!=Architecture::Unknown||DecodeArchitecture(arch,{130,0x7230,1,0})!=Architecture::Unknown)return 7;
- arch[4]=0;if(DecodeArchitecture(arch,{130,0x7154,2,0})!=Architecture::Legacy||DecodeArchitecture(arch,{130,0x7140,2,0})!=Architecture::Unknown||DecodeArchitecture(arch,{130,0x71FA,2,0})!=Architecture::Unknown||DecodeArchitecture(arch,{131,0x7154,2,0})!=Architecture::Unknown)return 8;
+ arch[4]=0;if(DecodeArchitecture(arch,{130,0x7154,2,0x0467})!=Architecture::Legacy||DecodeArchitecture(arch,{130,0x7140,2,0x0467})!=Architecture::Unknown||DecodeArchitecture(arch,{130,0x71FA,2,0x0467})!=Architecture::Unknown||DecodeArchitecture(arch,{131,0x7154,2,0x0467})!=Architecture::Unknown)return 8;
+ // Exhaustive result-byte classification, exact legacy receiver identity.
+ // Values are synthetic, not a reconstruction of the V4 unlogged reply.
+ const IdentityInfo exact{130,0x7154,2,0x0467};
+ Report reply=Request(ReadCmd::Architecture);
+ for(unsigned a=0;a<256;++a)for(unsigned b=0;b<256;++b){
+  reply[4]=(unsigned char)a;reply[5]=(unsigned char)b;
+  if(DecodeArchitecture(reply,exact)!=((a==1&&b==0)?Architecture::Unknown:Architecture::Legacy))return 48;
+ }
+ reply[4]=1;reply[5]=0;reply[6]=22;reply[8]=110;reply[10]=10;
+ if(DecodeArchitecture(reply,exact)!=Architecture::Unknown)return 49;
+ reply[4]=2;
+ if(DecodeArchitecture(reply,{130,0x7154,1,0x0467})!=Architecture::Unknown||
+    DecodeArchitecture(reply,{130,0x7154,2,0x0468})!=Architecture::Unknown||
+    DecodeArchitecture(reply,{130,0x7228,1,0x0485})!=Architecture::Unknown)return 50;
+ auto corrupt=reply;corrupt[0]=1;
+ if(DecodeArchitecture(corrupt,exact)!=Architecture::Unknown)return 51;
+ corrupt=reply;corrupt[2]=0;
+ if(DecodeArchitecture(corrupt,exact)!=Architecture::Unknown)return 52;
+ corrupt=reply;corrupt[3]=1;
+ if(DecodeArchitecture(corrupt,exact)!=Architecture::Unknown)return 53;
  Report id=Request(ReadCmd::Identity);id[4]=1;id[6]=130;id[7]=1;id[16]=0x72;id[17]=0x28;id[18]=4;id[19]=0x85;
  auto m=DecodeIdentity(id);if(!Ack(id,ReadCmd::Identity)||m.type!=130||m.fw!=0x7228||m.connection!=1||m.receiverFw!=0x0485)return 9;
  Report st=Request(ReadCmd::Status);st[4]=1;st[6]=1;st[7]=1;st[10]=1;auto v=DecodeStatus(st);if(!v.valid||!v.raw||!v.controller||!v.permission||v.occupied)return 10;
  st[11]=0x58;if(!DecodeStatus(st).occupied)return 11;st[7]=2;if(DecodeStatus(st).valid)return 12;
+ auto invalidStatus=Request(ReadCmd::Status);invalidStatus[4]=1;invalidStatus[10]=1;invalidStatus[1]=0;
+ if(DecodeStatus(invalidStatus).valid)return 54;
+ invalidStatus[1]=0x5A;invalidStatus[5]=1;
+ if(DecodeStatus(invalidStatus).valid)return 55;
  if(!LayoutAllowed({33,33,0},0xFFA0,1,0)||LayoutAllowed({32,33,0},0xFFA0,1,0)||LayoutAllowed({33,64,0},0xFFA0,1,0)||LayoutAllowed({33,33,0},0xFFEE,1,0)||LayoutAllowed({33,33,0},0xFFA0,1,1))return 13;
  if(!PathMatches(LR"(\\?\HID#VID_37D7&PID_2401&MI_01#ONE#{G})",L"MI_01")||!PathMatches(LR"(\\?\HID#VID_37D7&PID_2401&MI_02#ONE#{G})",L"MI_02")||PathMatches(LR"(\\?\HID#VID_37D7&PID_6001&MI_01#ONE#{G})",L"MI_01"))return 14;
  const std::wstring root=LR"(USB\VID_37D7&PID_2401\R)",hub=LR"(USB\ROOT_HUB30\X)",mi0=LR"(USB\VID_37D7&PID_2401&MI_00\M0)",mi3=LR"(USB\VID_37D7&PID_2401&MI_03\M3)";
@@ -874,6 +912,13 @@ static int SelfTest(){
  FreezeWatch fw;Six zero{0,0,0,0,0,4096};if(fw.Add(zero,100)||fw.Add(zero,1000))return 21;
  DWORD duration=0;for(auto&p:phases)duration+=p.ms;if(duration<90000||duration>120000||phases.size()!=16)return 22;
  StreamStats held;held.Hold(true,100);held.Hold(false,120);held.Hold(false,121);held.Hold(true,130);held.Hold(false,150);held.Hold(true,280);if(held.suspectDrops!=2||held.holdRecovered!=1||held.holdSeen!=3||held.holdLongest!=0)return 23;held.Hold(true,10280);if(held.holdLongest!=10000)return 24;
+ StreamStats staged;staged.CaptureButtonHold(true,500,500);staged.CaptureButtonHold(false,700,700);
+ staged.CaptureButtonHold(true,4200,4200);staged.CaptureButtonHold(true,10900,10900);
+ if(staged.holdSeen!=2||staged.suspectDrops||!staged.holdStartedByDeadline||staged.holdLongest!=6700)return 56;
+ staged.CaptureButtonHold(false,10920,10920);staged.CaptureButtonHold(true,10950,10950);
+ if(staged.suspectDrops!=1||staged.holdRecovered!=1)return 57;
+ StreamStats lateHold;lateHold.CaptureButtonHold(true,5600,5600);
+ if(!lateHold.holdStarted||lateHold.holdStartedByDeadline)return 58;
  
  Report ack=Request(ReadCmd::Architecture);ack[4]=1;ack[6]=22;ack[8]=110;ack[10]=10;
  unsigned ck=0;for(size_t i=3;i<12;++i)ck+=ack[i];ack[12]=(ck&255);
@@ -968,7 +1013,7 @@ static LRESULT CALLBACK Wnd(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
     case WM_CREATE:{mainWindow=hwnd;dpi=(int)GetDpiForWindow(hwnd);if(dpi<=0)dpi=96;
         font=CreateFontW(-D(17),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");
         headerFont=CreateFontW(-D(21),0,0,0,FW_BOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");
-        Ctrl(L"STATIC",L"黑武士5 Pro · 2.4G 原生角度参考 V1",0,22,15,690,31,0,0,headerFont);
+        Ctrl(L"STATIC",L"黑武士5 Pro · 2.4G 原生角度参考 V5",0,22,15,690,31,0,0,headerFont);
         intro=Ctrl(L"STATIC",L"① 仅用原装2.4G XInput接收器，不插线；不切换模式、不更改体感映射、不升级固件。\r\n② 若愿意临时读取，可先在空间站选择开启“允许第三方应用接管映射”，随后退出空间站、Steam及其他手柄工具。\r\n③ 画十字作起点，点开始。按提示做90/450参考（450为一整圈加四分之一圈），约2分钟。",0,22,51,700,106);
         progress=Ctrl(L"STATIC",L"准备好后，点击开始检测。",0,22,170,700,70,0,0,headerFont);
         dataBox=Ctrl(L"EDIT",L"检测结束后，完整报告会出现在这里。",ES_MULTILINE|ES_READONLY|WS_VSCROLL|ES_AUTOVSCROLL,22,247,700,205,0,WS_EX_CLIENTEDGE);

@@ -1,7 +1,7 @@
 name: Build isolated Vader5 native-input mini diagnostic
 on:
   push:
-    branches: ['lab/vader5-native-mini', 'lab/vader5-native-preflight-internal-20261231', 'lab/vader5-native-read-verified-internal-20261231', 'lab/vader5-native-v4-player-20261231']
+    branches: ['lab/vader5-native-mini', 'lab/vader5-native-preflight-internal-20261231', 'lab/vader5-native-read-verified-internal-20261231', 'lab/vader5-native-v5-internal-20270101']
 permissions:
   contents: read
 jobs:
@@ -20,6 +20,9 @@ jobs:
           mkdir artifacts
           cl /nologo /EHsc /std:c++17 /MT /O2 /W4 /utf-8 /DUNICODE /D_UNICODE lab-flydigi-vader5-native\probe.cpp /Fe:artifacts\Vader5-Native-Diagnostic.exe /link /SUBSYSTEM:WINDOWS user32.lib gdi32.lib cfgmgr32.lib hid.lib comdlg32.lib advapi32.lib
           if errorlevel 1 exit /b 1
+      - name: Verify developer-side full report analyzer (synthetic)
+        shell: pwsh
+        run: python lab-flydigi-vader5-native/analyze_reference.py --selftest
       - name: Run exact binary self-tests and Windows no-device guard
         shell: pwsh
         run: |
@@ -42,10 +45,10 @@ jobs:
           @{
             source_commit=(git rev-parse HEAD).Trim(); tree=(git rev-parse 'HEAD^{tree}').Trim(); file=$file.Name
             bytes=$file.Length; sha256=$hash; hardware_verified=$false; publication=$false
-            selftest='PASS policy/decoder groups incl. service-state classification and Win32 open-error reporting; native Windows no-device gate and actual UI start/auto-report smoke; exact three read query types; architecture, identity, CRC, tail-zero, topology, analog, static gravity, gap, phase duration and held-drop evidence; modern compact/padded ACK checksum gates'
+            selftest='PASS policy/decoder groups incl. service-state classification and Win32 open-error reporting; native Windows no-device gate and actual UI start/auto-report smoke; exact three read query types; architecture including 65536 status pairs and staged A hold, identity, CRC, tail-zero, topology, analog, static gravity, gap, phase duration and held-drop evidence; modern compact/padded ACK checksum gates'
           } | ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath artifacts/source-identity.json
       - name: Upload exact tested standalone diagnostic
-        if: github.ref_name == 'lab/vader5-native-mini' || github.ref_name == 'lab/vader5-native-v4-player-20261231'
+        if: github.ref_name == 'lab/vader5-native-mini' || github.ref_name == 'lab/vader5-native-v5-internal-20270101'
         uses: actions/upload-artifact@v4
         with:
           name: Vader5-Native-Diagnostic-mini-candidate
